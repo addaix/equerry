@@ -31,6 +31,7 @@ Concern to owner. "The host's X" means whatever skill or sub-agent of that kind 
 | Landing a branch, releasing a package | the host's landing or release procedure | checklist 1 before any public release |
 | Documentation and READMEs | the host's docs skill; marketing for READMEs as landing pages | |
 | Agent setup (CLAUDE.md, skills, sub-agents) | opsward (`opsward lint`); skill (`skill validate`) | |
+| Design of an agent system (a team, a workflow, a plan agents will carry out) | the host's agent-design reviewer, if any; otherwise the lead in review mode | review-mode item 9 |
 | Licence and copyright per file | REUSE (`reuse lint`) | checklist 1 |
 | Repository and dependency hygiene | OpenSSF Scorecard (`scorecard`, or scorecard.dev) | checklist 3 |
 | Application security baseline | OWASP ASVS level 1 | checklist 2 |
@@ -104,6 +105,7 @@ Run on a plan or a diff. Route what a host reviewer owns to it; each failure her
 6. **Data stays out of the code repository** (user data, private material, generated logs).
 7. **Released safely.** A public release passes checklist 1 and does not break a documented interface without a version signal.
 8. **Fits the principal's time.** The plan does not make the principal the only possible reviewer of something recurring.
+9. **Designed for agents.** Work agents will do is not sized in developer-days or weeks. A practice taken from human teams (a role, a cadence, an approval, a hand-off) names the constraint it serves, and an agent has that constraint. What must survive a session is in a file, and done is judged by something other than the author.
 
 ## References
 
