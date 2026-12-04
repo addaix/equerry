@@ -1,0 +1,150 @@
+# equerry vocabulary: the words a principal uses for their agent organisation, and what each
+# one is in the system. A small thesaurus in the SKOS sense: one concept id, one preferred
+# label per register, alternative labels (`also`: words people say), hidden labels
+# (`hidden`: mishearings and old names, matched but never shown), a definition, a scope note
+# and the mechanism it maps to. Design and sources: docs/research/org-vocabulary-synthesis.md.
+#
+# Registers:
+#   everyday   what the principal says and hears by default (voice, the phone)
+#   technical  what agents, skills and contributors write (Claude Code's own words)
+#   business   what a manager, a consultant or a client's staff would say
+# An agent answers in the register it was addressed in, and may teach the next tier's word
+# once ("that team's room, its session").
+#
+# Tiers: `entry` is the whole vocabulary a new principal needs (seven words); `more` is
+# disclosed when it comes up. A concept is added only when a real request failed to
+# resolve (a logged miss), never because it would be tidy; a retired word becomes a
+# hidden label with a note, so old requests still resolve.
+#
+# An instance overlays this file: it may set a different preferred label for a concept
+# (`labels:` in its org file) and adds its own units (departments, teams, room names).
+# Copy nothing private into this file.
+
+version: 1
+
+avoid:
+  - word: channel
+    why: Claude Code calls an MCP server that pushes events into a session a channel; chat apps use it for a conversation space. Ambiguous every way.
+  - word: agent team / teammate
+    why: Claude Code's experimental agent teams use these words for one session's ephemeral helpers. A standing equerry team is a different thing; say "team" and "lead".
+  - word: employee
+    why: the vendor register; promises a person, and collides with a people team that handles real collaborators.
+  - word: workflow
+    why: means predefined code paths (Anthropic) or a separate building block (other platforms); keep it for that sense.
+  - word: assistant (as a generic word for any agent)
+    why: several platforms call every agent an assistant; reserve it, if used at all, for the secretary.
+
+concepts:
+  - id: secretary
+    tier: entry
+    labels: {everyday: secretary, technical: front agent, business: chief of staff}
+    also: [assistant, executive assistant, ea, chief of staff, cos, front desk, dispatcher]
+    hidden: [secretery, sec]
+    definition: The one agent the principal talks to. It answers "what is going on" and carries the principal's orders to the teams and rooms; it dispatches, it never does the work itself.
+    scope_note: One role, possibly several instances (one on the phone, one on a computer). An instance may give it a name of its own as the preferred label. "Secretary" reads as clerical to some readers; a business reader may prefer "chief of staff".
+    maps_to: a connector (MCP server) in the principal's chat app, and/or a long-running session that reads the other sessions and messages them.
+
+  - id: team
+    tier: entry
+    labels: {everyday: team, technical: team (lead agent + letter + skills + references), business: function}
+    also: [unit, practice, crew, advisers, experts]
+    definition: A standing unit with one lead, one mandate (its engagement letter), its own skills and references, and one escalation line to a human professional. The unit of accountability.
+    scope_note: Not Claude Code's "agent teams". A one-lead team is a normal team. A temporary team chartered for one problem is a task force.
+    maps_to: a folder with an engagement letter and a roster; a lead sub-agent; a playbook skill.
+
+  - id: department
+    tier: entry
+    labels: {everyday: department, technical: team group, business: division}
+    also: [area, function group, business unit, side of the business]
+    definition: A named group of teams that share a purpose, so the principal can say "all of go-to-market" in one phrase. It has no agent and no mandate of its own; it is a view over its teams.
+    scope_note: Every team has one home department and may serve others (a dotted line). Departments are optional; a small organisation may stay a flat list of teams. Meeting a department means a meeting of its teams' leads.
+    maps_to: a list in the instance's org file (department -> teams, room name).
+
+  - id: lead
+    tier: entry
+    labels: {everyday: lead, technical: lead sub-agent, business: head of <function>}
+    also: [head, expert, adviser, manager, director]
+    definition: The one generalist agent of a team. It judges what the team can cover, does or briefs the work, and proposes what the team should learn.
+    scope_note: "A lead is a sub-agent: it works only inside a room, called by the session there. It never sends, publishes or decides a one-way door."
+    maps_to: a sub-agent definition (`<team>-lead`) preloaded with the team's playbook.
+
+  - id: room
+    tier: entry
+    labels: {everyday: room, technical: session, business: working session}
+    also: [office, meeting room, workspace, project room, war room]
+    definition: A working session the principal or the secretary can enter, leave and come back to, where a team's lead and tools are available and the conversation persists.
+    scope_note: A team's or department's standing room is named `<unit>-office`. A room keeps its history; it can message other rooms. A war room is a room opened for one problem and closed after it.
+    maps_to: a long-running Claude Code session started in the organisation's folder (so the leads and skills load there).
+
+  - id: meeting
+    tier: entry
+    labels: {everyday: meeting, technical: council run, business: committee meeting}
+    also: [council, huddle, review, consult, sync]
+    definition: "An ask put to one or several teams in a room, with an answer at the end. With several teams it is a council: each lead answers blind, then they confront, then one synthesis keeps the disagreements."
+    scope_note: A meeting is an ask, not a place. By voice it happens in turns (each message takes about a minute to reach the room), not live.
+    maps_to: the team skill (one team) or the council skill (several teams, the contradictor always present), run in a room.
+
+  - id: message
+    tier: entry
+    labels: {everyday: message, technical: inter-session message, business: memo}
+    also: [note, ping, ask]
+    definition: A note one room or the secretary sends to another room. The sender's conversation is not shared, only the text.
+    scope_note: "A handoff is different: it moves ownership of the work."
+    maps_to: the session messaging of the host (a queued intent delivered to a named session).
+
+  - id: organisation
+    tier: more
+    labels: {everyday: organisation, technical: instance, business: company}
+    also: [org, company, my teams, the firm]
+    definition: "Everything the principal has: departments, teams, rooms, the secretary, and their records."
+    maps_to: the instance folder (letters, rosters, org file) plus its records repository.
+
+  - id: playbook
+    tier: more
+    labels: {everyday: playbook, technical: skill, business: procedure}
+    also: [skill, method, how-to, sop]
+    definition: "Written know-how an agent loads when a task calls for it: steps, checklists, references."
+    scope_note: Not A2A's "skills" (a capability advertised by an agent).
+    maps_to: a skill folder (SKILL.md).
+
+  - id: library
+    tier: more
+    labels: {everyday: library, technical: references / knowledge base, business: knowledge base}
+    also: [knowledge base, kb, references, files, notes, research]
+    definition: "What a team reads before it answers: its references, past work, research reports."
+    maps_to: the team's references/ and work/ folders, and the research reports they cite.
+
+  - id: specialist
+    tier: more
+    labels: {everyday: specialist, technical: sub-agent or tool on the roster, business: consultant}
+    also: [helper, colleague, member, tool]
+    definition: An agent or a tool a team calls for one kind of job (a checker, a contradictor, a naming scout).
+    maps_to: an entry of the team's roster.
+
+  - id: task-force
+    tier: more
+    labels: {everyday: task force, technical: ad hoc council, business: task force}
+    also: [tiger team, working group, war room]
+    definition: Several teams brought together for one problem, with an end condition; it advises, the principal decides.
+    maps_to: a council in a room opened for that problem.
+
+  - id: desk
+    tier: more
+    labels: {everyday: desk, technical: item queue, business: inbox}
+    also: [inbox, needs me, to-do, approvals]
+    definition: "Everything waiting for the principal, ranked: decisions, approvals, documents only they hold."
+    maps_to: the desk items (issues labelled for the principal) and the brief.
+
+  - id: brief
+    tier: more
+    labels: {everyday: brief, technical: digest, business: briefing}
+    also: [briefing, digest, morning brief, update, report]
+    definition: The secretary's short summary of what happened and what needs the principal, on a cadence.
+    maps_to: the brief job, published to the principal's phone.
+
+  - id: handoff
+    tier: more
+    labels: {everyday: handoff, technical: handoff note, business: handover}
+    also: [handover, pass on, note for later]
+    definition: A note that moves a piece of work (and its ownership) to another room or to a later session.
+    maps_to: a handoff note the next session reads.
