@@ -142,6 +142,14 @@ concepts:
     definition: The secretary's short summary of what happened and what needs the principal, on a cadence.
     maps_to: the brief job, published to the principal's phone.
 
+  - id: briefing-pack
+    tier: more
+    labels: {everyday: briefing pack, technical: context pack, business: pre-read}
+    also: [prep, meeting prep, pre-read, pack, warm-up, dossier for a meeting]
+    definition: "The materials the secretary lays out before a conversation on one topic: where it stands, what was shared, open questions, the rooms, skills and files lined up, and what could not be reached."
+    scope_note: Not the brief, which is the cadence summary of what needs the principal. A pack is about one topic, for one conversation, and is dated.
+    maps_to: one published page tagged pack, written by the secretary's procedure, read back by the front agent.
+
   - id: handoff
     tier: more
     labels: {everyday: handoff, technical: handoff note, business: handover}
