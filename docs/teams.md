@@ -178,6 +178,8 @@ Each lead's reply has one shape: the coverage block, then **my view**, **what bo
 
 ## Terminology
 
+The words a principal uses for the organisation (secretary, team, department, lead, room, meeting, message, and what each maps to) are in [templates/vocabulary.yaml](../templates/vocabulary.yaml), with the reasoning in [research/org-vocabulary-synthesis.md](research/org-vocabulary-synthesis.md). The table below is the framework's own working vocabulary.
+
 | Term | Meaning here |
 |---|---|
 | team, lead | a domain namespace; its one generalist sub-agent |
