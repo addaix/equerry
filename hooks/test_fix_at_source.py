@@ -264,8 +264,8 @@ class Events(unittest.TestCase):
         self.assertIsNone(self.handle({"hook_event_name": "Stop", "session_id": "s", "transcript_path": t}))
         t2 = _transcript([_user(CORRECTIONS[0], "u1"), _assistant_text("Write-back: none: local", "a1")])
         self.assertIsNone(self.handle({"hook_event_name": "Stop", "session_id": "s2", "transcript_path": t2}))
-        lines = [json.loads(l) for l in self.log.read_text().splitlines()]
-        self.assertEqual([(l["event"], l["v"]) for l in lines], [("writeback-seen", 1)])
+        lines = [json.loads(raw) for raw in self.log.read_text().splitlines()]
+        self.assertEqual([(e["event"], e["v"]) for e in lines], [("writeback-seen", 1)])
 
     def test_failed_commit_is_not_a_trigger(self):
         ev = {"hook_event_name": "PostToolUse", "session_id": "s", "tool_name": "Bash",
