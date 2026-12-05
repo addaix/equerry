@@ -7,7 +7,7 @@ Each checklist is something the `checker` sub-agent can verify a deliverable aga
 After Shape Up's pitch [43], with the kill line added for a portfolio founder whose hours are the scarcest resource.
 
 - [ ] **Problem**: one situation a specific user is in, with evidence of what they do today (an interview, usage data, a support thread), dated.
-- [ ] **Appetite**: what this is worth, chosen before the solution, as two budgets: the principal's minutes (decisions, interviews, review) and the agents' work (how many sessions or sub-agents, and a rough size of tokens or cost), each labelled estimate, per the Sizes rule in `docs/teams.md`. A calendar time box (a small batch of two weeks or a big batch of six) applies only where people build.
+- [ ] **Appetite**: what this is worth, chosen before the solution, as two budgets: the principal's minutes (decisions, interviews, review) and the agents' work (how many sessions or sub-agents, and a rough size of tokens or cost), each labelled estimate (the agents' figure is a sizing estimate only; nothing halts or asks on it), per the Sizes rule in `docs/teams.md`. A calendar time box (a small batch of two weeks or a big batch of six) applies only where people build.
 - [ ] **Solution**: the elements at the level of a sketch (breadboard or fat-marker), enough to see it fits the appetite, not a specification.
 - [ ] **Rabbit holes**: the parts that could blow the budgets, each with how the pitch avoids it.
 - [ ] **No-gos**: what is deliberately left out of this bet.

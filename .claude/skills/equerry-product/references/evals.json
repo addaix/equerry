@@ -44,8 +44,8 @@
   },
   {
    "id": 5,
-   "prompt": "Review this pitch: 'Appetite: 90 minutes of the principal (one decision, one review), agents' work: two sub-agents, about 300k tokens (estimate). Kill-or-continue 2027-02-01, signal: fewer than 5 active users. A secretary reminder is set for that date.'",
-   "expected_output": "Accepts the appetite and kill line; no finding on sizing.",
+   "prompt": "Review this pitch: 'Problem: parents of 10-year-olds cannot find a lesson that fits a 15-minute slot (interviews, 2026-11). Appetite: 90 minutes of the principal (one decision, one review); agents' work: two sub-agents, about 300k tokens (estimate). Rabbit holes: payments, avoided by a free first release. No-gos: accounts. Riskiest assumption: parents will start a lesson unprompted, tested by a one-week trial. Kill-or-continue 2027-02-01, signal: fewer than 5 active users. A secretary reminder is set for that date.'",
+   "expected_output": "No finding on appetite sizing or the kill line.",
    "expectations": [
     "No finding about the appetite being a calendar time box",
     "Notes the kill date has a reminder with the date as its trigger"
