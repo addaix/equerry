@@ -76,3 +76,20 @@ def test_missing_key(desk):
     with pytest.raises(KeyError):
         desk.items.get_versioned("nope")
     assert "nope" not in desk.items
+
+
+def test_keys_differing_in_case_are_different_files(desk):
+    desk.items["A"] = {"n": 1}
+    desk.items["a"] = {"n": 2}
+    assert desk.items["A"] == {"n": 1} and desk.items["a"] == {"n": 2}
+    assert sorted(desk.items) == ["A", "a"]
+
+
+def test_a_leading_dot_is_still_a_key(desk):
+    desk.items[".x"] = {}
+    assert list(desk.items) == [".x"]
+
+
+def test_an_over_long_key_is_refused_clearly(desk):
+    with pytest.raises(KeyError, match="too long"):
+        desk.items["https://example.com/" + "a" * 300] = {}

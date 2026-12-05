@@ -7,10 +7,15 @@
       responses/<key>.json        create-once, keyed by idempotency key
       events/<machine>.jsonl      append-only CloudEvents (equerry.events)
       watermarks/<consumer>.json  the last event each consumer processed
+      applied/<key>.json          create-once: a response the writer of record applied
+      dedupe/<dedupe_key>.json    which open item a dedupe_key names (a rebuildable index)
 
 ``rootdir`` defaults to ``~/.local/share/equerry/desk/``, never a folder inside a
-repository. Keys are percent-encoded into file names (``acme/widget#7`` becomes
-``acme%2Fwidget%237.json``), so any item id is a key.
+repository. Keys are percent-encoded into file names, uppercase letters and dots
+included (``acme/Widget#7`` becomes ``acme%2F%57idget%237.json``), so any key is a
+file name, two keys differing only in case never share a file on a case-insensitive
+file system, and no key makes a hidden file. A key whose file name would pass
+:data:`MAX_NAME_BYTES` is refused.
 
 Every file write is :func:`dol.atomic.atomic_write` under :func:`dol.atomic.file_lock`.
 The lock protects writers on one machine; across machines the desk has one writer of
@@ -47,6 +52,7 @@ from dol.atomic import atomic_delete, atomic_write, file_lock
 
 DFLT_ROOTDIR = "~/.local/share/equerry/desk"
 SUFFIX = ".json"
+MAX_NAME_BYTES = 240  # below the usual 255-byte limit, leaving room for lock and temp names
 ANY_VERSION = "*"
 
 
@@ -74,6 +80,29 @@ def version_of(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()[:32]
 
 
+def file_name(key: str) -> str:
+    """The file name a key is stored under: percent-encoded, uppercase letters and dots too.
+
+    >>> file_name('acme/Widget#7')
+    'acme%2F%57idget%237.json'
+    >>> key_of(file_name('acme/Widget#7'))
+    'acme/Widget#7'
+    """
+    if not isinstance(key, str) or not key:
+        raise KeyError(key)
+    encoded = "".join(f"%{ord(c):02X}" if (c.isascii() and c.isupper()) or c == "." else quote(c, safe="")
+                      for c in key)
+    name = encoded + SUFFIX
+    if len(name.encode("utf-8")) > MAX_NAME_BYTES:
+        raise KeyError(f"key too long for a file name ({len(name)} characters encoded): {key[:60]!r}...")
+    return name
+
+
+def key_of(name: str) -> str:
+    """The key a file name stores (the inverse of :func:`file_name`)."""
+    return unquote(name[: -len(SUFFIX)])
+
+
 class JsonFiles(MutableMapping):
     """JSON documents in one folder, one file per key; atomic writes under a lock."""
 
@@ -82,9 +111,7 @@ class JsonFiles(MutableMapping):
         self.rootdir.mkdir(parents=True, exist_ok=True)
 
     def _path(self, key: str) -> Path:
-        if not isinstance(key, str) or not key:
-            raise KeyError(key)
-        return self.rootdir / (quote(key, safe="") + SUFFIX)
+        return self.rootdir / file_name(key)
 
     def _read(self, path: Path) -> bytes | None:
         try:
@@ -114,13 +141,16 @@ class JsonFiles(MutableMapping):
     def __iter__(self) -> Iterator[str]:
         for name in sorted(os.listdir(self.rootdir)):
             if name.endswith(SUFFIX) and not name.startswith("."):
-                yield unquote(name[: -len(SUFFIX)])
+                yield key_of(name)
 
     def __len__(self) -> int:
         return sum(1 for _ in self)
 
     def __contains__(self, key: object) -> bool:
-        return isinstance(key, str) and bool(key) and self._path(key).exists()
+        try:
+            return self._path(key).exists()
+        except KeyError:
+            return False
 
     def __repr__(self) -> str:
         return f"{type(self).__name__}({str(self.rootdir)!r})"
@@ -186,12 +216,14 @@ class CreateOnceFiles(JsonFiles):
 
 @dataclass(frozen=True)
 class Desk:
-    """The desk's stores (a mall): ``items``, ``responses``, ``watermarks``."""
+    """The desk's stores (a mall): ``items``, ``responses``, ``watermarks``, ``applied``, ``dedupe``."""
 
     rootdir: Path
     items: VersionedFiles
     responses: CreateOnceFiles
     watermarks: JsonFiles
+    applied: CreateOnceFiles
+    dedupe: JsonFiles
 
 
 def mk_desk(rootdir: str | os.PathLike | None = None) -> Desk:
@@ -202,4 +234,6 @@ def mk_desk(rootdir: str | os.PathLike | None = None) -> Desk:
         items=VersionedFiles(root / "items"),
         responses=CreateOnceFiles(root / "responses"),
         watermarks=JsonFiles(root / "watermarks"),
+        applied=CreateOnceFiles(root / "applied"),
+        dedupe=JsonFiles(root / "dedupe"),
     )
