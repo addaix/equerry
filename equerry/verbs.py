@@ -13,11 +13,13 @@ writer of record, ``submit`` and ``apply`` run under one desk lock (``writer.loc
 item writes are compare-and-set besides: a change made by a writer that does not take the
 lock is re-read and re-checked, never overwritten.
 
-Crash safety: ``apply`` writes a response's events (ids derived from its key, so a
-replay deduplicates on reading), then the item, then the ``applied/<key>`` marker; an
-item whose ``last_response.key`` is the key counts as applied. ``submit`` writes the
-item, then its events (ids derived from the item id and revision); a crash between the
-two loses those events, and is the one window left.
+Crash safety: ``apply`` writes the item (compare-and-set), then the response's events
+(ids derived from its key, so a replay deduplicates on reading), then the
+``applied/<key>`` marker. An item whose ``last_response.key`` is the key was applied: a
+replay rebuilds the same events from ``last_response`` and writes them again. ``submit``
+writes the ``dedupe/`` entry, then the item, then its events (ids derived from the item
+id and revision); a crash between the item and its events loses those events, the one
+window left.
 
 >>> import tempfile
 >>> from equerry.store import mk_desk
@@ -42,17 +44,19 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import time
 from collections.abc import Mapping
 
 from dol.atomic import file_lock
 
 from equerry.contract import errors, validate
 from equerry.events import EventLog, cloudevent, utc_now
-from equerry.store import Desk, KeyConflict, WriteConflict
+from equerry.store import Desk, KeyConflict, WriteConflict, file_name
 
 PRINCIPAL_SURFACES = frozenset({"tap", "push_action", "voice", "terminal"})
 TERMINAL = frozenset({"completed", "failed", "canceled", "rejected"})
 DECISION_FIELDS = ("ask", "decision", "action_request", "action_class")
+UNREADABLE_GRACE_S = 3600  # a response file unreadable for longer than this is refused, not awaited
 STORE_FIELDS = ("id", "revision", "state", "created", "updated", "last_response", "attention")
 PRINCIPAL_FIELDS = ("remind_at",)  # the principal's later sets it; a raiser's value counts on creation and revision
 ANSWER_FIELDS = ("item", "revision", "verb", "args", "text", "until")  # what the key is made of
@@ -89,7 +93,14 @@ def _writer(desk: Desk):
 
 def _open_item(desk: Desk, fields: Mapping):
     """The open item a submission merges into, with its store version, or ``None``."""
-    item_id = fields.get("id") or (desk.dedupe.get(fields["dedupe_key"]) or {}).get("item")
+    try:
+        indexed = desk.dedupe.get(fields["dedupe_key"]) or {}
+    except ValueError:
+        indexed = None
+    if not isinstance(indexed, dict):  # a damaged index entry: find the open item the slow way
+        indexed = {"item": next((i for i in desk.items if desk.items[i].get("dedupe_key") == fields["dedupe_key"]
+                                 and desk.items[i].get("state") not in TERMINAL), None)}
+    item_id = fields.get("id") or indexed.get("item")
     if not item_id:
         return None
     try:
@@ -146,6 +157,10 @@ def submit(
       and asks again: a ``working`` or ``input-required`` item, or any item submitted
       with ``state='input-required'``, goes (back) to ``input-required``.
 
+    Each submission carries the decision fields whole: one it leaves out is removed (an
+    adapter that sends only ``ask`` drops ``action_request``); other fields it leaves out
+    are kept.
+
     Returns ``{'item', 'created', 'revised', 'events'}``.
     """
     if state not in SUBMIT_STATES:
@@ -171,8 +186,8 @@ def _create(desk, fields, state, log, now):
     new = {**fields, "id": fields.get("id") or new_item_id(), "revision": 1,
            "state": state, "created": now, "updated": now}
     validate(new, "Item")
+    desk.dedupe[new["dedupe_key"]] = {"item": new["id"]}  # first: an entry naming a missing item is a miss
     desk.items.put(new["id"], new, if_none_match=True)
-    desk.dedupe[new["dedupe_key"]] = {"item": new["id"]}
     events = [
         cloudevent("equerry.item.submitted", {"item": new}, source=log.source, subject=new["id"],
                    id=f"submitted-{new['id']}", time=now),
@@ -242,7 +257,11 @@ def record(desk: Desk, invocation: Mapping, *, machine: str | None = None, now: 
     try:
         return {"key": key, "created": desk.responses.add(key, inv), "refused": None, "invocation": inv}
     except KeyConflict:
-        if _answer(desk.responses[key]) == _answer(inv):
+        try:
+            stored = desk.responses[key]
+        except ValueError:
+            stored = None
+        if isinstance(stored, dict) and _answer(stored) == _answer(inv):
             return {"key": key, "created": False, "refused": None, "invocation": inv}
     log = _log(desk, machine)
     log.append(_refused(inv, "key_conflict", "another answer is recorded under this key", log, now or utc_now()))
@@ -255,8 +274,13 @@ def _refused(inv: Mapping, reason: str, detail: str, log: EventLog, now: str) ->
             "surface": inv.get("surface"), "detail": detail}
     data = {k: v for k, v in data.items() if isinstance(v, str)}
     data.setdefault("by", "unknown")
-    return cloudevent("equerry.item.refused", data, source=log.source, subject=inv.get("item") or f"response:{key}",
+    return cloudevent("equerry.item.refused", data, source=log.source, subject=_subject(inv, key),
                       id=f"refused-{reason}-{key}", time=now)
+
+
+def _subject(inv: Mapping, key: str) -> str:
+    item = inv.get("item")
+    return item if isinstance(item, str) and item else f"response:{key}"
 
 
 def _refusal(item: Mapping | None, inv: Mapping) -> tuple[str, str] | None:
@@ -287,6 +311,22 @@ def _next_state(item: Mapping, verb: str) -> str:
     return "working"
 
 
+def _response_events(inv: Mapping, item_id: str, before: str, after: Mapping, log: EventLog, now: str) -> list[dict]:
+    """The events of an applied response, the same on a replay (ids from the key)."""
+    key = inv["idempotency_key"]
+    events = [cloudevent("equerry.item.responded", dict(inv), source=log.source, subject=item_id,
+                         id=f"resp-{key}", time=now)]
+    if after["state"] != before:
+        events.append(cloudevent("equerry.item.state_changed", {
+            "from": before, "to": after["state"], "cause": "verb", "by": inv["by"]},
+            source=log.source, subject=item_id, id=f"state-{key}", time=now))
+    if inv["verb"] == "later" and after.get("remind_at") and after["remind_at"] == inv.get("until"):
+        events.append(cloudevent("equerry.item.annotated", {
+            "field": "remind_at", "value": after["remind_at"], "by": inv["by"]},
+            source=log.source, subject=item_id, id=f"later-{key}", time=now))
+    return events
+
+
 def _apply_one(desk: Desk, inv: Mapping, log: EventLog, now: str) -> list[dict]:
     key, subject = inv["idempotency_key"], inv["item"]
     for _ in range(MAX_TRIES):
@@ -294,40 +334,38 @@ def _apply_one(desk: Desk, inv: Mapping, log: EventLog, now: str) -> list[dict]:
             item, version = desk.items.get_versioned(subject)
         except KeyError:
             item, version = None, None
-        if item and (item.get("last_response") or {}).get("key") == key:
-            return []  # applied before a crash kept the marker from being written
+        last = (item or {}).get("last_response") or {}
+        if last.get("key") == key:  # applied before a crash: write its events again (they dedupe)
+            events = _response_events(inv, subject, last.get("from", item["state"]), item, log, now)
+            log.extend(events)
+            return events
         refusal = _refusal(item, inv)
         if refusal:
             events = [_refused(inv, *refusal, log, now)]
             log.extend(events)
             return events
-        to = _next_state(item, inv["verb"])
-        new = {**item, "state": to, "updated": now, "last_response": {
-            "type": inv["verb"], "by": inv["by"], "at": inv.get("at", now),
-            "surface": inv["surface"], "revision": inv["revision"], "key": key}}
+        new = {**item, "state": _next_state(item, inv["verb"]), "updated": now, "last_response": {
+            "type": inv["verb"], "by": inv["by"], "at": inv.get("at", now), "surface": inv["surface"],
+            "revision": inv["revision"], "key": key, "from": item["state"]}}
         if inv["verb"] == "later" and inv.get("until") and inv["until"] != "on_change":
             new["remind_at"] = inv["until"]
-        events = [cloudevent("equerry.item.responded", inv, source=log.source, subject=subject,
-                             id=f"resp-{key}", time=now)]
-        if to != item["state"]:
-            events.append(cloudevent("equerry.item.state_changed", {
-                "from": item["state"], "to": to, "cause": "verb", "by": inv["by"]},
-                source=log.source, subject=subject, id=f"state-{key}", time=now))
-        if "remind_at" in new and new.get("remind_at") != item.get("remind_at"):
-            events.append(cloudevent("equerry.item.annotated", {
-                "field": "remind_at", "value": new["remind_at"], "by": inv["by"]},
-                source=log.source, subject=subject, id=f"later-{key}", time=now))
-        log.extend(events)  # first: a replay writes the same ids, and readers dedupe them
         try:
             desk.items.put(subject, new, if_match=version)
         except WriteConflict:
             continue
+        events = _response_events(inv, subject, item["state"], new, log, now)
+        log.extend(events)
         return events
     raise RuntimeError(f"response {key} kept conflicting on {subject!r}")
 
 
-def _pending(desk: Desk, log: EventLog, now: str):
-    """The recorded responses not applied yet, oldest first, and the refusals of bad files (marked applied)."""
+def _pending(desk: Desk, log: EventLog, now: str, *, grace_s: float = UNREADABLE_GRACE_S):
+    """The recorded responses not applied yet, oldest first, and the refusals of bad files.
+
+    A file that does not read as a valid response may still be arriving (a sync copies
+    it in pieces): it is skipped until it has been unchanged for ``grace_s`` seconds,
+    then refused and marked applied.
+    """
     pending, refusals = [], []
     for key in desk.responses:
         if key in desk.applied:
@@ -336,18 +374,27 @@ def _pending(desk: Desk, log: EventLog, now: str):
             inv = desk.responses[key]
         except (KeyError, ValueError):
             inv = None
-        problems = ["not a JSON document"] if inv is None else errors(inv, "VerbInvocation")
-        if inv is not None and not inv.get("item"):
-            problems.append("no item")
-        if inv is not None and inv.get("idempotency_key") != key:
-            problems.append("its key is not its file name")
-        if problems:
-            bad = dict(inv or {}, idempotency_key=key)
-            refusals.append(_refused(bad, "not_allowed", "invalid response file: " + "; ".join(problems), log, now))
-            log.append(refusals[-1])
-            desk.applied.add(key, {"at": now, "refused": True})
+        if not isinstance(inv, dict):
+            inv, problems = None, ["not a JSON object"]
+        else:
+            problems = errors(inv, "VerbInvocation")
+            if not inv.get("item"):
+                problems.append("no item")
+            if inv.get("idempotency_key") != key:
+                problems.append("its key is not its file name")
+        if not problems:
+            pending.append(inv)
             continue
-        pending.append(inv)
+        try:
+            age = time.time() - (desk.responses.rootdir / file_name(key)).stat().st_mtime
+        except OSError:
+            continue
+        if age < grace_s:
+            continue  # perhaps still arriving
+        bad = dict(inv or {}, idempotency_key=key)
+        refusals.append(_refused(bad, "not_allowed", "invalid response file: " + "; ".join(problems), log, now))
+        log.append(refusals[-1])
+        desk.applied.add(key, {"at": now, "refused": True})
     return sorted(pending, key=lambda inv: (inv.get("at", ""), inv["idempotency_key"])), refusals
 
 

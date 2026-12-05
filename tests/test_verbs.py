@@ -1,5 +1,7 @@
 """The write path: submit with dedupe and revisions; record, apply and refuse responses."""
 
+import os
+
 import pytest
 
 import equerry
@@ -179,21 +181,55 @@ def test_a_response_applied_before_a_crash_is_not_refused_on_replay(desk):
     out = respond(desk, _answer(item), machine="m1")
     (desk.rootdir / "applied" / f"{out['key']}.json").unlink()  # as if the process died before the marker
     again = apply(desk, machine="m1")
-    assert again["applied"] == [out["key"]] and again["events"] == []
+    assert again["applied"] == [out["key"]]
+    assert [e["id"] for e in again["events"]] == [e["id"] for e in out["events"]]  # rebuilt, same ids
+    assert len([e for e in _events(desk) if e["type"] == "equerry.item.responded"]) == 1
     assert desk.items[item["id"]]["state"] == "completed"
 
 
 def test_a_bad_response_file_is_refused_and_does_not_block_the_rest(desk):
     item = _raise(desk)["item"]
     (desk.rootdir / "responses").mkdir(parents=True, exist_ok=True)
-    (desk.rootdir / "responses" / "bad.json").write_text('{"verb": "accept"}')
+    bad = desk.rootdir / "responses" / "bad.json"
+    bad.write_text('{"verb": "accept"}')
+    os.utime(bad, (0, 0))  # unchanged for long: not still arriving
+    (desk.rootdir / "responses" / "list.json").write_text("[1, 2]")
+    os.utime(desk.rootdir / "responses" / "list.json", (0, 0))
     record(desk, _answer(item))
     out = apply(desk, machine="m1")
     assert "bad" not in out["applied"] and len(out["applied"]) == 1
     assert desk.items[item["id"]]["state"] == "completed"
-    assert "bad" in desk.applied
+    assert "bad" in desk.applied and "list" in desk.applied
     refused = [e for e in out["events"] if e["type"] == "equerry.item.refused"]
-    assert refused and "invalid response file" in refused[0]["data"]["detail"]
+    assert len(refused) == 2 and all("invalid response file" in e["data"]["detail"] for e in refused)
+    assert all(equerry.is_valid(e, "Event") for e in refused)
+
+
+def test_a_response_still_arriving_is_awaited_not_lost(desk):
+    item = _raise(desk)["item"]
+    full = record(desk, _answer(item))
+    path = desk.rootdir / "responses" / f"{full['key']}.json"
+    text = path.read_text()
+    path.write_text(text[: len(text) // 2])  # half copied by a sync
+    assert apply(desk, machine="m1")["applied"] == []
+    path.write_text(text)
+    assert apply(desk, machine="m1")["applied"] == [full["key"]]
+    assert desk.items[item["id"]]["state"] == "completed"
+
+
+def test_a_refusal_for_a_non_string_item_is_a_valid_event(desk, tmp_path):
+    from equerry.verbs import _refused
+
+    log = EventLog(tmp_path / "ev", machine="m1")
+    assert equerry.is_valid(_refused({"item": 5}, "not_allowed", "x", log, NOW), "Event")
+
+
+def test_a_damaged_dedupe_entry_is_a_miss(desk):
+    item = _raise(desk)["item"]
+    (desk.rootdir / "dedupe").joinpath(next(iter((desk.rootdir / "dedupe").iterdir())).name).write_text("{oops")
+    assert _raise(desk, title="Still the same item")["item"]["id"] == item["id"]
+    assert len(list(desk.items)) == 1
+    assert reindex(desk) == 1
 
 
 def test_an_invalid_invocation_raises_and_records_nothing(desk):

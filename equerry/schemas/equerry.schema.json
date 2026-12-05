@@ -505,6 +505,10 @@
             "key": {
               "type": "string",
               "description": "The response's idempotency key: tells the writer of record a response it applied before a crash."
+            },
+            "from": {
+              "$ref": "#/$defs/State",
+              "description": "The item's state before this response: lets the writer of record rebuild the response's events after a crash."
             }
           }
         },
