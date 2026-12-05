@@ -79,7 +79,7 @@ def scan(texts: dict[str, list[str]], *, repo: str = REPO, no_registry: bool = F
         if lines == [BINARY]:
             problems.append(f"{where}: binary, not scanned")
             continue
-        if where.endswith(".py"):  # a decorator is not an @mention
+        if where.endswith(".py"):  # a decorator line is not a mention of anyone
             lines = [line for line in lines if not line.lstrip().startswith("@")]
         for text in _chunks(lines):
             verdict = check(text, repo=repo, more=[where], unattended=not no_registry, public=True,
