@@ -16,6 +16,7 @@ import sys
 from collections import defaultdict
 
 REPO = "addaix/equerry"
+BODY = "(PR body)"
 CHUNK = 60_000  # characters per check; pubcheck holds longer texts unchecked
 
 
@@ -55,11 +56,16 @@ def scan(texts: dict[str, list[str]], *, repo: str = REPO, attended: bool = Fals
     still run, and the lander's local run covers the names.
     """
     from pubcheck import check
+    from pubcheck.detectors import DETECTORS
 
     problems = []
     for where, lines in sorted(texts.items()):
+        # A file never notifies anyone, so @-words in it (decorators) are not mentions;
+        # the PR body keeps pubcheck's default detectors, mentions included.
+        detectors = None if where == BODY else DETECTORS
         for text in _chunks(lines):
-            verdict = check(text, repo=repo, more=[where], unattended=not attended, public=True, log=False)
+            verdict = check(text, repo=repo, more=[where], unattended=not attended, public=True,
+                            detectors=detectors, log=False)
             if verdict.exit_code:
                 problems.append(f"{where}: {verdict.decision} {', '.join(verdict.categories)}")
     return problems
@@ -75,7 +81,7 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     texts = added_lines(args.base)
     if args.body:
-        texts["(PR body)"] = open(args.body, encoding="utf-8").read().splitlines()
+        texts[BODY] = open(args.body, encoding="utf-8").read().splitlines()
     problems = scan(texts, repo=args.repo, attended=args.attended)
     for line in problems:
         print(line)

@@ -9,7 +9,6 @@ description = "The desk contract of an organisation layer for a fleet of coding 
 readme = "README.md"
 requires-python = ">=3.11"
 keywords = ["agents", "claude-code", "json-schema", "cloudevents", "organisation"]
-authors = [{ name = "Thor Whalen" }]
 license = "MIT"
 license-files = ["LICENSE"]
 classifiers = [
