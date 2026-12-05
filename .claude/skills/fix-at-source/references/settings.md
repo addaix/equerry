@@ -2,7 +2,7 @@
 
 One JSON file holds everything that differs between hosts: `$FIX_AT_SOURCE_SETTINGS` if set, else `~/.claude/fix-at-source.json`. Every key is optional; a missing or unreadable file means every default below. Keys that start with `_` are comments. `python3 ~/.claude/hooks/fix_at_source.py settings` prints the resolved values, the file it read, and any key it does not know.
 
-The defaults suit a host with no principal model and no private companion repositories: every inferred rule is held for the principal, and no rationale is written anywhere public.
+The defaults suit a host with no principal model and no private companion repositories: every inferred rule is held for the principal, expiry only ever closes one, and no rationale is written anywhere public. A value of the wrong kind (a string for `hold_days`, `null` for a path that has a default) is ignored for that key's default, and `settings` lists it under `_ignored_bad_values`.
 
 | Key | Default | What it sets |
 |---|---|---|
@@ -15,7 +15,7 @@ The defaults suit a host with no principal model and no private companion reposi
 | `always_hold` | `["secret_or_account_change", "grant_permission", "spend", "publish", "message_person"]` | consent classes (`docs/consent-table.md`) an inferred rule may never land in without the principal, by review or by expiry |
 | `hold_days` | `7` | how long a held rule waits before the expiry job sends it to an independent decider |
 | `held_label` | `"write-back:held"` | the label on a held rule's pull request; `held` searches for it |
-| `held_author` | `"@me"` | whose pull requests `held` searches (`gh search prs --author`); `null` searches every author the label reaches |
+| `held_author` | `"@me"` | whose pull requests `held` searches (`gh search prs --author`); `""` searches every author the label reaches |
 | `recall_rules` | `null` | a recall-rules file for rung 3 (a hook that fires a rule when a pattern is written); `null` skips that rung |
 | `host_notes` | `null` | a Markdown file of this host's additions to the skill (its own tools for finding an owner, its own guards); read after the skill |
 

@@ -17,8 +17,8 @@ sys.path.insert(0, str(HERE))
 import fix_at_source as fas  # noqa: E402
 
 CORRECTIONS = [
-    "Remember to not only solve the problem, but figure out what the origin of it was",
-    "edit the skills so we eliminate the problem at it's source and it doesn't reproduce",
+    "Remember to solve the problem and also find out what the origin of it was",
+    "change the template so the bug is gone at its source and cannot reproduce",
     "Find the root cause, please.",
     "From now on, publish the report instead of giving me a path.",
     "I already told you not to hard-wrap markdown.",
@@ -35,7 +35,7 @@ CORRECTIONS = [
     "The agent didn't pick up on this general rule",
     "why did you write ad hoc code once again, instead of reusing ours",
     "This is a recurring problem",
-    "I keep on having problems with my Python environment",
+    "I keep on running into the same import error",
 ]
 WEAK_ONLY = ["Next time, check the ledger first.", "Remember to read misc/docs too.", "Continue going forward.",
              "As always use deferred disclosure in the issue",
@@ -295,6 +295,14 @@ class Settings(unittest.TestCase):
         self.assertEqual((s["principal_model"], s["hold_days"], s["adversary"]), ("a-model", 3, "contradictor"))
         self.assertNotIn("_comment", s)
 
+    def test_bad_values_fall_back_to_the_default(self):
+        f = Path(tempfile.mkdtemp()) / "s.json"
+        f.write_text(json.dumps({"event_log": None, "skill": 3, "hold_days": "7", "adversary": "x"}))
+        s = fas.load_settings(f)
+        self.assertEqual((s["event_log"], s["skill"], s["hold_days"], s["adversary"]),
+                         (fas.DEFAULTS["event_log"], fas.DEFAULTS["skill"], 7, "x"))
+        self.assertEqual(fas.invalid_settings(f), ["event_log", "hold_days", "skill"])
+
     def test_bad_json_gives_the_defaults(self):
         f = Path(tempfile.mkdtemp()) / "s.json"
         f.write_text("{not json")
@@ -321,6 +329,7 @@ class Digest(unittest.TestCase):
         self.assertEqual((rows[0]["v"], rows[0]["decided_by"], rows[0]["reviewers"]),
                          (1, "review", ["a-model", "contradictor"]))
         self.assertEqual(len(fas.digest_rows(settings=self.settings, days=1)), 1)
+        self.assertEqual(len(fas.digest_rows(settings=self.settings, days=0)), 0)
 
     def test_incomplete_row_is_refused(self):
         with self.assertRaises(ValueError):

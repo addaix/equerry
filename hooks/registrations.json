@@ -1,5 +1,6 @@
 {
-  "_comment": "Claude Code hook registrations for the files in this folder. An installer links each file into <agent home>/hooks/ and adds one settings.json entry per line, running: [ -f \"$HOME/.claude/hooks/<file>\" ] && python3 \"$HOME/.claude/hooks/<file>\" || true",
+  "_comment": "Claude Code hook registrations for the files in this folder. An installer links each file into <agent home>/hooks/ and adds one settings.json entry per line, with `command` filled in ({hooks} = the agent home's hooks folder). The `[ -f ] || true` guard keeps a missing script from failing the event.",
+  "command": "[ -f \"{hooks}/{file}\" ] && python3 \"{hooks}/{file}\" || true",
   "hooks": [
     {"file": "fix_at_source.py", "event": "UserPromptSubmit", "timeout": 10},
     {"file": "fix_at_source.py", "event": "PostToolUse", "matcher": "Bash", "timeout": 10},

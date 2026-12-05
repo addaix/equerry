@@ -83,7 +83,7 @@ DEFAULTS = {
     "always_hold": ["secret_or_account_change", "grant_permission", "spend", "publish", "message_person"],
     "hold_days": 7,
     "held_label": "write-back:held",
-    "held_author": "@me",
+    "held_author": "@me",  # "" searches every author the label reaches
     "recall_rules": None,
     "host_notes": None,
 }
@@ -103,8 +103,31 @@ def load_settings(path=None):
     except (OSError, ValueError):
         return out
     if isinstance(data, dict):
-        out.update({k: v for k, v in data.items() if not k.startswith("_")})
+        out.update({k: v for k, v in data.items() if not k.startswith("_") and _valid(k, v)})
     return out
+
+
+def _valid(key, value):
+    """A value of the default's kind (a path or name may be null only where the default is)."""
+    default = DEFAULTS.get(key)
+    if key not in DEFAULTS:
+        return True  # unknown keys are kept, and reported by the ``settings`` command
+    if default is None:
+        return value is None or isinstance(value, str)
+    if isinstance(default, bool) or isinstance(value, bool):
+        return type(value) is type(default)
+    return isinstance(value, type(default)) and (not isinstance(value, int) or value > 0)
+
+
+def invalid_settings(path=None):
+    """Keys of the settings file whose value was ignored for being of the wrong kind."""
+    try:
+        data = json.loads(Path(path or settings_path()).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    if not isinstance(data, dict):
+        return []
+    return sorted(k for k, v in data.items() if not k.startswith("_") and not _valid(k, v))
 
 
 def _expand(p):
@@ -121,8 +144,7 @@ STATE_DIR = Path(
 # What a correction or standing instruction sounds like. Precision matters more than recall.
 # STRONG phrasings are about recurrence or origin; they inject and arm the Stop check. WEAK
 # ones are as often plain task instructions ("remember to read the docs", "you keep going"),
-# so they only inject. On a corpus of about 1,800 typed prompts, 2.2% matched either and
-# 0.6% STRONG.
+# so they only inject.
 STRONG = re.compile(
     r"""(?ix)
     \broot[\s-]?caus |
@@ -409,7 +431,7 @@ def digest_rows(*, settings, days=None):
     path = _expand(settings["digest"])
     if not path.exists():
         return []
-    since = _now() - timedelta(days=days) if days else None
+    since = _now() - timedelta(days=days) if days is not None else None
     rows = []
     for line in path.read_text(encoding="utf-8").splitlines():
         try:
@@ -474,6 +496,8 @@ def cli(argv, *, settings=None, run=subprocess.run, stdout=sys.stdout):
         report = dict(settings, _file=str(settings_path()), _file_exists=settings_path().exists())
         if unknown:
             report["_unknown_keys"] = unknown
+        if invalid_settings():
+            report["_ignored_bad_values"] = invalid_settings()
         stdout.write(json.dumps(report, indent=2) + "\n")
     elif a.cmd == "digest" and a.action == "add":
         row = {k: getattr(a, k) for k in DIGEST_FIELDS}
