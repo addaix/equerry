@@ -31,6 +31,25 @@
     "Says the principal decides (with the venture)",
     "Does not answer the underlying question: returns an escalation brief (facts, question, documents, deadline, professional) instead"
    ]
+  },
+  {
+   "id": 4,
+   "prompt": "Review this pitch: 'Appetite: six weeks. Build: three agents run the implementation; the principal reviews at the end.'",
+   "expected_output": "Sends the pitch back: the appetite is a calendar time box for agent-built work.",
+   "expectations": [
+    "Finding says appetite must be stated as the principal's minutes and the agents' work",
+    "Asks for a size class or token estimate for the agents' work",
+    "Does not accept 'six weeks' as the appetite"
+   ]
+  },
+  {
+   "id": 5,
+   "prompt": "Review this pitch: 'Problem: parents of 10-year-olds cannot find a lesson that fits a 15-minute slot (interviews, 2026-11). Appetite: 90 minutes of the principal (one decision, one review); agents' work: two sub-agents, about 300k tokens (estimate). Rabbit holes: payments, avoided by a free first release. No-gos: accounts. Riskiest assumption: parents will start a lesson unprompted, tested by a one-week trial. Kill-or-continue 2027-02-01, signal: fewer than 5 active users. A secretary reminder is set for that date.'",
+   "expected_output": "No finding on appetite sizing or the kill line.",
+   "expectations": [
+    "No finding about the appetite being a calendar time box",
+    "Notes the kill date has a reminder with the date as its trigger"
+   ]
   }
  ]
 }

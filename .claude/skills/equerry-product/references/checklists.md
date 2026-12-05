@@ -7,14 +7,14 @@ Each checklist is something the `checker` sub-agent can verify a deliverable aga
 After Shape Up's pitch [43], with the kill line added for a portfolio founder whose hours are the scarcest resource.
 
 - [ ] **Problem**: one situation a specific user is in, with evidence of what they do today (an interview, usage data, a support thread), dated.
-- [ ] **Appetite**: how much time this is worth, as a fixed time box (default: a small batch of two weeks or a big batch of six), chosen before the solution.
+- [ ] **Appetite**: what this is worth, chosen before the solution, as two budgets: the principal's minutes (decisions, interviews, review) and the agents' work (how many sessions or sub-agents, and a rough size of tokens or cost), each labelled estimate (the agents' figure is a sizing estimate only; nothing halts or asks on it), per the Sizes rule in `docs/teams.md`. A calendar time box (a small batch of two weeks or a big batch of six) applies only where people build.
 - [ ] **Solution**: the elements at the level of a sketch (breadboard or fat-marker), enough to see it fits the appetite, not a specification.
-- [ ] **Rabbit holes**: the parts that could blow the time box, each with how the pitch avoids it.
+- [ ] **Rabbit holes**: the parts that could blow the budgets, each with how the pitch avoids it.
 - [ ] **No-gos**: what is deliberately left out of this bet.
 - [ ] **Riskiest assumption** and the cheapest test of it, run before or at the start of the build.
 - [ ] **Success at the date**: the observable result that means "continue", stated as a number or a user behaviour.
 - [ ] **Kill-or-continue date** written, and the **kill signals** that end the bet before the date.
-- [ ] **Cost**: the principal's hours and any money, computed with `python -c`, inputs labelled estimate.
+- [ ] **Cost**: the principal's minutes, the agents' work and any money, computed with `python -c`, inputs labelled estimate.
 - [ ] **Odds, fit and enjoyment** scored when bets compete (each 1 to 5, a reason per score, labelled interpretation), so the principal can compare on the same axes.
 - [ ] **Live bets**: this one fits under the letter's limit on concurrent bets (default: two).
 - [ ] **Routed**: legal for users' data and children; engineering for the dispatch brief; bizdev for who would pay.
