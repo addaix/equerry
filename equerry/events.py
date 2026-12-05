@@ -9,7 +9,8 @@ Each machine writes only its own file, so machines never contend; a synced folde
 gathers them. Appends go through :class:`dol.atomic.LockedAppender`: one ``O_APPEND``
 write per event under a lock, and a torn last line is completed before the next append.
 
-Reading follows the same rules as crowsnest's session log: oldest first, unparseable
+Reading loads the events it returns into memory (enough for a desk; a streaming merge
+can replace it behind :meth:`EventLog.read`). It follows crowsnest's session log rules: oldest first, unparseable
 lines skipped, and **no validation**: a reader skips event types and fields it does not
 know, so a newer writer never breaks an older reader. Events with the same
 ``(source, id)`` are one event.
@@ -25,6 +26,7 @@ know, so a newer writer never breaks an older reader. Events with the same
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -47,11 +49,19 @@ def utc_now() -> str:
 
 
 def machine_id(machine: str | None = None) -> str:
-    """This machine's id: ``machine``, else ``$EQUERRY_MACHINE``, else the host name, as ``[a-z0-9-]+``."""
+    """This machine's id: ``machine``, else ``$EQUERRY_MACHINE``, else the host name, as ``[a-z0-9-]+``.
+
+    A name with nothing usable left (non-Latin letters only) becomes ``m-`` and a short
+    hash of it. Set ``$EQUERRY_MACHINE`` on each machine to choose the names yourself:
+    two host names that clean to the same id would write to one file.
+
+    >>> machine_id('Mac-Studio.local'), machine_id('m1')
+    ('mac-studio', 'm1')
+    """
     raw = machine or os.environ.get("EQUERRY_MACHINE") or socket.gethostname()
     name = re.sub(r"[^a-z0-9-]+", "-", raw.split(".")[0].lower()).strip("-")  # a dot ends a machine id
     if not MACHINE_PATTERN.match(name):
-        raise ValueError(f"no usable machine id from {raw!r}")
+        name = "m-" + hashlib.sha256(raw.encode("utf-8")).hexdigest()[:8]
     return name
 
 
@@ -126,6 +136,9 @@ class EventLog:
         seen: set[tuple] = set()
         events = []
         for path in self.files():
+            stamp = _FILE.match(path.name)["stamp"]
+            if since is not None and stamp and _stamp_time(stamp) < since:
+                continue  # a file retired before `since` holds nothing after it
             for event in _records(path):
                 key = (event.get("source"), event.get("id"))
                 if key in seen:
@@ -147,6 +160,12 @@ class EventLog:
         if self._appender is not None:
             self._appender.close()
             self._appender = None
+
+
+def _stamp_time(stamp: str) -> str:
+    """A retired file's stamp (``YYYYmmddTHHMMSS``) as an ISO 8601 UTC time."""
+    d, t = stamp.split("T")
+    return f"{d[:4]}-{d[4:6]}-{d[6:8]}T{t[:2]}:{t[2:4]}:{t[4:6]}Z"
 
 
 def _records(path: Path) -> Iterator[dict]:

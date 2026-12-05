@@ -68,3 +68,14 @@ def test_since(tmp_path):
 @pytest.mark.parametrize("raw, expected", [("Mac-Studio.local", "mac-studio"), ("m1", "m1")])
 def test_machine_id(raw, expected):
     assert machine_id(raw) == expected
+
+
+def test_a_machine_name_with_nothing_usable_gets_a_hash():
+    assert machine_id("ホスト").startswith("m-")
+
+
+def test_since_skips_files_retired_before_it(tmp_path):
+    (tmp_path / "m1.20261101T000000.jsonl").write_text(json.dumps(_ev(0, time="2026-10-30T06:00:00Z")) + "\n")
+    log = EventLog(tmp_path, machine="m1")
+    log.append(_ev(1, time="2026-11-10T06:00:00Z"))
+    assert [e["id"] for e in log.read(since="2026-11-05T00:00:00Z")] == ["ev-1"]
