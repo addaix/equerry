@@ -33,3 +33,14 @@ test('broken documents are refused', () => {
   const { subject, ...noSubject } = responded;
   assert.equal(C.Event.safeParse(noSubject).success, false);
 });
+
+test('oneOf becomes a typed union, not a refinement', () => {
+  const source = fs.readFileSync(TARGET, 'utf8');
+  assert.equal(source.includes('superRefine'), false);
+});
+
+test('a date-time is checked', () => {
+  const item = JSON.parse(read('item.reminder.json'));
+  item.remind_at = 'soon';
+  assert.equal(C.Item.safeParse(item).success, false);
+});

@@ -328,7 +328,7 @@ Confidence = Literal['low', 'moderate', 'high']
 
 
 class VerbInvocation(TypedDict):
-    item: str
+    item: NotRequired[str]
     verb: ResponseType
     revision: int
     args: NotRequired[Dict[str, Any]]

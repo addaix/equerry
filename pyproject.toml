@@ -19,6 +19,7 @@ classifiers = [
 ]
 dependencies = [
     "jsonschema>=4.18",  # Draft 2020-12 and the referencing library
+    "rfc3339-validator",  # makes jsonschema check format: date-time, as the Zod side does
 ]
 
 [project.urls]
@@ -33,7 +34,7 @@ cli = ["cw"]  # python -m equerry (imported only there)
 dev = [
     "cw",
     "datamodel-code-generator==0.35.0",  # scripts/generate_types.py; pinned so the output is stable
-    "pubcheck",  # scripts/privacy_scan.py
+    "pubcheck==0.0.9",  # scripts/privacy_scan.py; pinned with the privacy workflow
     "pytest>=7.0",
     "ruff>=0.1.0",
 ]

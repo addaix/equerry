@@ -1360,7 +1360,6 @@
     "VerbInvocation": {
       "type": "object",
       "required": [
-        "item",
         "verb",
         "revision",
         "by",
@@ -1368,12 +1367,12 @@
         "idempotency_key"
       ],
       "additionalProperties": false,
-      "description": "A response from a principal surface, as recorded in responses/<idempotency_key>.json. The responded event's data is the same object.",
+      "description": "A response from a principal surface: recorded as responses/<idempotency_key>.json, and the data of its equerry.item.responded event. item is optional in the schema so events written before it was added stay valid; equerry.verbs.record requires it.",
       "properties": {
         "item": {
           "type": "string",
           "minLength": 1,
-          "description": "The item id."
+          "description": "The item id (the event's subject carries it too)."
         },
         "verb": {
           "$ref": "#/$defs/ResponseType"

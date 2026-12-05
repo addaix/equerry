@@ -51,7 +51,8 @@ def validator(kind: str) -> Draft202012Validator:
     if kind not in defs:
         raise KeyError(f"no definition {kind!r} in the contract; one of: {', '.join(kinds())}")
     return Draft202012Validator(
-        {"$schema": schema()["$schema"], "$ref": f"#/$defs/{kind}", "$defs": defs}
+        {"$schema": schema()["$schema"], "$ref": f"#/$defs/{kind}", "$defs": defs},
+        format_checker=Draft202012Validator.FORMAT_CHECKER,  # date-time needs rfc3339-validator
     )
 
 
@@ -59,12 +60,28 @@ def _where(error: ValidationError) -> str:
     return "$" + "".join(f"[{p!r}]" if isinstance(p, int) else f".{p}" for p in error.absolute_path)
 
 
+def _deepest(error: ValidationError) -> ValidationError:
+    """The error inside a failed ``oneOf``/``anyOf`` that says what is wrong (the branch
+    that came closest), rather than "not valid under any of the given schemas"."""
+    while error.context:
+        branches: dict = {}
+        for sub in error.context:
+            branches.setdefault(sub.relative_schema_path[0], []).append(sub)
+        # A branch refused on a discriminator (a const, e.g. an event's type) or on the
+        # document's own type (null versus object) is the wrong branch, not the closest
+        # one; among the rest, the fewest errors wins.
+        def wrong(e):
+            return e.validator == "const" or (e.validator == "type" and not e.relative_path)
+
+        right = [b for b in branches.values() if not any(wrong(e) for e in b)]
+        error = best_match(min(right or branches.values(), key=len))
+    return error
+
+
 def errors(doc: Any, kind: str) -> list[str]:
     """Every way ``doc`` breaks the ``kind`` definition, as ``'<path>: <message>'`` lines."""
-    return [
-        f"{_where(e)}: {e.message}"
-        for e in sorted(validator(kind).iter_errors(doc), key=lambda e: list(e.absolute_path))
-    ]
+    found = (_deepest(e) for e in validator(kind).iter_errors(doc))
+    return [f"{_where(e)}: {e.message}" for e in sorted(found, key=lambda e: list(e.absolute_path))]
 
 
 def is_valid(doc: Any, kind: str) -> bool:
@@ -80,5 +97,6 @@ def validate(doc: Mapping, kind: str) -> Mapping:
     """
     error = best_match(validator(kind).iter_errors(doc))
     if error is not None:
+        error = _deepest(error)
         raise ValidationError(f"{kind} invalid at {_where(error)}: {error.message}") from error
     return doc

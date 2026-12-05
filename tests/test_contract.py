@@ -110,3 +110,21 @@ def test_a_snapshot_is_open_to_instance_sections():
 def test_an_unknown_kind_names_the_known_ones():
     with pytest.raises(KeyError, match="VerbInvocation"):
         contract.validator("Itme")
+
+
+def test_dates_are_checked_as_on_the_zod_side():
+    item = _example("item.reminder.json")
+    item["remind_at"] = "soon"
+    assert not equerry.is_valid(item, "Item")
+
+
+def test_a_responded_event_written_before_item_was_added_stays_valid():
+    responded = next(e for e in _events() if e["type"] == "equerry.item.responded")
+    del responded["data"]["item"]
+    assert equerry.is_valid(responded, "Event")
+
+
+def test_an_event_error_names_the_field_not_the_union():
+    responded = next(e for e in _events() if e["type"] == "equerry.item.responded")
+    del responded["data"]["verb"]
+    assert any("verb" in line for line in equerry.errors(responded, "Event"))
