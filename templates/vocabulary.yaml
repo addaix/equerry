@@ -16,6 +16,13 @@
 # resolve (a logged miss), never because it would be tidy; a retired word becomes a
 # hidden label with a note, so old requests still resolve.
 #
+# These words are a view, for people: they give a principal who is not technical an intuition
+# of what they have and whom to ask. They do not fix how the work runs. At work nothing is a
+# fixed set: a question goes to an agent that can manage its context and search well; it
+# gathers what the problem needs (agents, research, references) so the room starts with
+# something, then calls in more or lets some go as the work moves on. Teams and departments
+# are where to look and whom to ask first, not walls.
+#
 # An instance overlays this file: it may set a different preferred label for a concept
 # (`labels:` in its org file) and adds its own units (departments, teams, room names).
 # Copy nothing private into this file.
@@ -49,7 +56,7 @@ concepts:
     labels: {everyday: team, technical: team (lead agent + letter + skills + references), business: function}
     also: [unit, practice, crew, advisers, experts]
     definition: A standing unit with one lead, one mandate (its engagement letter), its own skills and references, and one escalation line to a human professional. The unit of accountability. It can sit in several departments, and the same agent can work on several teams at once.
-    scope_note: Not Claude Code's "agent teams". A one-lead team is a normal team. A temporary team chartered for one problem is a task force. Accountability stays with the team, whatever departments it is in.
+    scope_note: "Not Claude Code's 'agent teams'. A one-lead team is a normal team. A temporary team chartered for one problem is a task force. Accountability stays with the team, whatever departments it is in. A team is not a fixed set of agents put on a problem; its lead gathers what the problem needs and calls in or lets go of agents and research as the work moves on."
     maps_to: a folder with an engagement letter and a roster; a lead sub-agent; a playbook skill.
 
   - id: department
@@ -118,17 +125,10 @@ concepts:
     tier: more
     labels: {everyday: agent, technical: agent definition (a sub-agent file), business: role}
     also: [assistant, bot, ai, expert]
-    definition: One description of a job (what it knows, how it works, what it may not do). Being software, it can be copied as many times as useful, so the same agent can serve on many teams at once.
-    scope_note: The physical-world picture holds (a person, a face) but not its limits. A lead is an agent; a specialist is an agent or a tool. Changing the definition changes every clone made after.
-    maps_to: one sub-agent definition file; which teams use it is read from their rosters.
-
-  - id: clone
-    tier: more
-    labels: {everyday: clone, technical: agent instance (one sub-agent call), business: assignment}
-    also: [copy, instance, the same agent on another team]
-    definition: One working copy of an agent, on one team, in one room. Clones of the same agent can work at the same time, each knowing only its own room's work.
-    scope_note: Strictly a clone is not the same agent but a copy of one definition. A view may show the same face in several buildings with a small clone mark.
-    maps_to: a roster entry naming the definition (team/<name>, where -> the definition file); at run time, one sub-agent call.
+    hidden: [clone, copy, instance, agent instance]
+    definition: One description of a job (what it knows, how it works, what it may not do). Being software, it can work in many places at once, so the same agent can be involved in many teams and rooms at the same time.
+    scope_note: "One word for the definition and for the agent at work: say 'involve this agent in X' and 'which agents are involved in X'. The physical-world picture holds (a person, a face) but not its limits. A lead is an agent; a specialist is an agent or a tool. (Retired 2026-12-05: 'clone' for an agent at work; it stays a hidden label so old requests resolve.)"
+    maps_to: one sub-agent definition file; which teams it is involved in is read from their rosters; at run time, one sub-agent call per room.
 
   - id: specialist
     tier: more
