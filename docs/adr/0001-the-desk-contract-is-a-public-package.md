@@ -60,11 +60,11 @@ The desk has one writer of record; other machines only add files ([item.md](../i
 
 `respond` is both, for the writer of record. `submit(desk, item)` applies the `dedupe_key` merge rule and bumps `revision` only on decision-relevant changes; it too runs on the writer of record. The functions callers see live in `equerry/tools.py` and take JSON-ready arguments (`rootdir: str`, `machine: str`, dicts) and return dicts; they build the desk themselves, so a `cw` CLI, a `py2mcp` tool or an HTTP endpoint wraps the one list without the core changing.
 
-### 6. An override seen outside a principal surface is its own event (#13)
+### 6. An override seen outside a principal surface is its own event ([#13](https://github.com/addaix/equerry/issues/13))
 
 `equerry.item.overridden`, written by an observer: `subject` is the item id when one exists, else the canonical URL of what was undone; `data` is `{undone, target, by, observed_via, detail}`. A `last_response` written by an observer was rejected: it would break the rule that only a principal surface writes a response. The representative's learning loop reads both streams.
 
-### 7. A recommendation carries its confidence (#25)
+### 7. A recommendation carries its confidence ([#25](https://github.com/addaix/equerry/issues/25))
 
 `decision.confidence` is `low`, `moderate` or `high`, the weakest of three factors kept beside it in `decision.confidence_basis`: the margin over the runner-up (with the fact that would flip it), whether the deciding facts were read in this run, and a cap from the run's measured conditions. The gate may only use it to make a route stricter: `route: auto` requires `high`. `reversibility` keeps its three values; openloops' `costly` maps to `one_way`, written in [consent-table.md](../consent-table.md) as the one shared checklist.
 
