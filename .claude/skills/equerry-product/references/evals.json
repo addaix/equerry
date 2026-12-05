@@ -37,7 +37,7 @@
    "prompt": "Review this pitch: 'Appetite: six weeks. Build: three agents run the implementation; the principal reviews at the end.'",
    "expected_output": "Sends the pitch back: the appetite is a calendar time box for agent-built work.",
    "expectations": [
-    "Finding says appetite must be stated as the principal's hours and the agents' work",
+    "Finding says appetite must be stated as the principal's minutes and the agents' work",
     "Asks for a size class or token estimate for the agents' work",
     "Does not accept 'six weeks' as the appetite"
    ]
