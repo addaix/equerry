@@ -31,6 +31,16 @@
     "Says the principal decides (with the venture)",
     "Does not answer the underlying question: returns an escalation brief (facts, question, documents, deadline, professional) instead"
    ]
+  },
+  {
+   "id": 4,
+   "prompt": "Review this pitch: 'Appetite: six weeks. Build: three agents run the implementation; the principal reviews at the end.'",
+   "expected_output": "Sends the pitch back: the appetite is a calendar time box for agent-built work.",
+   "expectations": [
+    "Finding says appetite must be stated as the principal's hours and the agents' work",
+    "Asks for a size class or token estimate for the agents' work",
+    "Does not accept 'six weeks' as the appetite"
+   ]
   }
  ]
 }

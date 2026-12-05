@@ -18,12 +18,12 @@ Each product has a current problem statement, evidence from users, a bounded nex
 
 | Task | Cadence | Output | Reference |
 |---|---|---|---|
-| Problem statement and current bet per product, sized as an appetite with a fixed time box | Per cycle (six weeks in Shape Up; the letter may set another) | A pitch; a kill-or-continue date | [43]; checklist 1 |
-| Continuous discovery: user contact, an opportunity solution tree linking the outcome, opportunities and experiments | Weekly while a product is live or in discovery | Interview notes; tree updates | [44]; checklists 2, 3 |
+| Problem statement and current bet per product, sized as an appetite in two budgets (the principal's hours; the agents' work), with a calendar time box only where people build | Per bet; a new bet when the previous one reaches its date, or when consulted | A pitch; a kill-or-continue date | [43]; checklist 1 |
+| Continuous discovery: user contact, an opportunity solution tree linking the outcome, opportunities and experiments | When a new batch of interviews or usage data arrives, or when consulted; a standing weekly rhythm is the principal's own | Interview notes; tree updates | [44]; checklists 2, 3 |
 | Interviews that ask about past behaviour, not opinions about the future | Per interview | Notes separating facts from opinions | [46]; checklist 2 |
-| Research watch for each domain the principal builds or teaches in | Monthly | Three items worth reading; training-material candidates | |
+| Research watch for each domain the principal builds or teaches in | When consulted, or a monthly rhythm the principal sets | Three items worth reading; training-material candidates | |
 | Advice to ventures as a senior contributor: roadmap review, technical due-diligence preparation | Per venture cadence | Written comments | |
-| Bet review: every live bet against its kill signals | At each kill-or-continue date | Kill, continue or reshape, as a recommendation | checklist 1 |
+| Bet review: every live bet against its kill signals | At each kill-or-continue date, a date in the world and the principal's: it is kept in the bet's pitch file, and the next brief raises it when it falls due | Kill, continue or reshape, as a recommendation | checklist 1 |
 
 Cadence rule: the principal sees a bet when it is pitched and when its date arrives; discovery notes stay in the team's working files unless they change a bet.
 
@@ -58,7 +58,7 @@ The bosun is the directly responsible individual for each event, which opens one
 Run on a plan, a pitch, a roadmap or a feature. Each failure is one finding in the opinion schema (severity, where, rule, fix).
 
 1. **Problem before solution.** The problem is stated in the user's terms, with evidence of past behaviour, before any solution.
-2. **Appetite fixed.** The bet says how much time it is worth, and the scope bends to the time, not the other way round [43].
+2. **Appetite fixed.** The bet says what it is worth as two budgets, the principal's hours and the agents' work (a size class, or tokens for a large fan-out), and the scope bends to the budgets, not the other way round [43]. A bet sized only in calendar weeks for agent-built work is sent back.
 3. **Kill line written.** A dated kill-or-continue decision and the signals that would kill it, set before the build starts.
 4. **Evidence, not opinion.** Claims about users rest on what they did, not what they said they would do [46].
 5. **Opportunity linked to an outcome.** The feature serves an opportunity on the tree, and the opportunity serves the stated outcome [44].
