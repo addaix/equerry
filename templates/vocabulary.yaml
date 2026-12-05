@@ -48,17 +48,17 @@ concepts:
     tier: entry
     labels: {everyday: team, technical: team (lead agent + letter + skills + references), business: function}
     also: [unit, practice, crew, advisers, experts]
-    definition: A standing unit with one lead, one mandate (its engagement letter), its own skills and references, and one escalation line to a human professional. The unit of accountability.
-    scope_note: Not Claude Code's "agent teams". A one-lead team is a normal team. A temporary team chartered for one problem is a task force.
+    definition: A standing unit with one lead, one mandate (its engagement letter), its own skills and references, and one escalation line to a human professional. The unit of accountability. It can sit in several departments, and the same agent can work on several teams at once.
+    scope_note: Not Claude Code's "agent teams". A one-lead team is a normal team. A temporary team chartered for one problem is a task force. Accountability stays with the team, whatever departments it is in.
     maps_to: a folder with an engagement letter and a roster; a lead sub-agent; a playbook skill.
 
   - id: department
     tier: entry
     labels: {everyday: department, technical: team group, business: division}
     also: [area, function group, business unit, side of the business]
-    definition: A named group of teams that share a purpose, so the principal can say "all of go-to-market" in one phrase. It has no agent and no mandate of its own; it is a view over its teams.
-    scope_note: Every team has one home department and may serve others (a dotted line). Departments are optional; a small organisation may stay a flat list of teams. Meeting a department means a meeting of its teams' leads.
-    maps_to: a list in the instance's org file (department -> teams, room name).
+    definition: A named group of teams you can call on in one phrase, like "business and marketing". A team can belong to several; a department has no agent and no mandate of its own.
+    scope_note: Membership is stored once, on the team, and a tree of departments is only one view of it (a polyhierarchy, as tags or labels are). A team's first department is only where the folder view shows it, and whose meetings it joins by default; the other departments it is in invite it when asked. Departments are optional; a small organisation may stay a flat list of teams.
+    maps_to: the instance's org file (each team lists the departments it is in, first one the home in the folder view; each department its room name).
 
   - id: lead
     tier: entry
@@ -113,6 +113,22 @@ concepts:
     also: [knowledge base, kb, references, files, notes, research]
     definition: "What a team reads before it answers: its references, past work, research reports."
     maps_to: the team's references/ and work/ folders, and the research reports they cite.
+
+  - id: agent
+    tier: more
+    labels: {everyday: agent, technical: agent definition (a sub-agent file), business: role}
+    also: [assistant, bot, ai, expert]
+    definition: One description of a job (what it knows, how it works, what it may not do). Being software, it can be copied as many times as useful, so the same agent can serve on many teams at once.
+    scope_note: The physical-world picture holds (a person, a face) but not its limits. A lead is an agent; a specialist is an agent or a tool. Changing the definition changes every clone made after.
+    maps_to: one sub-agent definition file; which teams use it is read from their rosters.
+
+  - id: clone
+    tier: more
+    labels: {everyday: clone, technical: agent instance (one sub-agent call), business: assignment}
+    also: [copy, instance, the same agent on another team]
+    definition: One working copy of an agent, on one team, in one room. Clones of the same agent can work at the same time, each knowing only its own room's work.
+    scope_note: Strictly a clone is not the same agent but a copy of one definition. A view may show the same face in several buildings with a small clone mark.
+    maps_to: a roster entry naming the definition (team/<name>, where -> the definition file); at run time, one sub-agent call.
 
   - id: specialist
     tier: more
