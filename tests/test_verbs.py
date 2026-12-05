@@ -1,0 +1,280 @@
+"""The write path: submit with dedupe and revisions; record, apply and refuse responses."""
+
+import os
+
+import pytest
+
+import equerry
+from equerry.events import EventLog
+from equerry.store import mk_desk
+from equerry.verbs import apply, idempotency_key, record, reindex, respond, submit
+
+NOW = "2026-11-10T06:00:00Z"
+
+
+@pytest.fixture
+def desk(tmp_path):
+    return mk_desk(tmp_path / "desk")
+
+
+def _raise(desk, **extra):
+    fields = {"dedupe_key": "https://example.com/acme/widget/pull/42", "title": "Merge the parser fix",
+              "ask": "Approve the merge.", "why_now": "CI is green.", "raised_by": "session:release-bot",
+              **extra}
+    return submit(desk, fields, state="input-required", machine="m1", now=NOW)
+
+
+def _answer(item, verb="accept", **extra):
+    return {"item": item["id"], "verb": verb, "revision": item["revision"], "by": "principal",
+            "surface": "tap", **extra}
+
+
+def _events(desk):
+    return list(EventLog(desk.rootdir / "events", machine="m1").read())
+
+
+def test_submit_creates_a_valid_item_and_logs_it(desk):
+    item = _raise(desk)["item"]
+    assert equerry.is_valid(item, "Item")
+    assert item["revision"] == 1 and item["state"] == "input-required"
+    assert [e["type"] for e in _events(desk)] == ["equerry.item.submitted", "equerry.item.state_changed"]
+    assert all(equerry.is_valid(e, "Event") for e in _events(desk))
+
+
+def test_the_same_submission_is_a_no_op(desk):
+    first = _raise(desk)["item"]
+    again = _raise(desk)
+    assert again["created"] is False and again["revised"] is False
+    assert list(desk.items) == [first["id"]]
+
+
+def test_a_changed_ask_bumps_the_revision(desk):
+    first = _raise(desk)["item"]
+    second = _raise(desk, ask="Approve the merge, now with the hotfix.")
+    assert second["revised"] and second["item"]["revision"] == 2
+    revised = [e for e in _events(desk) if e["type"] == "equerry.item.revised"]
+    assert revised[0]["data"]["patch"][0]["path"] == "/ask"
+    assert second["item"]["id"] == first["id"]
+
+
+def test_a_changed_annotation_does_not(desk):
+    _raise(desk)
+    assert _raise(desk, labels=["growth"])["revised"] is False
+
+
+def test_a_terminal_item_is_not_reused(desk):
+    first = _raise(desk)["item"]
+    respond(desk, _answer(first), machine="m1", now=NOW)
+    second = _raise(desk)["item"]
+    assert second["id"] != first["id"]
+
+
+def test_accept_without_an_action_completes(desk):
+    item = _raise(desk)["item"]
+    out = respond(desk, _answer(item), machine="m1", now=NOW)
+    assert [e["type"] for e in out["events"]] == ["equerry.item.responded", "equerry.item.state_changed"]
+    stored = desk.items[item["id"]]
+    assert stored["state"] == "completed"
+    assert stored["last_response"]["type"] == "accept"
+    assert all(equerry.is_valid(e, "Event") for e in out["events"])
+
+
+def test_accept_with_an_action_starts_work(desk):
+    item = _raise(desk, action_request={"action": "merge_pr", "args": {"n": 42}})["item"]
+    respond(desk, _answer(item), machine="m1", now=NOW)
+    assert desk.items[item["id"]]["state"] == "working"
+
+
+def test_ignore_rejects(desk):
+    item = _raise(desk)["item"]
+    respond(desk, _answer(item, "ignore"), machine="m1", now=NOW)
+    assert desk.items[item["id"]]["state"] == "rejected"
+
+
+def test_later_keeps_the_state_and_sets_remind_at(desk):
+    item = _raise(desk)["item"]
+    out = respond(desk, _answer(item, "later", until="2026-11-11T08:00:00Z"), machine="m1", now=NOW)
+    stored = desk.items[item["id"]]
+    assert stored["state"] == "input-required" and stored["remind_at"] == "2026-11-11T08:00:00Z"
+    assert [e["type"] for e in out["events"]] == ["equerry.item.responded", "equerry.item.annotated"]
+
+
+def test_a_stale_revision_is_refused_and_changes_nothing(desk):
+    item = _raise(desk)["item"]
+    _raise(desk, ask="A new ask.")
+    out = respond(desk, _answer(item), machine="m1", now=NOW)
+    assert out["events"][0]["type"] == "equerry.item.refused"
+    assert out["events"][0]["data"]["reason"] == "stale_revision"
+    assert desk.items[item["id"]]["state"] == "input-required"
+
+
+@pytest.mark.parametrize("change, reason", [
+    ({"surface": "gate"}, "not_principal_surface"),
+    ({"by": "session:release-bot"}, "not_allowed"),
+    ({"item": "itm-missing"}, "not_allowed"),
+])
+def test_refusals(desk, change, reason):
+    item = _raise(desk)["item"]
+    out = respond(desk, {**_answer(item), **change}, machine="m1", now=NOW)
+    assert out["events"][0]["data"]["reason"] == reason
+
+
+def test_a_verb_outside_allowed_responses_is_refused(desk):
+    item = _raise(desk, allowed_responses=["accept", "ignore"])["item"]
+    out = respond(desk, _answer(item, "later", until="2026-11-11T08:00:00Z"), machine="m1", now=NOW)
+    assert out["events"][0]["data"]["reason"] == "not_allowed"
+
+
+def test_record_anywhere_apply_on_the_writer(desk):
+    item = _raise(desk)["item"]
+    rec = record(desk, _answer(item))  # e.g. on another machine
+    assert rec["created"] and desk.items[item["id"]]["state"] == "input-required"
+    assert apply(desk, machine="m1", now=NOW)["applied"] == [rec["key"]]
+    assert desk.items[item["id"]]["state"] == "completed"
+    assert apply(desk, machine="m1", now=NOW)["applied"] == []
+
+
+def test_an_identical_retry_is_a_no_op_and_a_different_body_conflicts(desk):
+    item = _raise(desk)["item"]
+    answer = _answer(item, idempotency_key="k" * 32)
+    record(desk, answer)
+    assert record(desk, answer)["created"] is False
+    assert record(desk, dict(answer, at="2026-12-05T10:00:00Z", surface="voice"))["created"] is False
+    out = record(desk, dict(answer, verb="ignore"), machine="m1")
+    assert out["refused"] == "key_conflict"
+    assert desk.responses[answer["idempotency_key"]]["verb"] == "accept"
+    assert [e["data"]["reason"] for e in _events(desk) if e["type"] == "equerry.item.refused"] == ["key_conflict"]
+
+
+def test_the_key_is_stable_and_depends_on_the_answer():
+    a = idempotency_key("i", 1, "accept", {"option": "x"})
+    assert a == idempotency_key("i", 1, "accept", {"option": "x"})
+    assert a != idempotency_key("i", 2, "accept", {"option": "x"})
+    assert len(a) == 32
+
+
+def test_the_tools_take_and_return_json(tmp_path):
+    import json
+
+    from equerry import tools
+
+    root = str(tmp_path / "desk")
+    item = tools.submit({"dedupe_key": "k", "title": "t", "ask": "a", "why_now": "w", "raised_by": "adapter:x"},
+                        rootdir=root, machine="m1", state="input-required")["item"]
+    out = tools.respond({"item": item["id"], "verb": "ignore", "revision": 1, "by": "principal", "surface": "terminal"},
+                        rootdir=root, machine="m1")
+    json.dumps(out)
+    assert [e["type"] for e in out["events"]] == ["equerry.item.responded", "equerry.item.state_changed"]
+
+
+def test_every_event_written_is_valid(desk):
+    item = _raise(desk)["item"]
+    respond(desk, _answer(item, "later", until="2026-12-24T09:00:00Z"), machine="m1")
+    _raise(desk, ask="Approve the merge now.")
+    respond(desk, _answer(desk.items[item["id"]], "ignore", by="someone", surface="tap"), machine="m1")
+    events = _events(desk)
+    assert events and all(equerry.is_valid(e, "Event") for e in events)
+
+
+def test_a_response_applied_before_a_crash_is_not_refused_on_replay(desk):
+    item = _raise(desk)["item"]
+    out = respond(desk, _answer(item), machine="m1")
+    (desk.rootdir / "applied" / f"{out['key']}.json").unlink()  # as if the process died before the marker
+    again = apply(desk, machine="m1")
+    assert again["applied"] == [out["key"]]
+    assert [e["id"] for e in again["events"]] == [e["id"] for e in out["events"]]  # rebuilt, same ids
+    assert len([e for e in _events(desk) if e["type"] == "equerry.item.responded"]) == 1
+    assert desk.items[item["id"]]["state"] == "completed"
+
+
+def test_a_bad_response_file_is_refused_and_does_not_block_the_rest(desk):
+    item = _raise(desk)["item"]
+    (desk.rootdir / "responses").mkdir(parents=True, exist_ok=True)
+    bad = desk.rootdir / "responses" / "bad.json"
+    bad.write_text('{"verb": "accept"}')
+    os.utime(bad, (0, 0))  # unchanged for long: not still arriving
+    (desk.rootdir / "responses" / "list.json").write_text("[1, 2]")
+    os.utime(desk.rootdir / "responses" / "list.json", (0, 0))
+    record(desk, _answer(item))
+    out = apply(desk, machine="m1")
+    assert "bad" not in out["applied"] and len(out["applied"]) == 1
+    assert desk.items[item["id"]]["state"] == "completed"
+    assert "bad" in desk.applied and "list" in desk.applied
+    refused = [e for e in out["events"] if e["type"] == "equerry.item.refused"]
+    assert len(refused) == 2 and all("invalid response file" in e["data"]["detail"] for e in refused)
+    assert all(equerry.is_valid(e, "Event") for e in refused)
+
+
+def test_a_response_still_arriving_is_awaited_not_lost(desk):
+    item = _raise(desk)["item"]
+    full = record(desk, _answer(item))
+    path = desk.rootdir / "responses" / f"{full['key']}.json"
+    text = path.read_text()
+    path.write_text(text[: len(text) // 2])  # half copied by a sync
+    assert apply(desk, machine="m1")["applied"] == []
+    path.write_text(text)
+    assert apply(desk, machine="m1")["applied"] == [full["key"]]
+    assert desk.items[item["id"]]["state"] == "completed"
+
+
+def test_a_refusal_for_a_non_string_item_is_a_valid_event(desk, tmp_path):
+    from equerry.verbs import _refused
+
+    log = EventLog(tmp_path / "ev", machine="m1")
+    assert equerry.is_valid(_refused({"item": 5}, "not_allowed", "x", log, NOW), "Event")
+
+
+def test_a_damaged_dedupe_entry_is_a_miss(desk):
+    item = _raise(desk)["item"]
+    (desk.rootdir / "dedupe").joinpath(next(iter((desk.rootdir / "dedupe").iterdir())).name).write_text("{oops")
+    assert _raise(desk, title="Still the same item")["item"]["id"] == item["id"]
+    assert len(list(desk.items)) == 1
+    assert reindex(desk) == 1
+
+
+def test_an_invalid_invocation_raises_and_records_nothing(desk):
+    with pytest.raises(Exception):
+        record(desk, {"item": "x"})
+    assert list(desk.responses) == []
+
+
+def test_a_title_change_is_kept_without_a_new_revision(desk):
+    item = _raise(desk)["item"]
+    out = _raise(desk, title="A clearer title")
+    assert out["revised"] is False
+    assert desk.items[item["id"]]["title"] == "A clearer title"
+    assert desk.items[item["id"]]["revision"] == 1
+
+
+def test_a_revision_asks_again_and_drops_the_principals_later(desk):
+    item = _raise(desk)["item"]
+    respond(desk, _answer(item, "later", until="2026-12-24T09:00:00Z"), machine="m1")
+    _raise(desk, remind_at="2027-01-01T00:00:00Z")  # a raiser's remind_at does not override the principal's
+    assert desk.items[item["id"]]["remind_at"] == "2026-12-24T09:00:00Z"
+    _raise(desk, ask="Approve the merge now.")
+    after = desk.items[item["id"]]
+    assert after["revision"] == 2 and "remind_at" not in after and after["state"] == "input-required"
+
+
+def test_a_revised_working_item_goes_back_to_the_principal(desk):
+    item = _raise(desk, action_request={"action": "merge_pr"})["item"]
+    respond(desk, _answer(item), machine="m1")
+    assert desk.items[item["id"]]["state"] == "working"
+    out = _raise(desk, action_request={"action": "merge_pr"}, ask="Approve the merge, rebased.")
+    assert out["item"]["state"] == "input-required"
+    assert "equerry.item.state_changed" in [e["type"] for e in out["events"]]
+
+
+def test_an_explicit_id_that_is_terminal_raises_clearly(desk):
+    item = _raise(desk, id="acme/widget#7")["item"]
+    respond(desk, _answer(item, "ignore"), machine="m1")
+    with pytest.raises(ValueError, match="is rejected"):
+        _raise(desk, id="acme/widget#7")
+
+
+def test_submit_finds_the_open_item_through_the_index_and_reindex_rebuilds_it(desk):
+    item = _raise(desk)["item"]
+    assert desk.dedupe[item["dedupe_key"]] == {"item": item["id"]}
+    del desk.dedupe[item["dedupe_key"]]
+    assert reindex(desk) == 1
+    assert _raise(desk)["created"] is False

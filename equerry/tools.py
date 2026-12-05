@@ -16,7 +16,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from equerry import contract
+from equerry import contract, verbs
+from equerry.store import mk_desk
 
 
 def _documents(path: Path) -> list:
@@ -48,4 +49,27 @@ def kinds() -> list[str]:
     return list(contract.kinds())
 
 
-TOOLS = [validate_file, kinds]
+def submit(item: dict, *, rootdir: str = "", machine: str = "", state: str = "submitted") -> dict:
+    """Put an item on the desk at ``rootdir``, or merge it into the open item with its
+    ``dedupe_key``; on the desk's writer of record. See :func:`equerry.verbs.submit`."""
+    out = verbs.submit(mk_desk(rootdir or None), item, state=state, machine=machine or None)
+    return {"item": out["item"], "created": out["created"], "revised": out["revised"]}
+
+
+def record(invocation: dict, *, rootdir: str = "", machine: str = "") -> dict:
+    """Record a principal's response, create-once, on any machine. See :func:`equerry.verbs.record`."""
+    out = verbs.record(mk_desk(rootdir or None), invocation, machine=machine or None)
+    return {"key": out["key"], "created": out["created"], "refused": out["refused"]}
+
+
+def apply(*, rootdir: str = "", machine: str = "") -> dict:
+    """Apply every recorded response not yet applied; on the writer of record."""
+    return verbs.apply(mk_desk(rootdir or None), machine=machine or None)
+
+
+def respond(invocation: dict, *, rootdir: str = "", machine: str = "") -> dict:
+    """Record a response and apply it at once; on the writer of record."""
+    return verbs.respond(mk_desk(rootdir or None), invocation, machine=machine or None)
+
+
+TOOLS = [validate_file, kinds, submit, record, apply, respond]

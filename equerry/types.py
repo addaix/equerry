@@ -380,12 +380,18 @@ class Decision(TypedDict):
     confidence_basis: NotRequired[ConfidenceBasis]
 
 
-class LastResponse(TypedDict):
-    type: ResponseType
-    by: str
-    at: str
-    surface: Surface
-    revision: int
+LastResponse = TypedDict(
+    'LastResponse',
+    {
+        'type': ResponseType,
+        'by': str,
+        'at': str,
+        'surface': Surface,
+        'revision': int,
+        'key': NotRequired[str],
+        'from': NotRequired[State],
+    },
+)
 
 
 class Item(TypedDict):
