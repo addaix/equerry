@@ -4,7 +4,7 @@ An organisation layer for a fleet of coding agents, for one principal who cannot
 
 An equerry is the officer who manages a sovereign's day. This one manages yours when your work is done by many autonomous agents: it knows who is doing what, predicts which of their recommendations you would object to, has managers review the work by concern, briefs you on a cadence with only what needs you, takes "remind me of X" and decides when and how, and lets you act from a phone. Voice is a layer on top of it, not its core.
 
-**Status (2026-11-09): design and research.** No code yet. What exists is the design and the research under `docs/`, and a working first version of the "representative" (the principal's preference model and the reviewer that uses it) built on sibling tools. The name was checked free on PyPI, npm, crates.io and GitHub on 2026-11-09 and is reserved for this project.
+**Status (2026-12-05): design, research, and the contract in code.** The desk contract is a Python package here (one JSON Schema, validation, generated Python and Zod types; [ADR 0001](docs/adr/0001-the-desk-contract-is-a-public-package.md)); the store, event log and verbs follow. What else exists is the design and the research under `docs/`, and a working first version of the "representative" (the principal's preference model and the reviewer that uses it) built on sibling tools. The name was checked free on PyPI, npm, crates.io and GitHub on 2026-11-09 and is reserved for this project.
 
 ## What it is made of
 
@@ -24,7 +24,7 @@ An equerry is the officer who manages a sovereign's day. This one manages yours 
 
 The design is in [docs/architecture.md](docs/architecture.md). The research that led to it is in [docs/research/](docs/research/README.md).
 
-The desk's one record (the item, its states, verbs and event log) is specified in [docs/item.md](docs/item.md) with JSON Schemas in [schemas/](schemas/); what agents may do without asking is the [consent table](docs/consent-table.md), with the default as data in [templates/consent.yaml](templates/consent.yaml).
+The desk's one record (the item, its states, verbs and event log) is specified in [docs/item.md](docs/item.md) with its JSON Schema in [equerry/schemas/](equerry/schemas/) (`python -m equerry validate-file <path>` checks a document); what agents may do without asking is the [consent table](docs/consent-table.md), with the default as data in [templates/consent.yaml](templates/consent.yaml).
 
 ## Teams
 

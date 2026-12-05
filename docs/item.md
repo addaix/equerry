@@ -1,6 +1,6 @@
 # The Item: the desk's one record
 
-Design record, 2026-11-09. The keystone of [architecture.md](architecture.md): every producer (a worker session, a team, the meta-judge, the reminder tick, an adapter over an existing tracker) writes items, and every surface (the phone page, the brief, a push, the bosun, voice) renders them. The machine-readable form is [schemas/item.schema.json](../schemas/item.schema.json) and [schemas/event.schema.json](../schemas/event.schema.json) (JSON Schema draft 2020-12); examples that validate are in [schemas/examples/](../schemas/examples/). This file is the prose contract; when the two disagree, the schema wins and this file is corrected. Research: [synthesis](research/synthesis.md), [agent-organisation-architecture](research/agent-organisation-architecture.md) §E, §G, §H, §J, [agent-ops-visual-interface](research/agent-ops-visual-interface.md) §6–7, [briefs-and-attention-triage](research/briefs-and-attention-triage.md) §5–6, [intelligent-reminders](research/intelligent-reminders.md) §F. Issue: [equerry#1](https://github.com/thorwhalen/equerry/issues/1).
+Design record, 2026-11-09. The keystone of [architecture.md](architecture.md): every producer (a worker session, a team, the meta-judge, the reminder tick, an adapter over an existing tracker) writes items, and every surface (the phone page, the brief, a push, the bosun, voice) renders them. The machine-readable form is [equerry/schemas/equerry.schema.json](../equerry/schemas/equerry.schema.json) (JSON Schema draft 2020-12, one file, every definition under `$defs`); examples that validate are in [equerry/schemas/examples/](../equerry/schemas/examples/). Python types and Zod schemas are generated from it ([ADR 0001](adr/0001-the-desk-contract-is-a-public-package.md)). This file is the prose contract; when the two disagree, the schema wins and this file is corrected. Research: [synthesis](research/synthesis.md), [agent-organisation-architecture](research/agent-organisation-architecture.md) §E, §G, §H, §J, [agent-ops-visual-interface](research/agent-ops-visual-interface.md) §6–7, [briefs-and-attention-triage](research/briefs-and-attention-triage.md) §5–6, [intelligent-reminders](research/intelligent-reminders.md) §F. Issue: [equerry#1](https://github.com/thorwhalen/equerry/issues/1).
 
 ## In one paragraph
 
@@ -25,7 +25,7 @@ Writers: **raiser** (the producer that submitted it), **store** (the desk's writ
 | `why_now` | string, ≤ ~15 words | yes | raiser | "Third similar ask this month; gates passed." |
 | `if_ignored` | string | no | raiser | "The next IP question is answered by hand again." |
 | `said` | `{at, basis}` | no | raiser | `{at: "2026-11-09T14:02Z", basis: "transcript"}`: the claim's own time, never restamped |
-| `decision` | `{question, options[], recommendation}` or null | no | raiser | options are strings or `{id, label, effect, action_class, reversibility}` (Task) |
+| `decision` | `{question, options[], recommendation, confidence, confidence_basis}` or null | no | raiser | options are strings or `{id, label, effect, action_class, reversibility}` (Task); `confidence` is `low`, `moderate` or `high`, the weakest of `confidence_basis` `{margin, flips_if, facts_read, run_cap}`, never a score; the gate requires `high` for `route: auto` and never widens a route on it |
 | `action_request` | `{action, args}` | no | raiser | `{action: "merge_pr", args: {url: …}}`; absent when accepting only acknowledges |
 | `allowed_responses` | subset of the five verbs | no (all five) | raiser; gate may narrow | `["accept", "respond", "ignore", "later"]` |
 | `action_class` | consent class | no | gate, by rule | `create_agent_primitive` (see [consent-table.md](consent-table.md)) |
@@ -71,7 +71,7 @@ Reminder states map onto these without new names: scheduled is `submitted` with 
 
 ## Verbs
 
-A response is a `VerbInvocation` (`equerry.item.responded` data): `verb`, `revision` (the one the principal saw), `args`, `text`, `until`, `by`, `surface`, `idempotency_key`. The store accepts it only if the item is `input-required`, the verb is in `allowed_responses`, `revision` equals the current revision, `by` is the principal (or the owner) and `surface` is one of the principal's surfaces (`tap`, `push_action`, `voice`, `terminal`). Anything else writes `equerry.item.refused` with the reason and changes nothing.
+A response is a `VerbInvocation` (`equerry.item.responded` data): `item` (the item id), `verb`, `revision` (the one the principal saw), `args`, `text`, `until`, `by`, `surface`, `idempotency_key`. The store accepts it only if the item is `input-required`, the verb is in `allowed_responses`, `revision` equals the current revision, `by` is the principal (or the owner) and `surface` is one of the principal's surfaces (`tap`, `push_action`, `voice`, `terminal`). Anything else writes `equerry.item.refused` with the reason and changes nothing.
 
 | Verb | Args | State | Log | Then |
 |---|---|---|---|---|
@@ -85,7 +85,7 @@ The interface report's verbs map onto these: `choose(option)` and `approve` are 
 
 ## Events: one CloudEvents line per change
 
-Each line of the log is a CloudEvents 1.0 event in JSON format: `specversion`, `id`, `source`, `type`, `subject` (the item id), `time`, `datacontenttype: application/json`, `data`. Consumers treat equal `(source, id)` as the same event.
+Each line of the log is a CloudEvents 1.0 event in JSON format: `specversion`, `id`, `source`, `type`, `subject` (the item id), `time`, `datacontenttype: application/json`, `data`. Consumers treat equal `(source, id)` as the same event. A writer validates what it writes; a reader never validates the log, and skips event types and fields it does not know, so machines on different versions can share one events folder.
 
 ```json
 {"specversion":"1.0","id":"resp-3f9a1c0b7d2e","source":"/equerry/desk/m1","type":"equerry.item.responded","subject":"itm-01JC8Z3K4M2N5P6Q7R8S9T0V1W","time":"2026-11-10T06:12:40Z","datacontenttype":"application/json","data":{"verb":"accept","revision":1,"args":{"option":"admit"},"by":"principal","surface":"tap","idempotency_key":"3f9a1c0b7d2e"}}
@@ -103,6 +103,7 @@ Each line of the log is a CloudEvents 1.0 event in JSON format: `specversion`, `
 | `equerry.item.refused` | a verb or an action was refused | `{reason, verb, idempotency_key, by, surface, detail}` |
 | `equerry.item.woke` | the tick reached `remind_at` or a trigger fired | `{remind_at, trigger}` |
 | `equerry.source.checked` | an adapter read a source, or could not | `{source, ok, reason}` |
+| `equerry.item.overridden` | an observer saw the principal undo an agent's action outside any principal surface (a revert, a closed PR, a deleted branch); `subject` is the item id, or the URL of what was undone when there is no item. Never a response: only a principal surface writes those | `{undone, target, item, by, observed_via, detail}` |
 
 The current item file is a cache of the log's effect, kept in first-class fields so an export is one list; the log is the history and the labelled data the representative is recalibrated on. Every automated decision (each `routed`, each `auto`) is in it.
 
@@ -110,7 +111,7 @@ The current item file is a cache of the log's effect, kept in first-class fields
 
 - **`dedupe_key`** decides whether a submission is a new item. If an open (non-terminal) item has the same key, the submission is merged into it: a no-op when nothing decision-relevant differs, a `revised` event otherwise. If only terminal items have the key, a new item is created. Keys stay specific (a whole repository as a key would swallow different problems).
 - **`revision`** is an integer the store increments when the ask, the decision, the action request or the action class changes, that is, when the principal would have to decide again. Annotations, attention and `remind_at` do not bump it. A response carries the revision it was made on; a response on an older revision is refused with `stale_revision`, so a slow phone cannot approve something that has changed since.
-- **`idempotency_key`** on every response is `sha256(item_id, revision, verb, canonical JSON of args and text)`, hex, truncated to 32 characters. The store writes `responses/<key>.json` create-once in the same step as the effect: an identical retry is a no-op success, a different body under the same key is refused with `key_conflict`. The `responded` event's `id` is derived from the key, so a replayed event deduplicates too.
+- **`idempotency_key`** on every response is the sha256 of the canonical JSON of `[item, revision, verb, args, text, until]` (sorted keys, no spaces), hex, truncated to 32 characters (`equerry.verbs.idempotency_key`). The store writes `responses/<key>.json` create-once in the same step as the effect: an identical retry is a no-op success, a different body under the same key is refused with `key_conflict`. The `responded` event's `id` is derived from the key, so a replayed event deduplicates too.
 - **Store versions** are separate from revisions: every item file write carries the version it read (`If-Match`, as in openloops' board store), and a write on a moved version is retried after re-reading, never forced.
 
 ## How things become items
@@ -154,4 +155,4 @@ One writer of record per desk; other machines contribute events and responses th
 
 ## Not in v1
 
-No code yet: the Python dataclasses and the Zod mirror generated from these schemas, the store, the verbs endpoint and the adapters are the remaining work on [equerry#1](https://github.com/thorwhalen/equerry/issues/1). Not designed here at all: `Actor` and `DeskSnapshot` beyond the sentence above; `delegate` and `spot_check`; per-item budgets and claims or leases; the score as a stored field; multi-writer sync; an A2A server; push and voice transport. The tick that wakes reminders and catches stalls is designed in the reminders report and built with reminders.
+In code: the schema, validation (`equerry.validate`), and the Python and Zod types generated from it. The store, the event log and the verbs follow on [equerry#1](https://github.com/addaix/equerry/issues/1), per [ADR 0001](adr/0001-the-desk-contract-is-a-public-package.md); the adapters stay with each instance. `Actor` and `DeskSnapshot` are in the schema in their first form (an actor's id and kind; a snapshot open to sections an instance adds). Not designed here at all: `delegate` and `spot_check`; per-item budgets and claims or leases; the score as a stored field; multi-writer sync; an A2A server; push and voice transport. The tick that wakes reminders and catches stalls is designed in the reminders report and built with reminders.

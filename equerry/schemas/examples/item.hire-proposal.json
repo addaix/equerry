@@ -17,7 +17,9 @@
       { "id": "admit", "label": "Admit it", "effect": "Moves the proposal to the team's skills; the roster marks it active.", "action_class": "create_agent_primitive", "reversibility": "two_way" },
       { "id": "refuse", "label": "Refuse", "effect": "The proposal stays inert and is marked refused in the growth log.", "action_class": "reversible", "reversibility": "two_way" }
     ],
-    "recommendation": "admit"
+    "recommendation": "admit",
+    "confidence": "moderate",
+    "confidence_basis": { "margin": "high", "flips_if": "A second team already owns this checklist.", "facts_read": true, "run_cap": "moderate" }
   },
   "action_request": { "action": "admit_primitive", "args": { "team": "legal", "primitive": "legal/ip-chain-check", "proposal": "teams/legal/proposed/ip-chain-check/" } },
   "allowed_responses": ["accept", "respond", "ignore", "later"],
