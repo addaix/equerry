@@ -1,0 +1,23 @@
+{
+  "name": "equerry",
+  "version": "0.0.1",
+  "private": true,
+  "description": "The equerry desk contract as Zod schemas and TypeScript types, generated from equerry/schemas/equerry.schema.json.",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": "./src/contract.ts",
+    "./schema.json": "../equerry/schemas/equerry.schema.json"
+  },
+  "scripts": {
+    "generate": "node scripts/generate.mjs",
+    "test": "node --experimental-strip-types --test test/contract.test.mjs"
+  },
+  "peerDependencies": {
+    "zod": "^4.6.0"
+  },
+  "devDependencies": {
+    "json-schema-to-zod": "2.8.1",
+    "zod": "4.6.7"
+  }
+}

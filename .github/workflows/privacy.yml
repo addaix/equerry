@@ -1,0 +1,27 @@
+# Every pull request: what it adds passes pubcheck (ADR 0001, decision 8).
+# A hosted runner has no name registry: this covers the generic detectors (paths, private
+# references, credentials, mentions); the lander's local run covers private names.
+name: privacy
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+permissions:
+  contents: read
+jobs:
+  scan:
+    name: privacy scan (generic detectors; names are checked locally)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install pubcheck==0.0.9
+      - name: Scan the added lines and the PR body
+        env:
+          BODY: ${{ github.event.pull_request.body }}
+        run: |
+          printf '%s' "$BODY" > "$RUNNER_TEMP/body.md"
+          python scripts/privacy_scan.py "origin/${{ github.base_ref }}" --body "$RUNNER_TEMP/body.md" --no-registry

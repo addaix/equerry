@@ -30,7 +30,7 @@ An action happens without the principal only when both hold:
 
 Everything else becomes an exception item on the desk, annotated "Recommended: X. The preference model thinks you may disagree because Y [source]". Items under tolerance are logged, not shown. Near-misses are shown first: they teach the record most.
 
-The item, its states, verbs, events and desk store are specified in [item.md](item.md) (schemas in `schemas/`); the action classes and their allowed / ask first / off settings in [consent-table.md](consent-table.md).
+The item, its states, verbs, events and desk store are specified in [item.md](item.md) (the schema in `equerry/schemas/equerry.schema.json`); the action classes and their allowed / ask first / off settings in [consent-table.md](consent-table.md).
 
 ## Decision rights (RAPID)
 

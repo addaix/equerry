@@ -1,0 +1,1542 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/addaix/equerry/blob/main/equerry/schemas/equerry.schema.json",
+  "title": "equerry",
+  "description": "The desk's contract: every definition the organisation layer exchanges, under $defs, with local references only. Validate a document against one of them, e.g. {\"$ref\": \"#/$defs/Item\"}. See docs/item.md and docs/adr/0001-the-desk-contract-is-a-public-package.md.",
+  "$defs": {
+    "Item": {
+      "title": "Item",
+      "description": "One request for the principal's attention, on the desk. The contract every surface renders. See docs/item.md.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "dedupe_key",
+        "revision",
+        "state",
+        "title",
+        "ask",
+        "why_now",
+        "raised_by",
+        "created",
+        "updated"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Stable id. owner/repo#N when the item is a GitHub issue or PR (the same rule as openloops' Task.id); otherwise itm-<ULID>. Written by the store on submit."
+        },
+        "dedupe_key": {
+          "type": "string",
+          "minLength": 1,
+          "description": "What makes two submissions the same item: a canonical URL, or a hash of session id + question. Only open items are matched."
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Counts changes to what the principal would have to decide again (ask, decision, action_request, action_class). Written by the store. Annotations and attention do not bump it."
+        },
+        "state": {
+          "$ref": "#/$defs/State"
+        },
+        "band": {
+          "enum": [
+            "decide",
+            "unblock",
+            "review",
+            "reply",
+            "deadline",
+            "risk",
+            "awareness"
+          ],
+          "default": "awareness",
+          "description": "What kind of need, from the brief's classes."
+        },
+        "severity": {
+          "enum": [
+            "interrupt",
+            "today",
+            "review",
+            "fyi"
+          ],
+          "default": "fyi",
+          "description": "How loudly it may reach the principal; maps to the push ladder."
+        },
+        "labels": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "uniqueItems": true,
+          "default": [],
+          "description": "Free tags with a few known ones: hire, escalate, manual-task, likely-done, stale."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Verb first, at most about 12 words. Same as Task.title."
+        },
+        "ask": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The one imperative line: what the principal is asked to do. Same as Task.ask."
+        },
+        "ask_verbatim": {
+          "type": "string",
+          "description": "The requester's own words, clipped, quoted, never paraphrased."
+        },
+        "why_now": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Why this needs the principal now, in at most about 15 words."
+        },
+        "if_ignored": {
+          "type": "string",
+          "description": "What happens if nobody acts."
+        },
+        "said": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "at",
+            "basis"
+          ],
+          "description": "When the underlying claim was made, never restamped: the age of the claim.",
+          "properties": {
+            "at": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "date-time"
+            },
+            "basis": {
+              "type": "string",
+              "description": "transcript, registry, ledger heading, issue, upper bound ..."
+            }
+          }
+        },
+        "decision": {
+          "description": "The decision requested, same shape and name as openloops' Task.decision. Null when nothing is to be chosen.",
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "question"
+              ],
+              "properties": {
+                "question": {
+                  "type": "string"
+                },
+                "options": {
+                  "type": "array",
+                  "items": {
+                    "oneOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "$ref": "#/$defs/Option"
+                      }
+                    ]
+                  }
+                },
+                "recommendation": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "An option id, or a line of text; null when the producer has none."
+                },
+                "confidence": {
+                  "$ref": "#/$defs/Confidence"
+                },
+                "confidence_basis": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "description": "The three factors; confidence is the weakest of them, never a sum.",
+                  "properties": {
+                    "margin": {
+                      "$ref": "#/$defs/Confidence",
+                      "description": "Margin over the runner-up option."
+                    },
+                    "flips_if": {
+                      "type": "string",
+                      "description": "The fact that would flip the choice."
+                    },
+                    "facts_read": {
+                      "type": "boolean",
+                      "description": "Whether the deciding facts were read in this run."
+                    },
+                    "run_cap": {
+                      "$ref": "#/$defs/Confidence",
+                      "description": "The cap the run's measured conditions (model, effort, context fill, compactions) put on it."
+                    }
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "action_request": {
+          "description": "What will be done on accept (Agent Inbox's action_request). Absent when accepting only acknowledges.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "action"
+          ],
+          "properties": {
+            "action": {
+              "type": "string",
+              "description": "A verb the acting session understands: merge_pr, admit_primitive, send_message ..."
+            },
+            "args": {
+              "type": "object"
+            }
+          }
+        },
+        "allowed_responses": {
+          "type": "array",
+          "uniqueItems": true,
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/ResponseType"
+          },
+          "default": [
+            "accept",
+            "edit",
+            "respond",
+            "ignore",
+            "later"
+          ]
+        },
+        "action_class": {
+          "$ref": "#/$defs/ActionClass"
+        },
+        "reversibility": {
+          "enum": [
+            "two_way",
+            "one_way",
+            "unknown"
+          ],
+          "description": "Written by the gate from the rule table, never by a model."
+        },
+        "route": {
+          "enum": [
+            "auto",
+            "shown",
+            "logged"
+          ],
+          "description": "The gate's verdict: acted without the principal, shown on the desk, or logged under tolerance."
+        },
+        "predicted_objection": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "risk",
+            "coverage",
+            "by"
+          ],
+          "description": "The representative's note. Written only by the representative.",
+          "properties": {
+            "risk": {
+              "enum": [
+                "low",
+                "medium",
+                "high",
+                "uncalibrated"
+              ]
+            },
+            "coverage": {
+              "enum": [
+                "direct",
+                "adjacent",
+                "none"
+              ]
+            },
+            "reason": {
+              "type": "string"
+            },
+            "instead": {
+              "type": "string",
+              "description": "What the principal would likely say instead."
+            },
+            "settle": {
+              "type": "string",
+              "description": "The one question to the principal that would settle the verdict; most useful on a medium risk."
+            },
+            "sources": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Record lines the reason cites."
+            },
+            "by": {
+              "type": "string"
+            },
+            "at": {
+              "type": "string",
+              "format": "date-time"
+            }
+          }
+        },
+        "review": {
+          "type": "array",
+          "default": [],
+          "description": "Findings from managers by concern, in the one opinion schema, by reference.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "concern",
+              "severity",
+              "summary",
+              "by"
+            ],
+            "properties": {
+              "concern": {
+                "type": "string"
+              },
+              "severity": {
+                "enum": [
+                  "blocker",
+                  "major",
+                  "minor",
+                  "note"
+                ]
+              },
+              "summary": {
+                "type": "string"
+              },
+              "ref": {
+                "type": "string"
+              },
+              "by": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "raised_by": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Actor id of the producer: a session, a team lead's calling session, the meta-judge, the tick, an adapter."
+        },
+        "owner": {
+          "type": "string",
+          "default": "principal",
+          "description": "Who holds the decision right."
+        },
+        "session": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id"
+          ],
+          "description": "The session to resume with the response, if any.",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "cwd": {
+              "type": "string"
+            }
+          }
+        },
+        "url": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The item's own page (issue, PR, artifact). Same as Task.url."
+        },
+        "links": {
+          "type": "array",
+          "default": [],
+          "description": "Evidence, artifacts first, the item itself last. Same as Task.links.",
+          "items": {
+            "type": "object",
+            "required": [
+              "label",
+              "url"
+            ],
+            "properties": {
+              "label": {
+                "type": "string"
+              },
+              "url": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "tier": {
+          "enum": [
+            "tap",
+            "browser",
+            "session",
+            "physical",
+            "mac-only"
+          ],
+          "description": "Where the principal does it. Same vocabulary as Task.tier."
+        },
+        "minutes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "Estimate. Same as Task.minutes."
+        },
+        "prompt": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Paste-ready request for a coding session. Same as Task.prompt."
+        },
+        "machine": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Machine the item concerns. Same as Task.machine."
+        },
+        "unblocks": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "Ids this item unblocks. Same as Task.unblocks."
+        },
+        "source": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "How the item was found (adapter or producer name). Same as Task.source."
+        },
+        "due": {
+          "type": "string",
+          "format": "date-time",
+          "description": "A date that passes without action."
+        },
+        "expires_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "on_expiry": {
+          "enum": [
+            "stay_open",
+            "cancel"
+          ],
+          "default": "stay_open"
+        },
+        "remind_at": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Set by later; the tick wakes the item at this time."
+        },
+        "reminder": {
+          "$ref": "#/$defs/Reminder"
+        },
+        "attention": {
+          "type": "object",
+          "additionalProperties": false,
+          "default": {},
+          "description": "The shown-ledger for this item, per revision.",
+          "properties": {
+            "seen_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "seen_revision": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "shown_count": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        "last_response": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "by",
+            "at",
+            "surface",
+            "revision"
+          ],
+          "description": "Copy of the latest response, for snapshots. The response events are the record.",
+          "properties": {
+            "type": {
+              "$ref": "#/$defs/ResponseType"
+            },
+            "by": {
+              "type": "string"
+            },
+            "at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "surface": {
+              "$ref": "#/$defs/Surface"
+            },
+            "revision": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        },
+        "created": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updated": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "ext": {
+          "type": "object",
+          "default": {},
+          "description": "Source-specific passthrough, namespaced by source, e.g. ext.openloops.pattern. Nothing equerry reads.",
+          "additionalProperties": {
+            "type": "object"
+          }
+        }
+      }
+    },
+    "State": {
+      "enum": [
+        "submitted",
+        "working",
+        "input-required",
+        "completed",
+        "failed",
+        "canceled",
+        "rejected"
+      ],
+      "description": "A2A task state names."
+    },
+    "ResponseType": {
+      "enum": [
+        "accept",
+        "edit",
+        "respond",
+        "ignore",
+        "later"
+      ]
+    },
+    "Surface": {
+      "enum": [
+        "tap",
+        "push_action",
+        "voice",
+        "terminal",
+        "gate",
+        "tick"
+      ],
+      "description": "Where a response or change came from. Only tap, push_action, voice and terminal are the principal's surfaces; gate and tick are automated."
+    },
+    "ActionClass": {
+      "enum": [
+        "spend",
+        "delete",
+        "message_person",
+        "publish",
+        "merge_outside_orgs",
+        "secret_or_account_change",
+        "create_agent_primitive",
+        "grant_permission",
+        "schedule",
+        "read_sensitive_field",
+        "reversible",
+        "unknown"
+      ],
+      "description": "The consent class, decided by a rule. See docs/consent-table.md."
+    },
+    "Option": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "label"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "effect": {
+          "type": "string"
+        },
+        "action_class": {
+          "$ref": "#/$defs/ActionClass"
+        },
+        "reversibility": {
+          "enum": [
+            "two_way",
+            "one_way",
+            "unknown"
+          ]
+        }
+      }
+    },
+    "Reminder": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "intent",
+        "trigger"
+      ],
+      "properties": {
+        "intent": {
+          "type": "string",
+          "description": "What to do, in the principal's words."
+        },
+        "verbatim": {
+          "type": "string"
+        },
+        "trigger": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "enum": [
+                "time",
+                "window",
+                "event",
+                "none"
+              ]
+            },
+            "at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "window": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "start",
+                "end"
+              ],
+              "properties": {
+                "start": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "end": {
+                  "type": "string",
+                  "format": "date-time"
+                }
+              }
+            },
+            "event": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "source",
+                "match"
+              ],
+              "properties": {
+                "source": {
+                  "type": "string"
+                },
+                "match": {
+                  "type": "string"
+                }
+              },
+              "title": "EventTrigger"
+            },
+            "tz": {
+              "type": "string",
+              "description": "IANA zone."
+            },
+            "floating": {
+              "type": "boolean",
+              "default": false
+            },
+            "rrule": {
+              "type": "string"
+            },
+            "fallback": {
+              "type": "object",
+              "properties": {
+                "after": {
+                  "type": "string"
+                },
+                "to": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "channel": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "start": {
+              "enum": [
+                "L0",
+                "L1",
+                "L2",
+                "L3",
+                "L4"
+              ]
+            },
+            "max": {
+              "enum": [
+                "L0",
+                "L1",
+                "L2",
+                "L3",
+                "L4"
+              ]
+            },
+            "respect_quiet_hours": {
+              "type": "boolean",
+              "default": true
+            }
+          }
+        },
+        "done_when": {
+          "type": "string",
+          "description": "A shell predicate; passing means done."
+        },
+        "echo": {
+          "type": "string",
+          "description": "The one line confirmed at capture."
+        },
+        "snoozes": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 0
+        }
+      }
+    },
+    "SubmittedData": {
+      "type": "object",
+      "required": [
+        "item"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "item": {
+          "$ref": "#/$defs/Item"
+        }
+      }
+    },
+    "RevisedData": {
+      "type": "object",
+      "required": [
+        "revision",
+        "patch",
+        "by"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "revision": {
+          "type": "integer",
+          "minimum": 2
+        },
+        "patch": {
+          "type": "array",
+          "description": "RFC 6902 JSON Patch from the previous revision."
+        },
+        "reason": {
+          "type": "string"
+        },
+        "by": {
+          "type": "string"
+        }
+      }
+    },
+    "AnnotatedData": {
+      "type": "object",
+      "required": [
+        "field",
+        "value",
+        "by"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "field": {
+          "enum": [
+            "predicted_objection",
+            "review",
+            "attention",
+            "labels",
+            "remind_at"
+          ]
+        },
+        "value": {},
+        "by": {
+          "type": "string"
+        }
+      }
+    },
+    "RoutedData": {
+      "type": "object",
+      "required": [
+        "route",
+        "action_class",
+        "reversibility",
+        "consent",
+        "revision"
+      ],
+      "additionalProperties": false,
+      "description": "The gate's verdict, which is also the consent table's log line.",
+      "properties": {
+        "route": {
+          "enum": [
+            "auto",
+            "shown",
+            "logged"
+          ]
+        },
+        "action_class": {
+          "$ref": "#/$defs/ActionClass"
+        },
+        "reversibility": {
+          "enum": [
+            "two_way",
+            "one_way",
+            "unknown"
+          ]
+        },
+        "consent": {
+          "type": "object",
+          "required": [
+            "setting",
+            "from"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "setting": {
+              "enum": [
+                "allowed",
+                "ask_first",
+                "off"
+              ]
+            },
+            "from": {
+              "type": "string",
+              "description": "default, consent.yaml, consent.yaml#rule-id, or letter:<team>"
+            },
+            "rule": {
+              "type": "string",
+              "description": "Id of the classification rule that chose the class."
+            }
+          }
+        },
+        "risk": {
+          "enum": [
+            "low",
+            "medium",
+            "high",
+            "uncalibrated"
+          ]
+        },
+        "coverage": {
+          "enum": [
+            "direct",
+            "adjacent",
+            "none"
+          ]
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "RespondedData": {
+      "$ref": "#/$defs/VerbInvocation",
+      "description": "A VerbInvocation, as applied by the store."
+    },
+    "StateChangedData": {
+      "type": "object",
+      "required": [
+        "from",
+        "to",
+        "cause",
+        "by"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "from": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/State"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "to": {
+          "$ref": "#/$defs/State"
+        },
+        "cause": {
+          "enum": [
+            "submit",
+            "gate",
+            "verb",
+            "receipt",
+            "raiser",
+            "tick"
+          ]
+        },
+        "by": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        }
+      }
+    },
+    "DeliveredData": {
+      "type": "object",
+      "required": [
+        "channel",
+        "revision"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "channel": {
+          "type": "string",
+          "description": "desk, brief, push, voice ..."
+        },
+        "level": {
+          "enum": [
+            "L0",
+            "L1",
+            "L2",
+            "L3",
+            "L4"
+          ]
+        },
+        "brief_id": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "RefusedData": {
+      "type": "object",
+      "required": [
+        "reason",
+        "by"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "reason": {
+          "enum": [
+            "stale_revision",
+            "not_allowed",
+            "not_principal_surface",
+            "key_conflict",
+            "terminal_state",
+            "off_by_consent"
+          ]
+        },
+        "verb": {
+          "type": "string"
+        },
+        "idempotency_key": {
+          "type": "string"
+        },
+        "by": {
+          "type": "string"
+        },
+        "surface": {
+          "type": "string"
+        },
+        "detail": {
+          "type": "string"
+        }
+      }
+    },
+    "WokeData": {
+      "type": "object",
+      "required": [
+        "remind_at"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "remind_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "trigger": {
+          "type": "string"
+        }
+      }
+    },
+    "SourceCheckedData": {
+      "type": "object",
+      "required": [
+        "source",
+        "ok"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "source": {
+          "type": "string"
+        },
+        "ok": {
+          "type": "boolean"
+        },
+        "reason": {
+          "type": "string"
+        }
+      }
+    },
+    "Event": {
+      "title": "Event",
+      "description": "One line of the desk's append-only event log: a CloudEvents 1.0 event in JSON format. Consumers treat equal (source, id) as duplicates. One branch of oneOf per type. See docs/item.md.",
+      "type": "object",
+      "required": [
+        "specversion",
+        "id",
+        "source",
+        "type",
+        "time",
+        "data"
+      ],
+      "properties": {
+        "specversion": {
+          "const": "1.0"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Unique within source. Deterministic when the event is derived from an idempotent cause (a response's idempotency key)."
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1,
+          "description": "URI-reference of the writer, e.g. /equerry/desk/<machine-id> or /equerry/gate."
+        },
+        "type": {
+          "type": "string",
+          "pattern": "^equerry\\.",
+          "description": "Reverse-DNS event type; one branch of oneOf per type."
+        },
+        "subject": {
+          "type": "string",
+          "description": "The item id, for every equerry.item.* event."
+        },
+        "time": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "datacontenttype": {
+          "const": "application/json"
+        },
+        "dataschema": {
+          "type": "string"
+        },
+        "data": {
+          "type": "object"
+        }
+      },
+      "oneOf": [
+        {
+          "title": "SubmittedEvent",
+          "type": "object",
+          "required": [
+            "type",
+            "data",
+            "subject"
+          ],
+          "properties": {
+            "type": {
+              "const": "equerry.item.submitted"
+            },
+            "data": {
+              "$ref": "#/$defs/SubmittedData"
+            },
+            "subject": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "description": "type equerry.item.submitted"
+        },
+        {
+          "title": "RevisedEvent",
+          "type": "object",
+          "required": [
+            "type",
+            "data",
+            "subject"
+          ],
+          "properties": {
+            "type": {
+              "const": "equerry.item.revised"
+            },
+            "data": {
+              "$ref": "#/$defs/RevisedData"
+            },
+            "subject": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "description": "type equerry.item.revised"
+        },
+        {
+          "title": "AnnotatedEvent",
+          "type": "object",
+          "required": [
+            "type",
+            "data",
+            "subject"
+          ],
+          "properties": {
+            "type": {
+              "const": "equerry.item.annotated"
+            },
+            "data": {
+              "$ref": "#/$defs/AnnotatedData"
+            },
+            "subject": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "description": "type equerry.item.annotated"
+        },
+        {
+          "title": "RoutedEvent",
+          "type": "object",
+          "required": [
+            "type",
+            "data",
+            "subject"
+          ],
+          "properties": {
+            "type": {
+              "const": "equerry.item.routed"
+            },
+            "data": {
+              "$ref": "#/$defs/RoutedData"
+            },
+            "subject": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "description": "type equerry.item.routed"
+        },
+        {
+          "title": "RespondedEvent",
+          "type": "object",
+          "required": [
+            "type",
+            "data",
+            "subject"
+          ],
+          "properties": {
+            "type": {
+              "const": "equerry.item.responded"
+            },
+            "data": {
+              "$ref": "#/$defs/RespondedData"
+            },
+            "subject": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "description": "type equerry.item.responded"
+        },
+        {
+          "title": "StateChangedEvent",
+          "type": "object",
+          "required": [
+            "type",
+            "data",
+            "subject"
+          ],
+          "properties": {
+            "type": {
+              "const": "equerry.item.state_changed"
+            },
+            "data": {
+              "$ref": "#/$defs/StateChangedData"
+            },
+            "subject": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "description": "type equerry.item.state_changed"
+        },
+        {
+          "title": "DeliveredEvent",
+          "type": "object",
+          "required": [
+            "type",
+            "data",
+            "subject"
+          ],
+          "properties": {
+            "type": {
+              "const": "equerry.item.delivered"
+            },
+            "data": {
+              "$ref": "#/$defs/DeliveredData"
+            },
+            "subject": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "description": "type equerry.item.delivered"
+        },
+        {
+          "title": "RefusedEvent",
+          "type": "object",
+          "required": [
+            "type",
+            "data",
+            "subject"
+          ],
+          "properties": {
+            "type": {
+              "const": "equerry.item.refused"
+            },
+            "data": {
+              "$ref": "#/$defs/RefusedData"
+            },
+            "subject": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "description": "type equerry.item.refused"
+        },
+        {
+          "title": "WokeEvent",
+          "type": "object",
+          "required": [
+            "type",
+            "data",
+            "subject"
+          ],
+          "properties": {
+            "type": {
+              "const": "equerry.item.woke"
+            },
+            "data": {
+              "$ref": "#/$defs/WokeData"
+            },
+            "subject": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "description": "type equerry.item.woke"
+        },
+        {
+          "title": "SourceCheckedEvent",
+          "type": "object",
+          "required": [
+            "type",
+            "data"
+          ],
+          "properties": {
+            "type": {
+              "const": "equerry.source.checked"
+            },
+            "data": {
+              "$ref": "#/$defs/SourceCheckedData"
+            }
+          },
+          "description": "type equerry.source.checked"
+        },
+        {
+          "title": "OverriddenEvent",
+          "description": "type equerry.item.overridden",
+          "type": "object",
+          "required": [
+            "type",
+            "data",
+            "subject"
+          ],
+          "properties": {
+            "type": {
+              "const": "equerry.item.overridden"
+            },
+            "subject": {
+              "type": "string",
+              "minLength": 1
+            },
+            "data": {
+              "$ref": "#/$defs/OverriddenData"
+            }
+          }
+        }
+      ]
+    },
+    "OverriddenData": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "undone",
+        "target",
+        "by"
+      ],
+      "description": "An override of an agent's action seen outside any principal surface (a reverted commit, a closed PR, a deleted branch). Written by an observer, never a response: subject is the item id when one exists, else the canonical URL of what was undone.",
+      "properties": {
+        "undone": {
+          "enum": [
+            "revert",
+            "close",
+            "delete",
+            "reopen",
+            "edit",
+            "other"
+          ],
+          "description": "What the principal did to the agent's action."
+        },
+        "target": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The URL or reference of what was undone."
+        },
+        "item": {
+          "type": "string",
+          "description": "The item id, when one exists."
+        },
+        "by": {
+          "type": "string",
+          "description": "Actor id of the observer that saw it."
+        },
+        "observed_via": {
+          "type": "string",
+          "description": "Where it was seen: github, git, terminal ..."
+        },
+        "detail": {
+          "type": "string"
+        }
+      }
+    },
+    "Confidence": {
+      "enum": [
+        "low",
+        "moderate",
+        "high"
+      ],
+      "description": "Ordinal confidence; combined by the weakest factor. The gate requires high for route auto and never widens a route on it."
+    },
+    "VerbInvocation": {
+      "type": "object",
+      "required": [
+        "verb",
+        "revision",
+        "by",
+        "surface",
+        "idempotency_key"
+      ],
+      "additionalProperties": false,
+      "description": "A response from a principal surface: recorded as responses/<idempotency_key>.json, and the data of its equerry.item.responded event. item is optional in the schema so events written before it was added stay valid; equerry.verbs.record requires it.",
+      "properties": {
+        "item": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The item id (the event's subject carries it too)."
+        },
+        "verb": {
+          "$ref": "#/$defs/ResponseType"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "The item revision the principal saw."
+        },
+        "args": {
+          "type": "object",
+          "description": "edit: the edited action args; accept: optional chosen option {option}."
+        },
+        "text": {
+          "type": "string",
+          "description": "respond: the text for the producer."
+        },
+        "until": {
+          "type": "string",
+          "description": "later: a date-time, or on_change."
+        },
+        "by": {
+          "type": "string"
+        },
+        "surface": {
+          "$ref": "#/$defs/Surface"
+        },
+        "at": {
+          "type": "string",
+          "format": "date-time",
+          "description": "When the principal answered, as the surface saw it. Orders responses that arrive together."
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 8,
+          "description": "sha256 of the canonical JSON of [item, revision, verb, args, text, until], hex, first 32 characters (equerry.verbs.idempotency_key)."
+        }
+      }
+    },
+    "Actor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "kind"
+      ],
+      "description": "Who wrote something. Items and events carry the id only; this is its record.",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "principal, secretary, gate, tick, meta-judge, or <kind>:<name> (session:release-bot, adapter:openloops)."
+        },
+        "kind": {
+          "enum": [
+            "principal",
+            "secretary",
+            "session",
+            "team",
+            "representative",
+            "reviewer",
+            "meta-judge",
+            "gate",
+            "tick",
+            "adapter",
+            "observer"
+          ]
+        },
+        "name": {
+          "type": "string"
+        }
+      }
+    },
+    "DeskSnapshot": {
+      "type": "object",
+      "required": [
+        "schema",
+        "generated_at",
+        "needs_you"
+      ],
+      "description": "What a surface reads: the items that need the principal, ranked and cut to a budget. Open to sections an instance adds.",
+      "properties": {
+        "schema": {
+          "const": "equerry-desk-snapshot/1"
+        },
+        "generated_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "machine": {
+          "type": "string"
+        },
+        "budget": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "counts": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "needs_you": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Item"
+          },
+          "description": "Shown, ranked, at most budget."
+        },
+        "more": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Item"
+          },
+          "description": "Needing the principal, past the budget."
+        },
+        "later": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Item"
+          },
+          "description": "Hidden by later until remind_at."
+        },
+        "log": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          },
+          "description": "Recent events, as read (not validated)."
+        },
+        "sources": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "name",
+              "ok"
+            ],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "ok": {
+                "type": "boolean"
+              },
+              "checked_at": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "reason": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "applied": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Idempotency keys already applied."
+        }
+      }
+    }
+  }
+}

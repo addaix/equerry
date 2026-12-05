@@ -1,0 +1,74 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "equerry"
+version = "0.0.1"
+description = "The desk contract of an organisation layer for a fleet of coding agents: one JSON Schema, validation, and the types generated from it."
+readme = "README.md"
+requires-python = ">=3.11"
+keywords = ["agents", "claude-code", "json-schema", "cloudevents", "organisation"]
+license = "MIT"
+license-files = ["LICENSE"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+]
+dependencies = [
+    "jsonschema>=4.18",  # Draft 2020-12 and the referencing library
+    "rfc3339-validator",  # makes jsonschema check format: date-time, as the Zod side does
+]
+
+[project.urls]
+Repository = "https://github.com/addaix/equerry"
+Issues = "https://github.com/addaix/equerry/issues"
+
+[project.scripts]
+equerry = "equerry.__main__:main"
+
+[project.optional-dependencies]
+cli = ["cw"]  # python -m equerry (imported only there)
+dev = [
+    "cw",
+    "datamodel-code-generator==0.35.0",  # scripts/generate_types.py; pinned so the output is stable
+    "pubcheck==0.0.9",  # scripts/privacy_scan.py; pinned with the privacy workflow
+    "pytest>=7.0",
+    "ruff>=0.1.0",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["equerry"]
+
+[tool.hatch.build.targets.sdist]
+only-include = ["equerry", "tests", "scripts", "README.md", "LICENSE", "pyproject.toml"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+extend-exclude = ["equerry/types.py", "ts"]
+
+[tool.ruff.lint]
+select = ["E", "F", "D100"]
+ignore = ["E501"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["D"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests", "equerry"]
+addopts = "--doctest-modules"
+doctest_optionflags = ["NORMALIZE_WHITESPACE", "ELLIPSIS"]
+
+[tool.wads.ci]
+project_name = "equerry"
+
+[tool.wads.ci.testing]
+enabled = true
+python_versions = ["3.11", "3.12"]
+
+# Nothing publishes from this repository yet (ADR 0001, Consequences).
+[tool.wads.ci.publish]
+enabled = false
