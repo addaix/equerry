@@ -1,0 +1,402 @@
+"""Tests for the fix_at_source hook: triggers on corrections and fix commits, blocks a stop once.
+
+Run: ``python3 hooks/test_fix_at_source.py`` (stdlib ``unittest``; no dependencies).
+"""
+
+import io
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import fix_at_source as fas  # noqa: E402
+
+CORRECTIONS = [
+    "Remember to solve the problem and also find out what the origin of it was",
+    "change the template so the bug is gone at its source and cannot reproduce",
+    "Find the root cause, please.",
+    "From now on, publish the report instead of giving me a path.",
+    "I already told you not to hard-wrap markdown.",
+    "As I said, merge it when CI is green.",
+    "so I don't have to repeat what I just said for each problem",
+    "How many times do I have to say this",
+    "You keep leaving branches unmerged.",
+    "Stop leaving bare #12 references in your replies.",
+    "Never do that again.",
+    # Indirect phrasings that still name recurrence or the origin.
+    "fix it at the source, making sure it doesn't happen again",
+    "see if there's something you should inform the frontend-skill about",
+    "I have repeated this many times, but it is not making its way to the agent's behavior",
+    "The agent didn't pick up on this general rule",
+    "why did you write ad hoc code once again, instead of reusing ours",
+    "This is a recurring problem",
+    "I keep on running into the same import error",
+]
+WEAK_ONLY = ["Next time, check the ledger first.", "Remember to read misc/docs too.", "Continue going forward.",
+             "As always use deferred disclosure in the issue",
+             # Ordinary requests that must not arm a stop.
+             "Thank you, you keep impressing me", "Pull the data from the source",
+             "I asked you to do X; also do Y", "how many times do we call this function?",
+             "Stop making changes and wait"]
+NOT_CORRECTIONS = [
+    "Add a favorites tag to the apps page.",
+    "Try again with the other model.",
+    "What does the fe_recall hook do?",
+    "The search page gives too many redirects.",
+    "can you source the env file and rerun",
+    "Move the five .py files that are at the root of the project into misc/examples/.",
+    # The hook's own injected text must never count as a correction.
+    fas.PROMPT_LINE,
+    fas.COMMIT_LINE,
+    fas.STOP_REASON,
+]
+FIX_COMMITS = [
+    'git commit -m "fix: keep focus in the tag dialog on iPad"',
+    "git add -A && git commit -m 'Fix tag input remount'",
+    "git commit -m \"$(cat <<'EOF'\nFix the redirect loop on the search page\n\nbody\nEOF\n)\"",
+    "cd x && git commit -am 'bugfix(store): flush on pagehide'",
+    'git commit --message="hotfix deploy path"',
+]
+NOT_FIX_COMMITS = [
+    'git commit -m "Add favorites tag"',
+    'git commit -m "docs: explain the prefix fix-at-source"',
+    "git commit -F - <<'EOF'\nfix-at-source: corrections are written back\nEOF",
+    "git log --grep fix",
+    # A body line starting with Fix/Fixes is not the subject.
+    "git commit -m \"$(cat <<'EOF'\nreview: x\n\nFixed from its two majors\nEOF\n)\"",
+    "git commit -F - <<'EOF'\nAdd favorites\n\nFixes #12\nEOF",
+    "python3 - <<'EOF'\n# git commit later\nfix = 1\nEOF",
+    "rg 'fix:' .",
+]
+
+
+def _transcript(entries):
+    f = tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False)
+    for e in entries:
+        f.write(json.dumps(e) + "\n")
+    f.close()
+    return f.name
+
+
+def _user(text, uuid, **kw):
+    return dict({"type": "user", "uuid": uuid, "message": {"role": "user", "content": text}}, **kw)
+
+
+def _assistant_text(text, uuid):
+    return {"type": "assistant", "uuid": uuid, "message": {"content": [{"type": "text", "text": text}]}}
+
+
+def _assistant_bash(cmd, uuid):
+    return {
+        "type": "assistant",
+        "uuid": uuid,
+        "message": {"content": [{"type": "tool_use", "name": "Bash", "input": {"command": cmd}}]},
+    }
+
+
+class Detection(unittest.TestCase):
+    def test_corrections(self):
+        for p in CORRECTIONS:
+            self.assertTrue(fas.is_correction(p), p)
+
+    def test_weak_injects_but_does_not_arm_the_stop(self):
+        for p in WEAK_ONLY:
+            self.assertTrue(fas.is_correction(p), p)
+            self.assertFalse(fas.is_correction(p, strong_only=True), p)
+        t = _transcript([_user(WEAK_ONLY[1], "u1"), _assistant_text("Read them.", "a1")])
+        self.assertIsNone(fas.pending_trigger(t))
+
+    def test_not_corrections(self):
+        for p in NOT_CORRECTIONS:
+            self.assertFalse(fas.is_correction(p), p)
+
+    def test_fix_commits(self):
+        for c in FIX_COMMITS:
+            self.assertTrue(fas.is_fix_commit(c), c)
+
+    def test_not_fix_commits(self):
+        for c in NOT_FIX_COMMITS:
+            self.assertFalse(fas.is_fix_commit(c), c)
+
+
+def _settings(**kw):
+    return dict(fas.DEFAULTS, **kw)
+
+
+class Events(unittest.TestCase):
+    def setUp(self):
+        os.environ.pop("CLAUDE_CODE_ENTRYPOINT", None)  # the tests run as an interactive session
+        self.state = tempfile.mkdtemp()
+        self.log = Path(tempfile.mkdtemp()) / "events.jsonl"
+
+    def handle(self, event, **settings):
+        return fas.handle(event, settings=_settings(**settings), state_dir=self.state,
+                          log_file=self.log, settle_seconds=0)
+
+    def test_lines_name_the_configured_skill(self):
+        ev = {"hook_event_name": "UserPromptSubmit", "session_id": "s", "prompt": CORRECTIONS[0]}
+        out = self.handle(ev, skill="/opt/kit/fix-at-source/SKILL.md")
+        self.assertIn("/opt/kit/fix-at-source/SKILL.md", out["hookSpecificOutput"]["additionalContext"])
+
+    def test_prompt_injects_and_logs_without_content(self):
+        out = self.handle({"hook_event_name": "UserPromptSubmit", "session_id": "s", "prompt": CORRECTIONS[0]})
+        self.assertIn("Write-back:", out["hookSpecificOutput"]["additionalContext"])
+        logged = self.log.read_text()
+        self.assertIn("trigger-prompt", logged)
+        self.assertNotIn("origin of it", logged)
+
+    def test_prompts_that_are_not_the_human_stay_silent(self):
+        said = CORRECTIONS[0]
+        for prompt in (
+            "[SYSTEM NOTIFICATION from a worker] " + said,
+            "<task-notification>" + said + "</task-notification>",
+            '<cross-session-message from="x">' + said + "</cross-session-message>",
+            "the report says:\n> " + said + "\nok",
+            "```\n" + said + "\n```",
+        ):
+            with self.subTest(prompt=prompt[:30]):
+                event = {"hook_event_name": "UserPromptSubmit", "session_id": "s", "prompt": prompt}
+                self.assertIsNone(self.handle(event))
+        self.assertFalse(self.log.exists())
+
+    def test_a_real_correction_beside_stripped_text_still_fires(self):
+        said = CORRECTIONS[0]
+        for prompt in (
+            "<task-notification>done</task-notification>\n" + said,
+            "> quoted line\n" + said,
+            "```\ncode\n```\n" + said,
+            "use ``` fences. " + said,
+            "see ```bash ls\n" + said,
+            '<cross-session-message from="a>b">x</cross-session-message> ' + said,
+        ):
+            with self.subTest(prompt=prompt[:30]):
+                event = {"hook_event_name": "UserPromptSubmit", "session_id": "s", "prompt": prompt}
+                self.assertIsNotNone(self.handle(event))
+
+    def test_plain_prompt_is_silent(self):
+        self.assertIsNone(self.handle({"hook_event_name": "UserPromptSubmit", "session_id": "s", "prompt": "hi"}))
+
+    def test_commit_line_once_per_session(self):
+        ev = {"hook_event_name": "PostToolUse", "session_id": "s", "tool_name": "Bash",
+              "tool_input": {"command": FIX_COMMITS[0]}}
+        self.assertIsNotNone(self.handle(ev))
+        self.assertIsNone(self.handle(ev))
+
+    def test_stop_blocks_once_then_never_for_the_same_trigger(self):
+        t = _transcript([_user(CORRECTIONS[0], "u1"), _assistant_text("Fixed the dialog.", "a1")])
+        ev = {"hook_event_name": "Stop", "session_id": "s", "transcript_path": t}
+        self.assertEqual(self.handle(ev)["decision"], "block")
+        self.assertIsNone(self.handle(ev))
+
+    def test_final_reply_not_yet_in_transcript(self):
+        # Stop can fire before the reply holding the Write-back line is flushed.
+        t = _transcript([_user(CORRECTIONS[0], "u1")])
+        ev = {"hook_event_name": "Stop", "session_id": "s", "transcript_path": t,
+              "last_assistant_message": "Done.\nWrite-back: skill X, PR #40"}
+        self.assertIsNone(self.handle(ev))
+        self.assertIn("writeback-seen", self.log.read_text())
+
+    def test_stop_hook_active_never_blocks(self):
+        t = _transcript([_user(CORRECTIONS[0], "u1")])
+        self.assertIsNone(self.handle({"hook_event_name": "Stop", "session_id": "s",
+                                       "transcript_path": t, "stop_hook_active": True}))
+
+    def test_write_back_line_resolves(self):
+        t = _transcript([
+            _user(CORRECTIONS[0], "u1"),
+            _assistant_text("Done.\n\nWrite-back: ui-components PR #12 (remount fix + test)", "a1"),
+        ])
+        self.assertIsNone(fas.pending_trigger(t))
+
+    def test_bold_write_back_line_resolves(self):
+        t = _transcript([_user(CORRECTIONS[0], "u1"), _assistant_text("**Write-back:** none: local typo", "a1")])
+        self.assertIsNone(fas.pending_trigger(t))
+
+    def test_fix_commit_after_write_back_is_pending(self):
+        t = _transcript([
+            _user(CORRECTIONS[0], "u1"),
+            _assistant_text("Write-back: none: project-specific", "a1"),
+            _assistant_bash(FIX_COMMITS[1], "a2"),
+        ])
+        self.assertEqual(fas.pending_trigger(t), "a2")
+
+    def test_tool_results_meta_and_reminders_are_not_prompts(self):
+        t = _transcript([
+            {"type": "user", "uuid": "u1", "message": {"content": [
+                {"type": "tool_result", "content": "From now on, remember to ..."}]}},
+            _user("From now on use X", "u2", isMeta=True),
+            _user("<system-reminder>Remember to merge.</system-reminder> what is this?", "u3"),
+        ])
+        self.assertIsNone(fas.pending_trigger(t))
+
+    def test_quoted_and_fenced_corrections_do_not_arm_the_stop(self):
+        said = CORRECTIONS[0]
+        t = _transcript([
+            _user("the report says:\n> " + said, "u1"),
+            _user("```\n" + said + "\n```", "u2"),
+            _user("[SYSTEM NOTIFICATION] " + said, "u3"),
+        ])
+        self.assertIsNone(fas.pending_trigger(t))
+        t = _transcript([_user("<task-notification>x</task-notification>\n" + said, "u4")])
+        self.assertEqual(fas.pending_trigger(t), "u4")
+
+    def test_notifications_and_summaries_are_not_the_human(self):
+        t = _transcript([
+            _user("<task-notification>Root cause of the bleed was X</task-notification>", "u1"),
+            _user("Root cause: the agent found it", "u2", turnOrigin="task_notification"),
+            _user("Summary: the user said from now on use X", "u3", isCompactSummary=True),
+            _user("I already told you about this", "u4", turnOrigin="peer"),
+        ])
+        self.assertIsNone(fas.pending_trigger(t))
+
+    def test_marker_in_code_fence_does_not_resolve(self):
+        t = _transcript([_user(CORRECTIONS[0], "u1"),
+                         _assistant_text("The format is:\n```\nWrite-back: none: <why>\n```", "a1")])
+        self.assertEqual(fas.pending_trigger(t), "u1")
+
+    def test_headless_session_never_blocks_but_logs_resolutions(self):
+        t = _transcript([{"type": "system", "entrypoint": "sdk-cli"}, _user(CORRECTIONS[0], "u1")])
+        self.assertIsNone(self.handle({"hook_event_name": "Stop", "session_id": "s", "transcript_path": t}))
+        t2 = _transcript([_user(CORRECTIONS[0], "u1"), _assistant_text("Write-back: none: local", "a1")])
+        self.assertIsNone(self.handle({"hook_event_name": "Stop", "session_id": "s2", "transcript_path": t2}))
+        lines = [json.loads(l) for l in self.log.read_text().splitlines()]
+        self.assertEqual([(l["event"], l["v"]) for l in lines], [("writeback-seen", 1)])
+
+    def test_failed_commit_is_not_a_trigger(self):
+        ev = {"hook_event_name": "PostToolUse", "session_id": "s", "tool_name": "Bash",
+              "tool_input": {"command": FIX_COMMITS[0]},
+              "tool_response": {"stdout": "nothing to commit, working tree clean", "stderr": ""}}
+        self.assertIsNone(self.handle(ev))
+        ev["tool_response"]["stdout"] = "[main 1a2b3c4] fix: keep focus\n 1 file changed"
+        self.assertIsNotNone(self.handle(ev))
+
+    def test_compaction_resets(self):
+        t = _transcript([_user(CORRECTIONS[0], "u1"), {"type": "system", "subtype": "compact_boundary"}])
+        self.assertIsNone(fas.pending_trigger(t))
+
+    def test_missing_transcript_is_silent(self):
+        self.assertIsNone(self.handle({"hook_event_name": "Stop", "session_id": "s",
+                                       "transcript_path": "/nonexistent.jsonl"}))
+
+
+class Settings(unittest.TestCase):
+    def test_missing_file_gives_the_defaults(self):
+        self.assertEqual(fas.load_settings("/nonexistent/fix-at-source.json"), fas.DEFAULTS)
+
+    def test_file_overrides_some_keys_and_ignores_comments(self):
+        f = Path(tempfile.mkdtemp()) / "s.json"
+        f.write_text(json.dumps({"principal_model": "a-model", "hold_days": 3, "_comment": "x"}))
+        s = fas.load_settings(f)
+        self.assertEqual((s["principal_model"], s["hold_days"], s["adversary"]), ("a-model", 3, "contradictor"))
+        self.assertNotIn("_comment", s)
+
+    def test_bad_values_fall_back_to_the_default(self):
+        f = Path(tempfile.mkdtemp()) / "s.json"
+        f.write_text(json.dumps({"event_log": None, "skill": 3, "hold_days": "7", "adversary": "x"}))
+        s = fas.load_settings(f)
+        self.assertEqual((s["event_log"], s["skill"], s["hold_days"], s["adversary"]),
+                         (fas.DEFAULTS["event_log"], fas.DEFAULTS["skill"], 7, "x"))
+        self.assertEqual(fas.invalid_settings(f), ["event_log", "hold_days", "skill"])
+
+    def test_bad_json_gives_the_defaults(self):
+        f = Path(tempfile.mkdtemp()) / "s.json"
+        f.write_text("{not json")
+        self.assertEqual(fas.load_settings(f), fas.DEFAULTS)
+
+    def test_env_names_the_file(self):
+        os.environ[fas.SETTINGS_ENV] = "/x/y.json"
+        try:
+            self.assertEqual(str(fas.settings_path()), "/x/y.json")
+        finally:
+            del os.environ[fas.SETTINGS_ENV]
+
+
+class Digest(unittest.TestCase):
+    def setUp(self):
+        self.settings = _settings(digest=str(Path(tempfile.mkdtemp()) / "sub" / "landed.jsonl"))
+        self.row = {"repo": "acme/skills", "pr": "https://example.org/pr/1", "rule": "link issues",
+                    "origin": "skill gap", "why": "a session left a bare reference", "revert": "git revert abc"}
+
+    def test_add_then_list(self):
+        fas.digest_add(dict(self.row, reviewers=["a-model", "contradictor"]), settings=self.settings)
+        rows = fas.digest_rows(settings=self.settings)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual((rows[0]["v"], rows[0]["decided_by"], rows[0]["reviewers"]),
+                         (1, "review", ["a-model", "contradictor"]))
+        self.assertEqual(len(fas.digest_rows(settings=self.settings, days=1)), 1)
+        self.assertEqual(len(fas.digest_rows(settings=self.settings, days=0)), 0)
+
+    def test_incomplete_row_is_refused(self):
+        with self.assertRaises(ValueError):
+            fas.digest_add(dict(self.row, revert=""), settings=self.settings)
+
+    def test_cli_add(self):
+        out = io.StringIO()
+        args = ["digest", "add", "--decided-by", "expiry"]
+        for k, v in self.row.items():
+            args += ["--" + k, v]
+        self.assertEqual(fas.cli(args, settings=self.settings, stdout=out), 0)
+        self.assertEqual(json.loads(out.getvalue())["decided_by"], "expiry")
+
+    def test_missing_digest_lists_nothing(self):
+        self.assertEqual(fas.digest_rows(settings=self.settings), [])
+
+
+class Held(unittest.TestCase):
+    def fake_gh(self, prs, code=0):
+        calls = []
+
+        def run(cmd, **kw):
+            calls.append(cmd)
+            return subprocess.CompletedProcess(cmd, code, json.dumps(prs), "boom")
+        return run, calls
+
+    def test_only_prs_older_than_hold_days(self):
+        old = (fas._now() - fas.timedelta(days=9)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        new = (fas._now() - fas.timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        prs = [{"url": "u1", "title": "t1", "repository": {"nameWithOwner": "a/b"}, "createdAt": new},
+               {"url": "u2", "title": "t2", "repository": {"nameWithOwner": "a/c"}, "createdAt": old}]
+        run, calls = self.fake_gh(prs)
+        out = fas.held_overdue(settings=_settings(), run=run)
+        self.assertEqual([p["url"] for p in out], ["u2"])
+        self.assertEqual(out[0]["age_days"], 9)
+        self.assertIn("write-back:held", calls[0])
+        self.assertIn("@me", calls[0])
+
+    def test_gh_failure_raises(self):
+        run, _ = self.fake_gh([], code=1)
+        with self.assertRaises(RuntimeError):
+            fas.held_overdue(settings=_settings(), run=run)
+
+
+class Cli(unittest.TestCase):
+    def run_hook(self, payload, *args):
+        return subprocess.run([sys.executable, str(HERE / "fix_at_source.py"), *args], input=payload,
+                              capture_output=True, text=True,
+                              env={"FIX_AT_SOURCE_STATE_DIR": tempfile.mkdtemp(),
+                                   "FIX_AT_SOURCE_SETTINGS": "/nonexistent/fix-at-source.json",
+                                   "FIX_AT_SOURCE_LOG": str(Path(tempfile.mkdtemp()) / "e.jsonl")})
+
+    def test_settings_command(self):
+        r = self.run_hook("", "settings")
+        report = json.loads(r.stdout)
+        self.assertEqual((r.returncode, report["_file_exists"], report["adversary"]), (0, False, "contradictor"))
+
+    def test_garbage_input_exits_zero_silently(self):
+        r = self.run_hook("not json")
+        self.assertEqual((r.returncode, r.stdout), (0, ""))
+
+    def test_prompt_round_trip(self):
+        r = self.run_hook(json.dumps({"hook_event_name": "UserPromptSubmit", "session_id": "s",
+                                      "prompt": "From now on, link issues."}))
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("fix-at-source", json.loads(r.stdout)["hookSpecificOutput"]["additionalContext"])
+
+
+if __name__ == "__main__":
+    unittest.main()

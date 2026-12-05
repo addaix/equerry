@@ -1,0 +1,529 @@
+#!/usr/bin/env python3
+"""Fix at the source: a Claude Code hook that makes corrections and bug fixes travel upstream.
+
+When the principal corrects an agent, or a bug gets fixed, the agent should not only fix
+this instance but name where the behaviour came from (a skill, a template, a shared
+component, a doctrine) and fix *that*, so the next session does not need the same
+correction. Claude Code's auto-memory saves corrections into the current project's memory
+folder, which no session in another directory loads. This hook is the trigger; the
+procedure is the ``fix-at-source`` skill, and the standing rule is the CLAUDE.md block in
+``templates/claude-md/fix-at-source.md``.
+
+One script, three registrations (``hooks/registrations.json``, in ``settings.json``):
+
+``UserPromptSubmit``
+    If the prompt reads as a correction or a standing instruction ("remember to",
+    "from now on", "root cause", "at the source", "I already told you" ...), inject one
+    line pointing at the skill and asking for a ``Write-back:`` line in the reply.
+``PostToolUse`` on ``Bash``
+    If the command was a ``git commit`` whose message starts with fix / bugfix / hotfix,
+    inject one line asking for the fix's origin. Once per session.
+``Stop``
+    Read the transcript since the last compaction. If a trigger (a strong correction
+    typed by the human, or a fix commit) came after the last ``Write-back:`` line the
+    agent wrote, block the stop once, with the reason. Never twice for the same trigger,
+    never while ``stop_hook_active`` (so it cannot loop), never in a headless session
+    (``claude -p``, spawned workers: an extra turn would replace the caller's result).
+    The turn's final reply can reach the transcript after Stop fires, so the event's
+    ``last_assistant_message`` counts too, and without that field the scan is retried
+    once after a second. Task notifications, peer messages and compaction summaries are
+    not the human typing.
+
+The same file is a small command line for the rest of the mechanism (``--help``):
+``settings`` prints the resolved settings (where the digest is, who reviews),
+``digest add`` / ``digest list`` write and read the "landed on your behalf" digest, and
+``held`` lists held write-back pull requests older than ``hold_days``, for the job that
+expires them.
+
+Settings: one JSON file, ``$FIX_AT_SOURCE_SETTINGS`` or ``~/.claude/fix-at-source.json``.
+Every key is optional; a missing file means the defaults in ``DEFAULTS``. The keys are
+documented in the skill's ``references/settings.md``.
+
+The event log (setting ``event_log``; ``$FIX_AT_SOURCE_LOG`` overrides it) is the hook's
+documented output for readers such as a weekly look. One JSON line per event, metadata
+only, never prompt text: ``{"v": 1, "ts", "session", "cwd", "event"}``, where ``event`` is
+``trigger-prompt``, ``trigger-fix-commit``, ``stop-block`` or ``writeback-seen`` (logged
+at a stop once per resolved trigger). "Corrections written back" is ``writeback-seen``
+over the triggers.
+
+The digest (setting ``digest``) is append-only JSON lines, one per rule landed without
+the principal: ``{"v": 1, "at", "repo", "pr", "rule", "origin", "why", "revert",
+"reviewers", "decided_by"}``, ``decided_by`` being ``review`` or ``expiry``.
+
+Stdlib only and Python 3.9-compatible. As a hook it never fails a tool call or a stop on
+its own error: any exception exits 0 silently.
+
+Run the tests with ``python3 hooks/test_fix_at_source.py``.
+"""
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+LOG_SCHEMA_VERSION = 1
+DIGEST_SCHEMA_VERSION = 1
+SETTINGS_ENV = "FIX_AT_SOURCE_SETTINGS"
+SETTINGS_FILE = "~/.claude/fix-at-source.json"
+# Every setting, with the default that holds when the host has no principal model and no
+# private companion repositories. The meaning of each key: references/settings.md.
+DEFAULTS = {
+    "skill": "~/.claude/skills/fix-at-source/SKILL.md",
+    "event_log": "~/.local/state/fix-at-source/events.jsonl",
+    "digest": "~/.local/share/equerry/verdicts/landed.jsonl",
+    "private_rationale": [],
+    "principal_model": None,
+    "adversary": "contradictor",
+    "always_hold": ["secret_or_account_change", "grant_permission", "spend", "publish", "message_person"],
+    "hold_days": 7,
+    "held_label": "write-back:held",
+    "held_author": "@me",  # "" searches every author the label reaches
+    "recall_rules": None,
+    "host_notes": None,
+}
+DIGEST_FIELDS = ("repo", "pr", "rule", "origin", "why", "revert")
+
+
+def settings_path():
+    """The settings file this host reads (it need not exist)."""
+    return Path(os.path.expanduser(os.environ.get(SETTINGS_ENV) or SETTINGS_FILE))
+
+
+def load_settings(path=None):
+    """``DEFAULTS`` overlaid with the settings file; the defaults alone if it is missing or bad."""
+    out = dict(DEFAULTS)
+    try:
+        data = json.loads(Path(path or settings_path()).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return out
+    if isinstance(data, dict):
+        out.update({k: v for k, v in data.items() if not k.startswith("_") and _valid(k, v)})
+    return out
+
+
+def _valid(key, value):
+    """A value of the default's kind (a path or name may be null only where the default is)."""
+    default = DEFAULTS.get(key)
+    if key not in DEFAULTS:
+        return True  # unknown keys are kept, and reported by the ``settings`` command
+    if default is None:
+        return value is None or isinstance(value, str)
+    if isinstance(default, bool) or isinstance(value, bool):
+        return type(value) is type(default)
+    return isinstance(value, type(default)) and (not isinstance(value, int) or value > 0)
+
+
+def invalid_settings(path=None):
+    """Keys of the settings file whose value was ignored for being of the wrong kind."""
+    try:
+        data = json.loads(Path(path or settings_path()).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    if not isinstance(data, dict):
+        return []
+    return sorted(k for k, v in data.items() if not k.startswith("_") and not _valid(k, v))
+
+
+def _expand(p):
+    return Path(os.path.expanduser(str(p))) if p else None
+
+
+# The declaration: a line that starts with `Write-back:` (bold allowed), outside code fences.
+MARKER = re.compile(r"(?m)^(?:\*\*)?Write-back:")
+FENCE = re.compile(r"```.*?(?:```|\Z)", re.S)
+STATE_DIR = Path(
+    os.environ.get("FIX_AT_SOURCE_STATE_DIR") or Path(tempfile.gettempdir()) / "fix-at-source"
+)
+
+# What a correction or standing instruction sounds like. Precision matters more than recall.
+# STRONG phrasings are about recurrence or origin; they inject and arm the Stop check. WEAK
+# ones are as often plain task instructions ("remember to read the docs", "you keep going"),
+# so they only inject.
+STRONG = re.compile(
+    r"""(?ix)
+    \broot[\s-]?caus |
+    \bat\s+(?:its|it'?s|the)\s+(?:source|origin)\b |
+    \b(?:the\s+)?origin\s+of\s+(?:it|this|that|the\s+(?:problem|bug|issue|error))\b |
+    \b(?:doesn'?t|does\s+not|won'?t|will\s+not|can'?t|cannot|never)\s+(?:happen\s+again|recur|reproduce|come\s+back)\b |
+    \bfrom\s+now\s+on\b |
+    \bI\s+(?:already\s+|just\s+)?told\s+you\b |
+    \bas\s+I\s+(?:said|mentioned|told\s+you)\b |
+    \b(?:I\s+keep|I'?ve\s+had\s+to|I\s+have\s+to|so\s+I\s+don'?t\s+have\s+to)\s+(?:repeat|say|tell|ask|remind)\w* |
+    \b(?:don'?t|do\s+not|never)\s+(?:ever\s+)?(?:do\s+(?:that|this)\s+)?again\b |
+    \b(?:I'?ve|I\s+have)\s+(?:already\s+)?(?:repeated|said|told\s+you)\s+this\b | \brepeated\s+this\s+many\s+times\b |
+    \bI\s+keep\s+on\b | \bonce\s+again\b | \brecurring\s+(?:problem|issue|bug|theme)\b |
+    \b(?:didn'?t|did\s+not|doesn'?t|does\s+not)\s+pick\s+up\s+on\b |
+    \b(?:update|inform|tell|teach|fix)\s+the\s+[\w-]+[\s-]skills?\b |
+    \bmaking\s+its\s+way\s+to\s+the\s+agent
+    """
+)
+WEAK = re.compile(
+    r"""(?ix)
+    \bremember\s+to\b | \bnext\s+time\b | \bgoing\s+forward\b | \bas\s+always\b |
+    \b(?:every|each)\s+time\s+(?:you|we)\b | \byou\s+(?:always|never|keep)\s+\w+ |
+    \bhow\s+many\s+times\b | \bfrom\s+(?:its|the)\s+source\b | \bI\s+(?:just\s+)?asked\s+you\b |
+    \bstop\s+(?:doing|using|adding|writing|putting|asking|leaving|making)\b
+    """
+)
+# Where a commit message's first line starts: -m / -am / --message, or the first line of a
+# heredoc (`-F - <<'EOF'` or `-m "$(cat <<'EOF'`). Body lines never count.
+MESSAGE_START = re.compile(r"""(?:\s-[a-zA-Z]*m\s*|\s--message[=\s]\s*)(?:["']?\$\(cat\s+)?|<<-?\s*["']?EOF["']?[^\n]*\n""")
+FIX_SUBJECT = re.compile(r"""(?i)\s*["']?\s*(?:(?:bug|hot)?fix(?:es|ed)?\b(?!-))""")
+COMMIT_CALL = re.compile(r"\bgit\b(?:\s+-C\s+\S+)?\s+commit\b")
+COMMITTED = re.compile(r"(?m)^\[[^\]\n]+ [0-9a-f]{7,}\]")  # git's "[branch abc1234] subject"
+
+def messages(skill):
+    """The three lines the hook speaks, naming the skill at ``skill``."""
+    return {
+        "prompt": (
+            "[fix-at-source] This message reads as a correction or a standing instruction. Apply it "
+            "here, then name where the behaviour came from (this code's own mistake, or a skill, "
+            "template, shared component or doctrine it inherited) and write it back to that source, "
+            "or file an issue in its repo: " + skill + ". End your reply with a `Write-back:` line "
+            "(what you changed or filed, where; or `none: <why>`). This project's auto-memory alone "
+            "is not a write-back: no session outside this directory loads it."
+        ),
+        "commit": (
+            "[fix-at-source] You committed a fix. Name its origin in one line: this repo's own "
+            "mistake, or something inherited (a skill, a template, a shared component, a doctrine). "
+            "If inherited, fix it there or file an issue in its repo (" + skill + "), and end your "
+            "reply with a `Write-back:` line."
+        ),
+        "stop": (
+            "[fix-at-source] This session received a correction or committed a fix after your last "
+            "`Write-back:` line. Before stopping, name the origin and write it back (" + skill + "), "
+            "then end with `Write-back: <what changed or was filed, where>`, or `Write-back: none: "
+            "<why>` if it was a local mistake or not a correction."
+        ),
+    }
+
+
+_DEFAULT_MESSAGES = messages(DEFAULTS["skill"])
+PROMPT_LINE = _DEFAULT_MESSAGES["prompt"]
+COMMIT_LINE = _DEFAULT_MESSAGES["commit"]
+STOP_REASON = _DEFAULT_MESSAGES["stop"]
+
+
+def is_correction(prompt, *, strong_only=False):
+    """Does the prompt read as a correction (strong) or a standing instruction (weak)?"""
+    if not prompt:
+        return False
+    return bool(STRONG.search(prompt)) or (not strong_only and bool(WEAK.search(prompt)))
+
+
+def is_fix_commit(command):
+    """Is this shell command a ``git commit`` whose message's first line says fix?"""
+    if not command or not COMMIT_CALL.search(command):
+        return False
+    return any(FIX_SUBJECT.match(command, m.end()) for m in MESSAGE_START.finditer(command))
+
+
+def has_marker(text):
+    """Does assistant text declare a write-back (a ``Write-back:`` line outside code fences)?"""
+    return bool(MARKER.search(FENCE.sub("", text or "")))
+
+
+def _user_text(message):
+    """The human's typed text in a transcript user entry, or '' for tool results and meta."""
+    content = (message or {}).get("content")
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        if any(isinstance(b, dict) and b.get("type") == "tool_result" for b in content):
+            return ""
+        return "\n".join(
+            b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text"
+        )
+    return ""
+
+
+# Tags the harness wraps around text the human did not type (one list builds both patterns).
+_INJECTED_TAGS = r"system-reminder|task-notification|cross-session-message|command-[\w-]+|local-command-[\w-]+"
+_WRAPPED = re.compile(rf"<({_INJECTED_TAGS})\b(?:\"[^\"]*\"|[^>\"])*>.*?</\1>", re.S)
+_NOTIFICATION_START = re.compile(r"\s*\[SYSTEM NOTIFICATION")  # no closing tag, so the whole turn goes
+_QUOTED_LINE = re.compile(r"^[ \t]*>.*$", re.M)
+# A fence closed on its own line: a stray ``` in a sentence must not hide what follows it.
+_CLOSED_FENCE = re.compile(r"^[ \t]*(```|~~~).*?^[ \t]*\1[ \t]*$", re.M | re.S)
+
+
+def _typed_text(prompt):
+    """The part of a prompt the human typed now: '' for a notification turn.
+
+    A system reminder, a relayed subagent report, a quoted past message or a code fence may
+    contain correction-shaped words; none of them is a correction by the human now.
+    """
+    if _NOTIFICATION_START.match(prompt or ""):
+        return ""
+    return _QUOTED_LINE.sub("", _CLOSED_FENCE.sub("", _WRAPPED.sub("", prompt or "")))
+
+
+def _typed_by_human(entry):
+    """A user entry the human typed: not meta, not a compaction summary, not a notification."""
+    if entry.get("isMeta") or entry.get("isCompactSummary") or entry.get("isSidechain"):
+        return False
+    return entry.get("turnOrigin") in (None, "human")
+
+
+def scan(transcript_path):
+    """Read the transcript since its last compaction.
+
+    Returns ``{"pending", "resolved", "headless"}``: the uuid of the latest trigger not
+    followed by a ``Write-back:`` line (or None), the uuid of the latest trigger that was
+    (or None), and whether the session runs headless (``entrypoint`` ``sdk-*``). A trigger
+    is a strong correction typed by the human, or a Bash ``git commit`` of a fix.
+    """
+    pending = resolved = None
+    headless = False
+    try:
+        with open(transcript_path, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if '"compact_boundary"' in line:
+                    pending = resolved = None
+                    continue
+                if '"entrypoint":"sdk' in line or '"entrypoint": "sdk' in line:
+                    headless = True
+                if not ('"user"' in line or "Write-back:" in line or "commit" in line):
+                    continue  # cheap prefilter before json parsing
+                try:
+                    entry = json.loads(line)
+                except ValueError:
+                    continue
+                kind, msg = entry.get("type"), entry.get("message") or {}
+                if kind == "user" and _typed_by_human(entry):
+                    if is_correction(_typed_text(_user_text(msg)), strong_only=True):
+                        pending = entry.get("uuid") or "prompt"
+                elif kind == "assistant" and isinstance(msg.get("content"), list):
+                    for block in msg["content"]:
+                        if not isinstance(block, dict):
+                            continue
+                        if block.get("type") == "text" and has_marker(block.get("text", "")):
+                            if pending:
+                                resolved, pending = pending, None
+                        elif block.get("type") == "tool_use" and block.get("name") == "Bash":
+                            if is_fix_commit((block.get("input") or {}).get("command", "")):
+                                pending = entry.get("uuid") or "commit"
+    except OSError:
+        pass
+    return {"pending": pending, "resolved": resolved, "headless": headless}
+
+
+def pending_trigger(transcript_path):
+    """The uuid of the latest trigger not followed by a ``Write-back:`` line, else None."""
+    return scan(transcript_path)["pending"]
+
+
+def _is_headless_env():
+    return os.environ.get("CLAUDE_CODE_ENTRYPOINT", "").startswith("sdk")
+
+
+def _claim(event, key, *, state_dir):
+    """Atomically mark ``key`` as done for this session; False if it already was."""
+    sid = event.get("session_id")
+    if not sid:
+        return True
+    d = Path(state_dir) / re.sub(r"[^\w-]", "_", str(sid))
+    d.mkdir(parents=True, exist_ok=True)
+    try:
+        os.close(os.open(str(d / re.sub(r"[^\w-]", "_", key)), os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+        return True
+    except FileExistsError:
+        return False
+
+
+def _log_file(settings):
+    return Path(os.environ.get("FIX_AT_SOURCE_LOG") or _expand(settings["event_log"]))
+
+
+def log(event, name, *, log_file):
+    """Append one metadata line (schema in the module docstring); never content."""
+    log_file = Path(log_file)
+    try:
+        log_file.parent.mkdir(parents=True, exist_ok=True)
+        with open(log_file, "a", encoding="utf-8") as f:
+            f.write(json.dumps({
+                "v": LOG_SCHEMA_VERSION,
+                "ts": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                "session": event.get("session_id"),
+                "cwd": event.get("cwd"),
+                "event": name,
+            }) + "\n")
+    except OSError:
+        pass
+
+
+def _commit_succeeded(event):
+    """False only when the tool response shows the commit did not happen."""
+    resp = event.get("tool_response")
+    if not isinstance(resp, dict) or "stdout" not in resp:
+        return True  # unknown shape: give the benefit of the doubt
+    return bool(COMMITTED.search(resp.get("stdout") or ""))
+
+
+def handle(event, *, settings=None, state_dir=STATE_DIR, log_file=None, settle_seconds=1.0):
+    """The hook's JSON output for one event, or None for no output."""
+    settings = settings or load_settings()
+    log_file = log_file or _log_file(settings)
+    lines = messages(settings["skill"])
+    name = event.get("hook_event_name")
+    if name == "UserPromptSubmit":
+        if is_correction(_typed_text(event.get("prompt"))):
+            log(event, "trigger-prompt", log_file=log_file)
+            return {"hookSpecificOutput": {"hookEventName": name, "additionalContext": lines["prompt"]}}
+    elif name == "PostToolUse" and event.get("tool_name") == "Bash":
+        command = (event.get("tool_input") or {}).get("command", "")
+        if is_fix_commit(command) and _commit_succeeded(event):
+            log(event, "trigger-fix-commit", log_file=log_file)
+            if _claim(event, "commit-line", state_dir=state_dir):
+                return {
+                    "suppressOutput": True,
+                    "hookSpecificOutput": {"hookEventName": name, "additionalContext": lines["commit"]},
+                }
+    elif name == "Stop" and not event.get("stop_hook_active"):
+        path = event.get("transcript_path") or ""
+        found = scan(path)
+        if found["pending"] and has_marker(event.get("last_assistant_message") or ""):
+            # The turn's final reply may not be in the transcript yet when Stop fires.
+            found["resolved"], found["pending"] = found["pending"], None
+        elif found["pending"] and "last_assistant_message" not in event:
+            time.sleep(settle_seconds)  # older Claude Code: give the transcript time to flush
+            found = scan(path)
+        if found["resolved"] and _claim(event, "seen-" + found["resolved"], state_dir=state_dir):
+            log(event, "writeback-seen", log_file=log_file)
+        trigger = found["pending"]
+        if trigger and not (found["headless"] or _is_headless_env()):
+            if _claim(event, "stop-" + trigger, state_dir=state_dir):
+                log(event, "stop-block", log_file=log_file)
+                return {"decision": "block", "reason": lines["stop"]}
+    return None
+
+
+# --- the digest and the expiry of held rules ------------------------------------------
+
+
+def _now():
+    return datetime.now(timezone.utc)
+
+
+def digest_add(row, *, settings):
+    """Append one landing to the digest; returns the row written. Raises ValueError if incomplete."""
+    missing = [k for k in DIGEST_FIELDS if not row.get(k)]
+    if missing:
+        raise ValueError("digest row needs: " + ", ".join(missing))
+    out = {"v": DIGEST_SCHEMA_VERSION, "at": _now().strftime("%Y-%m-%dT%H:%M:%SZ")}
+    out.update({k: row[k] for k in DIGEST_FIELDS})
+    out["reviewers"] = list(row.get("reviewers") or [])
+    out["decided_by"] = row.get("decided_by") or "review"
+    path = _expand(settings["digest"])
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a", encoding="utf-8") as f:
+        f.write(json.dumps(out) + "\n")
+    return out
+
+
+def digest_rows(*, settings, days=None):
+    """The digest's rows, newest last; only the last ``days`` days when given."""
+    path = _expand(settings["digest"])
+    if not path.exists():
+        return []
+    since = _now() - timedelta(days=days) if days is not None else None
+    rows = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if since is None or _parse_time(row.get("at")) >= since:
+            rows.append(row)
+    return rows
+
+
+def _parse_time(text):
+    try:
+        return datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    except (TypeError, ValueError):
+        return datetime.min.replace(tzinfo=timezone.utc)
+
+
+def held_overdue(*, settings, run=subprocess.run):
+    """Open pull requests labelled ``held_label`` and older than ``hold_days``, oldest first.
+
+    Uses ``gh search prs``; ``run`` is injectable for tests. Each item: url, title, repo,
+    created (ISO), age_days.
+    """
+    cmd = ["gh", "search", "prs", "--state", "open", "--label", settings["held_label"],
+           "--limit", "200", "--json", "url,title,repository,createdAt"]
+    if settings.get("held_author"):
+        cmd += ["--author", settings["held_author"]]
+    r = run(cmd, capture_output=True, text=True)
+    if r.returncode != 0:
+        raise RuntimeError((r.stderr or "gh search prs failed").strip())
+    cutoff = _now() - timedelta(days=settings["hold_days"])
+    out = []
+    for pr in json.loads(r.stdout or "[]"):
+        created = datetime.strptime(pr["createdAt"][:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc)
+        if created <= cutoff:
+            out.append({"url": pr["url"], "title": pr["title"],
+                        "repo": (pr.get("repository") or {}).get("nameWithOwner"),
+                        "created": pr["createdAt"], "age_days": (_now() - created).days})
+    return sorted(out, key=lambda x: x["created"])
+
+
+def cli(argv, *, settings=None, run=subprocess.run, stdout=sys.stdout):
+    """The command line: ``settings``, ``digest add|list``, ``held``. Returns an exit code."""
+    settings = settings or load_settings()
+    ap = argparse.ArgumentParser(prog="fix_at_source.py", description=__doc__.split("\n\n")[0])
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("settings", help="print the resolved settings and where they come from")
+    dg = sub.add_parser("digest", help="the 'landed on your behalf' digest")
+    dsub = dg.add_subparsers(dest="action", required=True)
+    add = dsub.add_parser("add", help="log one rule landed without the principal")
+    for k in DIGEST_FIELDS:
+        add.add_argument("--" + k, required=True)
+    add.add_argument("--reviewer", action="append", dest="reviewers", default=[])
+    add.add_argument("--decided-by", choices=["review", "expiry"], default="review")
+    ls = dsub.add_parser("list", help="print the digest's rows as JSON lines")
+    ls.add_argument("--days", type=int)
+    sub.add_parser("held", help="held write-back PRs older than hold_days, as JSON lines")
+    a = ap.parse_args(argv)
+    if a.cmd == "settings":
+        unknown = sorted(set(load_settings()) - set(DEFAULTS))
+        report = dict(settings, _file=str(settings_path()), _file_exists=settings_path().exists())
+        if unknown:
+            report["_unknown_keys"] = unknown
+        if invalid_settings():
+            report["_ignored_bad_values"] = invalid_settings()
+        stdout.write(json.dumps(report, indent=2) + "\n")
+    elif a.cmd == "digest" and a.action == "add":
+        row = {k: getattr(a, k) for k in DIGEST_FIELDS}
+        row.update(reviewers=a.reviewers, decided_by=a.decided_by)
+        stdout.write(json.dumps(digest_add(row, settings=settings)) + "\n")
+    elif a.cmd == "digest":
+        for row in digest_rows(settings=settings, days=a.days):
+            stdout.write(json.dumps(row) + "\n")
+    elif a.cmd == "held":
+        for pr in held_overdue(settings=settings, run=run):
+            stdout.write(json.dumps(pr) + "\n")
+    return 0
+
+
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    if argv:
+        return cli(argv)
+    try:
+        out = handle(json.load(sys.stdin))
+    except Exception:  # a reminder must never get in the way of the work
+        return 0
+    if out:
+        json.dump(out, sys.stdout)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
