@@ -386,6 +386,7 @@ class LastResponse(TypedDict):
     at: str
     surface: Surface
     revision: int
+    key: NotRequired[str]
 
 
 class Item(TypedDict):

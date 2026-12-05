@@ -501,6 +501,10 @@
             "revision": {
               "type": "integer",
               "minimum": 1
+            },
+            "key": {
+              "type": "string",
+              "description": "The response's idempotency key: tells the writer of record a response it applied before a crash."
             }
           }
         },

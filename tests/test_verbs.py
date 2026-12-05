@@ -4,8 +4,8 @@ import pytest
 
 import equerry
 from equerry.events import EventLog
-from equerry.store import KeyConflict, mk_desk
-from equerry.verbs import apply, idempotency_key, record, respond, submit
+from equerry.store import mk_desk
+from equerry.verbs import apply, idempotency_key, record, reindex, respond, submit
 
 NOW = "2026-11-10T06:00:00Z"
 
@@ -137,8 +137,11 @@ def test_an_identical_retry_is_a_no_op_and_a_different_body_conflicts(desk):
     answer = _answer(item, idempotency_key="k" * 32)
     record(desk, answer)
     assert record(desk, answer)["created"] is False
-    with pytest.raises(KeyConflict):
-        record(desk, dict(answer, verb="ignore"))
+    assert record(desk, dict(answer, at="2026-12-05T10:00:00Z", surface="voice"))["created"] is False
+    out = record(desk, dict(answer, verb="ignore"), machine="m1")
+    assert out["refused"] == "key_conflict"
+    assert desk.responses[answer["idempotency_key"]]["verb"] == "accept"
+    assert [e["data"]["reason"] for e in _events(desk) if e["type"] == "equerry.item.refused"] == ["key_conflict"]
 
 
 def test_the_key_is_stable_and_depends_on_the_answer():
@@ -160,3 +163,82 @@ def test_the_tools_take_and_return_json(tmp_path):
                         rootdir=root, machine="m1")
     json.dumps(out)
     assert [e["type"] for e in out["events"]] == ["equerry.item.responded", "equerry.item.state_changed"]
+
+
+def test_every_event_written_is_valid(desk):
+    item = _raise(desk)["item"]
+    respond(desk, _answer(item, "later", until="2026-12-24T09:00:00Z"), machine="m1")
+    _raise(desk, ask="Approve the merge now.")
+    respond(desk, _answer(desk.items[item["id"]], "ignore", by="someone", surface="tap"), machine="m1")
+    events = _events(desk)
+    assert events and all(equerry.is_valid(e, "Event") for e in events)
+
+
+def test_a_response_applied_before_a_crash_is_not_refused_on_replay(desk):
+    item = _raise(desk)["item"]
+    out = respond(desk, _answer(item), machine="m1")
+    (desk.rootdir / "applied" / f"{out['key']}.json").unlink()  # as if the process died before the marker
+    again = apply(desk, machine="m1")
+    assert again["applied"] == [out["key"]] and again["events"] == []
+    assert desk.items[item["id"]]["state"] == "completed"
+
+
+def test_a_bad_response_file_is_refused_and_does_not_block_the_rest(desk):
+    item = _raise(desk)["item"]
+    (desk.rootdir / "responses").mkdir(parents=True, exist_ok=True)
+    (desk.rootdir / "responses" / "bad.json").write_text('{"verb": "accept"}')
+    record(desk, _answer(item))
+    out = apply(desk, machine="m1")
+    assert "bad" not in out["applied"] and len(out["applied"]) == 1
+    assert desk.items[item["id"]]["state"] == "completed"
+    assert "bad" in desk.applied
+    refused = [e for e in out["events"] if e["type"] == "equerry.item.refused"]
+    assert refused and "invalid response file" in refused[0]["data"]["detail"]
+
+
+def test_an_invalid_invocation_raises_and_records_nothing(desk):
+    with pytest.raises(Exception):
+        record(desk, {"item": "x"})
+    assert list(desk.responses) == []
+
+
+def test_a_title_change_is_kept_without_a_new_revision(desk):
+    item = _raise(desk)["item"]
+    out = _raise(desk, title="A clearer title")
+    assert out["revised"] is False
+    assert desk.items[item["id"]]["title"] == "A clearer title"
+    assert desk.items[item["id"]]["revision"] == 1
+
+
+def test_a_revision_asks_again_and_drops_the_principals_later(desk):
+    item = _raise(desk)["item"]
+    respond(desk, _answer(item, "later", until="2026-12-24T09:00:00Z"), machine="m1")
+    _raise(desk, remind_at="2027-01-01T00:00:00Z")  # a raiser's remind_at does not override the principal's
+    assert desk.items[item["id"]]["remind_at"] == "2026-12-24T09:00:00Z"
+    _raise(desk, ask="Approve the merge now.")
+    after = desk.items[item["id"]]
+    assert after["revision"] == 2 and "remind_at" not in after and after["state"] == "input-required"
+
+
+def test_a_revised_working_item_goes_back_to_the_principal(desk):
+    item = _raise(desk, action_request={"action": "merge_pr"})["item"]
+    respond(desk, _answer(item), machine="m1")
+    assert desk.items[item["id"]]["state"] == "working"
+    out = _raise(desk, action_request={"action": "merge_pr"}, ask="Approve the merge, rebased.")
+    assert out["item"]["state"] == "input-required"
+    assert "equerry.item.state_changed" in [e["type"] for e in out["events"]]
+
+
+def test_an_explicit_id_that_is_terminal_raises_clearly(desk):
+    item = _raise(desk, id="acme/widget#7")["item"]
+    respond(desk, _answer(item, "ignore"), machine="m1")
+    with pytest.raises(ValueError, match="is rejected"):
+        _raise(desk, id="acme/widget#7")
+
+
+def test_submit_finds_the_open_item_through_the_index_and_reindex_rebuilds_it(desk):
+    item = _raise(desk)["item"]
+    assert desk.dedupe[item["dedupe_key"]] == {"item": item["id"]}
+    del desk.dedupe[item["dedupe_key"]]
+    assert reindex(desk) == 1
+    assert _raise(desk)["created"] is False

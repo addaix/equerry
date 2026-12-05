@@ -56,10 +56,10 @@ def submit(item: dict, *, rootdir: str = "", machine: str = "", state: str = "su
     return {"item": out["item"], "created": out["created"], "revised": out["revised"]}
 
 
-def record(invocation: dict, *, rootdir: str = "") -> dict:
+def record(invocation: dict, *, rootdir: str = "", machine: str = "") -> dict:
     """Record a principal's response, create-once, on any machine. See :func:`equerry.verbs.record`."""
-    out = verbs.record(mk_desk(rootdir or None), invocation)
-    return {"key": out["key"], "created": out["created"]}
+    out = verbs.record(mk_desk(rootdir or None), invocation, machine=machine or None)
+    return {"key": out["key"], "created": out["created"], "refused": out["refused"]}
 
 
 def apply(*, rootdir: str = "", machine: str = "") -> dict:

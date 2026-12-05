@@ -109,9 +109,9 @@ The current item file is a cache of the log's effect, kept in first-class fields
 
 ## Idempotency
 
-- **`dedupe_key`** decides whether a submission is a new item. If an open (non-terminal) item has the same key, the submission is merged into it: a no-op when nothing decision-relevant differs, a `revised` event otherwise. If only terminal items have the key, a new item is created. Keys stay specific (a whole repository as a key would swallow different problems).
+- **`dedupe_key`** decides whether a submission is a new item. If an open (non-terminal) item has the same key, the submission is merged into it: a no-op when nothing differs; other fields (`title`, `links`...) updated in place when no decision field (`ask`, `decision`, `action_request`, `action_class`) differs; otherwise a new revision with a `revised` event, which drops the principal's `remind_at` and `attention` and asks again (a `working` or `input-required` item goes back to `input-required`). A raiser's `remind_at` counts when the item is created or revised, never over a principal's `later`. If only terminal items have the key, a new item is created. Keys stay specific (a whole repository as a key would swallow different problems).
 - **`revision`** is an integer the store increments when the ask, the decision, the action request or the action class changes, that is, when the principal would have to decide again. Annotations, attention and `remind_at` do not bump it. A response carries the revision it was made on; a response on an older revision is refused with `stale_revision`, so a slow phone cannot approve something that has changed since.
-- **`idempotency_key`** on every response is the sha256 of the canonical JSON of `[item, revision, verb, args, text, until]` (sorted keys, no spaces), hex, truncated to 32 characters (`equerry.verbs.idempotency_key`). The store writes `responses/<key>.json` create-once in the same step as the effect: an identical retry is a no-op success, a different body under the same key is refused with `key_conflict`. The `responded` event's `id` is derived from the key, so a replayed event deduplicates too.
+- **`idempotency_key`** on every response is the sha256 of the canonical JSON of `[item, revision, verb, args, text, until]` (sorted keys, no spaces), hex, truncated to 32 characters (`equerry.verbs.idempotency_key`). The store writes `responses/<key>.json` create-once in the same step as the effect: the same answer again (from any surface, at any time) is a no-op success; a different answer under a supplied key is refused with `key_conflict` and not recorded. The `responded` event's `id` is derived from the key, so a replayed event deduplicates too.
 - **Store versions** are separate from revisions: every item file write carries the version it read (`If-Match`, as in openloops' board store), and a write on a moved version is retried after re-reading, never forced.
 
 ## How things become items
@@ -149,6 +149,8 @@ desk/
   responses/<key>.json        create-once, keyed by idempotency key
   events/<machine>.jsonl      append-only CloudEvents, one file per writing machine
   watermarks/<consumer>.json  the last event each consumer processed
+  applied/<key>.json          create-once: a response the writer of record applied (or refused)
+  dedupe/<dedupe_key>.json    the open item a dedupe_key names: an index, rebuilt by equerry.verbs.reindex
 ```
 
 One writer of record per desk; other machines contribute events and responses that the writer applies. Readers derive a `DeskSnapshot` (items not terminal, plus the day's counts) by listing `items/`; an index (by `dedupe_key`, by state) is a cache rebuilt from the files, never a second record. A database (SQLite as an index, Beads as the multi-writer upgrade) replaces this only when volume demands it, behind the same store interface.
