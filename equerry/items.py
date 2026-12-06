@@ -1,4 +1,4 @@
-"""Reading the desk: the open items, most pressing first, and one item by id.
+"""Reading the desk: the items waiting for the principal, most pressing first, and one item by id.
 
 The read half of the secretary's interface (addaix/equerry#4); the write half is
 :mod:`equerry.verbs`. Whatever client talks to the principal (a chat connector, a voice
@@ -6,9 +6,11 @@ app, a terminal session) asks the same two questions here and answers with the s
 verbs, so it never ranks or filters items its own way. How an answer is said (spoken
 forms, what may be read aloud) is the client's: this module returns the items as data.
 
-Ranking: severity, then band (what kind of need), then the newest claim first; the id
-breaks ties, so the order is stable. An item put off with ``later`` (its ``remind_at``
-still ahead) is left out unless asked for.
+Listed: the items in a state a verb applies to (:data:`equerry.verbs.AWAITING`), so a
+client never reads back an item it cannot answer. Ranking: severity, then band (what kind
+of need), then the newest claim first; the id breaks ties, so the order is stable. An item
+put off with ``later`` (its ``remind_at`` still ahead) is left out unless asked for. A time
+with no offset is read as UTC.
 
 >>> import tempfile
 >>> from equerry.store import mk_desk
@@ -26,17 +28,20 @@ True
 
 from __future__ import annotations
 
-import json
 from collections.abc import Iterator, Mapping, Sequence
 from datetime import datetime, timezone
 from typing import Any
 
 from equerry.store import Desk
-from equerry.verbs import TERMINAL
+from equerry.verbs import AWAITING
 
 #: Orders from the Item schema, most pressing first.
 SEVERITY_ORDER = ("interrupt", "today", "review", "fyi")
 BAND_ORDER = ("decide", "deadline", "unblock", "reply", "review", "risk", "awareness")
+
+
+def _aware(moment: datetime) -> datetime:
+    return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
 
 
 def _moment(text: Any) -> datetime | None:
@@ -44,7 +49,7 @@ def _moment(text: Any) -> datetime | None:
         moment = datetime.fromisoformat(str(text).replace("Z", "+00:00"))
     except ValueError:
         return None
-    return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
+    return _aware(moment)
 
 
 def rank_key(item: Mapping[str, Any]) -> tuple:
@@ -54,7 +59,8 @@ def rank_key(item: Mapping[str, Any]) -> tuple:
     def position(order: Sequence[str], value: Any) -> int:
         return order.index(value) if value in order else len(order)
 
-    said = _moment((item.get("said") or {}).get("at") or item.get("created") or "")
+    said_field = item.get("said")
+    said = _moment((said_field.get("at") if isinstance(said_field, Mapping) else None) or item.get("created") or "")
     return (
         position(SEVERITY_ORDER, item.get("severity", "fyi")),
         position(BAND_ORDER, item.get("band", "awareness")),
@@ -66,31 +72,45 @@ def rank_key(item: Mapping[str, Any]) -> tuple:
 def put_off(item: Mapping[str, Any], *, now: datetime) -> bool:
     """Whether ``later`` still holds the item: its ``remind_at`` is ahead of ``now``."""
     back_at = _moment(item.get("remind_at") or "")
-    return back_at is not None and back_at > now
+    return back_at is not None and back_at > _aware(now)
 
 
 def _readable(desk: Desk) -> Iterator[dict]:
     for key in desk.items:
         try:
-            yield desk.items[key]
-        except (KeyError, ValueError):  # removed meanwhile, or a write caught half-way
+            doc = desk.items[key]
+        except (KeyError, ValueError, OSError):  # removed meanwhile, unreadable, not a file
             continue
+        if isinstance(doc, dict):
+            yield doc
 
 
 def open_items(desk: Desk, *, now: datetime | None = None, include_later: bool = False,
-               limit: int | None = None) -> list[dict]:
-    """The items not in a terminal state, ranked by :func:`rank_key`; those put off with
-    ``later`` only when ``include_later``. ``limit`` keeps the first N."""
-    now = now or datetime.now(timezone.utc)
-    items = [i for i in _readable(desk) if i.get("state") not in TERMINAL
+               limit: int | None = None, states: frozenset[str] = AWAITING) -> list[dict]:
+    """The items waiting for the principal (``states``), ranked by :func:`rank_key`; those
+    put off with ``later`` only when ``include_later``. ``limit`` keeps the first N."""
+    if limit is not None and limit < 0:
+        raise ValueError(f"limit must be 0 or more, not {limit}")
+    now = _aware(now or datetime.now(timezone.utc))
+    items = [i for i in _readable(desk) if i.get("state") in states
              and (include_later or not put_off(i, now=now))]
     items.sort(key=rank_key)
     return items[:limit] if limit is not None else items
 
 
+class UnreadableItem(ValueError):
+    """The item's file exists but cannot be read as an item."""
+
+
 def get_item(desk: Desk, item_id: str) -> dict:
-    """One item by id, whatever its state; ``KeyError`` naming the id when there is none."""
+    """One item by id, whatever its state: ``KeyError`` when there is none,
+    :class:`UnreadableItem` when its file cannot be read."""
     try:
-        return desk.items[item_id]
-    except (KeyError, json.JSONDecodeError):
-        raise KeyError(f"no item {item_id!r} on the desk at {desk.rootdir}") from None
+        doc = desk.items[item_id]
+    except KeyError:
+        raise KeyError(f"no item {item_id!r}") from None
+    except (ValueError, OSError) as exc:
+        raise UnreadableItem(f"the item {item_id!r} cannot be read ({type(exc).__name__})") from None
+    if not isinstance(doc, dict):
+        raise UnreadableItem(f"the item {item_id!r} is not an object")
+    return doc

@@ -73,9 +73,11 @@ def respond(invocation: dict, *, rootdir: str = "", machine: str = "") -> dict:
 
 
 def list_items(*, rootdir: str = "", include_later: bool = False, limit: int = 0) -> list[dict]:
-    """The desk's open items, most pressing first (severity, band, newest claim); those put
+    """The items waiting for the principal's answer, most pressing first (severity, band, newest claim); those put
     off with ``later`` only with ``include_later``; ``limit`` keeps the first N (0: all).
     See :func:`equerry.items.open_items`."""
+    if limit < 0:
+        raise ValueError(f"limit must be 0 or more, not {limit}")
     return items.open_items(mk_desk(rootdir or None), include_later=include_later, limit=limit or None)
 
 
@@ -84,7 +86,7 @@ def get_item(item_id: str, *, rootdir: str = "") -> dict:
     before it sends a verb (``item`` is ``None`` when there is no such item)."""
     try:
         return {"found": True, "item": items.get_item(mk_desk(rootdir or None), item_id)}
-    except KeyError as exc:
+    except (KeyError, ValueError) as exc:  # the message names the id, never the desk's path
         return {"found": False, "item": None, "error": str(exc.args[0])}
 
 

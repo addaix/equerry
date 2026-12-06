@@ -34,9 +34,11 @@ def test_ranked_by_severity_then_band_then_newest_claim(desk):
 
 
 def test_unknown_values_sort_last_and_ties_are_stable():
-    a = {"id": "a", "severity": "whatever", "created": "not a time"}
-    b = {"id": "b", "severity": "fyi", "created": "2026-12-01T00:00:00Z"}
-    assert sorted([a, b], key=rank_key) == [b, a]
+    a = {"id": "a", "severity": "fyi", "band": "risk", "created": "not a time"}
+    b = {"id": "b", "severity": "fyi", "band": "risk", "created": "2026-12-01T00:00:00Z"}
+    assert sorted([a, b], key=rank_key) == [b, a]  # same severity and band: the unknown time is last
+    assert sorted([{"id": "u", "severity": "whatever"}, {"id": "f", "severity": "fyi"}], key=rank_key)[0]["id"] == "f"
+    assert rank_key({"id": "s", "said": "a string, not a mapping"})  # no crash
     assert rank_key({"id": "x"}) < rank_key({"id": "y"})
 
 
@@ -65,3 +67,54 @@ def test_the_tools_read_the_same_desk(tmp_path):
     assert tools.get_item(item["id"], rootdir=root)["item"]["title"] == "t"
     assert tools.get_item("itm-nope", rootdir=root)["found"] is False
     assert json.dumps(tools.list_items(rootdir=root, limit=1))  # JSON-ready, as every tool
+
+
+def test_the_orders_hold_every_value_of_the_schema():
+    from equerry.contract import schema
+    from equerry.items import BAND_ORDER, SEVERITY_ORDER
+    props = schema()["$defs"]["Item"]["properties"]
+    assert set(SEVERITY_ORDER) == set(props["severity"]["enum"])
+    assert set(BAND_ORDER) == set(props["band"]["enum"])
+
+
+def test_only_items_awaiting_an_answer_are_listed(desk):
+    asked = _put(desk, "asked")
+    acting = _put(desk, "acting", action_request={"action": "open_pr", "args": {}})
+    respond(desk, {"item": acting["id"], "verb": "accept", "revision": 1, "by": "principal", "surface": "tap"}, machine="m1")
+    assert get_item(desk, acting["id"])["state"] == "working"
+    pending = submit(desk, {**ASK, "dedupe_key": "pending"}, state="submitted", machine="m1")["item"]
+    assert [i["id"] for i in open_items(desk, now=NOW)] == [asked["id"]]
+    assert pending["id"] in {i["id"] for i in open_items(desk, now=NOW, states=frozenset({"submitted"}))}
+
+
+@pytest.mark.parametrize("remind_at, held", [
+    ("2026-12-06T13:00:00Z", True),
+    ("2026-12-06T13:00:00+02:00", False),  # 11:00 UTC: already back
+    ("2026-12-06T13:00:00", True),  # naive: UTC
+    ("tomorrow", False),  # unreadable: shown, never hidden forever
+])
+def test_put_off_reads_times_as_moments(remind_at, held):
+    from equerry.items import put_off
+    assert put_off({"remind_at": remind_at}, now=NOW) is held
+    assert put_off({"remind_at": remind_at}, now=NOW.replace(tzinfo=None)) is held  # a naive now is UTC
+
+
+def test_a_bad_limit_or_a_bad_file_never_blinds_the_list(desk, tmp_path):
+    item = _put(desk, "ok")
+    (desk.items.rootdir / "garbage.json").write_text("[1, 2]")
+    (desk.items.rootdir / "broken.json").write_text("{trunc")
+    (desk.items.rootdir / "dir.json").mkdir()
+    assert [i["id"] for i in open_items(desk, now=NOW)] == [item["id"]]
+    with pytest.raises(ValueError):
+        open_items(desk, limit=-1)
+    with pytest.raises(ValueError):
+        tools.list_items(rootdir=str(desk.rootdir), limit=-1)
+
+
+def test_an_unreadable_item_is_said_without_the_desks_path(desk):
+    from equerry.store import file_name
+    (desk.items.rootdir / file_name("itm-bad")).write_text("{trunc")
+    out = tools.get_item("itm-bad", rootdir=str(desk.rootdir))
+    assert out["found"] is False and "cannot be read" in out["error"]
+    assert str(desk.rootdir) not in out["error"]
+    assert str(desk.rootdir) not in tools.get_item("itm-none", rootdir=str(desk.rootdir))["error"]
