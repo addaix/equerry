@@ -22,7 +22,7 @@ Read it first: `rg -A30 '^## equerry' CLAUDE.md .claude/CLAUDE.md`. The bosun us
 - Venture pages: <folder>
 - Team records: <records root>/teams/
 - Desk: manual-task issues in <owner/repo>
-- Brief command: <optional: a command that composes the brief by code and prints where it wrote it; see (a) below>
+- Brief command: <optional: a command that composes the brief by code and prints where it wrote it> ; not read: <sources it does not cover yet>
 - Brief sources:
   - live sessions: <roster command>; <per-session ledger command> (only those whose state says waiting or blocked)
   - obligations: <owed command, with predicates off (`--no-verify` or equivalent)>; <blocked command>
@@ -55,6 +55,7 @@ A host that composes its brief by code names it on a `Brief command:` line. **Th
 
 - Run it once and read the file it names: with its publish option when the brief is to be delivered (the command then publishes it and records where the next window opens, as step 7 asks), without it for a look. Do not re-window, re-rank, re-cap or rewrite it: its window, sections, caps and wording stand as written.
 - Add only what its rules cannot see, at most three lines under **Judgment** in your reply, beside the brief's link: an item the code put under Know or left out that needs the principal now, with its link and why; a source that failed or missed something; an item in Needs you whose state changed since the command read it (step 5's check).
+- Sources the command does not read yet are named on its line (`Brief command: <command> ; not read: team growth, usage`): read just those as step 2 says and add their lines (the standing **Teams added** and **Token pacing** lines, or an item) to your reply after Judgment, so moving to a command never drops a source.
 - A command that fails is said in the reply with its error; then compose by steps 1 to 7 from the `Brief sources:` line if the host has one, and say so.
 
 ### 1. Window
