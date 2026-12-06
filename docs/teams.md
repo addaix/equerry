@@ -119,6 +119,8 @@ There is no G5: the principal's approval of primitives, tools and mechanics was 
   sources: [<dated sources and the coverage ids it came from>]
 ```
 
+The three line shapes below are definitions of the contract (`GrowthLine`, `CoverageLine`, and `OutcomeLine` for a later line about an ask), with their vocabularies as enums, so `equerry team-log` refuses a bad line from the schema itself and the Python and TypeScript types are generated from it.
+
 **Growth log** (`<records>/<team>/growth.jsonl`, append-only, one line per train, hire, retire, merge, quarantine or tool change; an instance primitive writes one `admitted` line; a mechanic writes `proposed` with its pull request, then `admitted` when it lands): `when`, `team`, `kind`, `primitive`, `class`, `from_version`, `to_version`, `ask` (the ask that caused it, one line, plus its id), `coverage_ref`, `evidence` (the checked deliverable it was distilled from), `gates` (each check's result and numbers), `status`, `decided_by` (`session`, `pr <url>` or `principal`), `cost` (agent calls, tokens, minutes).
 
 **Coverage log** (`<records>/<team>/coverage.jsonl`, append-only, one line per ask, written at step 10, or at step 3 for an escalation): `id`, `when`, `team`, `ask`, `verdict`, `procedure`, `quality`, `knowledge`, `context`, `authority`, `primitives_used`, `similar`, `candidate` (always set on `covered-with-gaps`), `cost`. `quality` is a list of checks, each `{check, pass, total}`, plus `items` for a checker: the path of the numbered item list its first round derived and every later round was scored against. The outcome (`accepted`, `revised`, `rejected`) is a later line with the same id. Its share of `covered` asks the principal later rejected is the team's false-coverage rate.

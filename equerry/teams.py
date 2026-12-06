@@ -32,17 +32,23 @@ from typing import Any
 
 from dol.atomic import LockedAppender
 
+from equerry import contract
+
 #: where the teams' logs live unless told otherwise: the instance's records root, never a code repository
 DFLT_RECORDS = "~/.local/share/equerry/teams"
 RECORDS_ENV = "EQUERRY_TEAM_RECORDS"
-#: the closed vocabularies of ``docs/teams.md`` (steps 3 and 10)
-VERDICTS = ("covered", "covered-with-gaps", "train", "hire", "escalate")
-OUTCOMES = ("accepted", "revised", "rejected")
-GROWTH_KINDS = ("train", "hire", "retire", "merge", "quarantine", "tools")
-GROWTH_STATUSES = ("proposed", "admitted", "rejected", "withdrawn", "retired", "quarantined")
-GROWTH_CLASSES = ("mechanic", "instance")
-#: the only keys a coverage line about an earlier ask may carry
-FOLLOW_UP_KEYS = frozenset({"id", "when", "team", "outcome", "quality", "note", "outcome_note", "links"})
+
+
+def _vocabulary(name: str) -> tuple[str, ...]:
+    return tuple(contract.schema()["$defs"][name]["enum"])
+
+
+#: the closed vocabularies are the schema's (``equerry.schema.json``), never restated here
+VERDICTS = _vocabulary("TeamVerdict")
+OUTCOMES = _vocabulary("TeamOutcome")
+GROWTH_KINDS = _vocabulary("GrowthKind")
+GROWTH_STATUSES = _vocabulary("GrowthStatus")
+GROWTH_CLASSES = _vocabulary("GrowthClass")
 LOGS = ("coverage", "growth")
 TEAM_ID = re.compile(r"[a-z][a-z0-9-]*")  # used with fullmatch: "$" would let a trailing newline through
 #: frontmatter folders scanned for the register, relative to a repository root
@@ -54,38 +60,29 @@ def records_root(records: str = "") -> Path:
     return Path(records or os.environ.get(RECORDS_ENV) or DFLT_RECORDS).expanduser()
 
 
+def _kind(log: str, line: Mapping[str, Any]) -> str | None:
+    """The contract definition a line of ``log`` must satisfy."""
+    if log == "growth":
+        return "GrowthLine"
+    if log == "coverage":
+        return "CoverageLine" if "ask" in line else "OutcomeLine"  # a line without an ask follows an earlier one
+    return None
+
+
 def problems(log: str, line: Mapping[str, Any]) -> list[str]:
     """What is wrong with ``line`` for ``log`` (``coverage`` or ``growth``); ``[]`` when it can be written.
 
-    A coverage line is an ask (``ask``, ``team``, ``verdict``) or a later line about one (the same
-    ``id`` and an ``outcome``, a re-check's ``quality``, a ``note``). A growth line names the ``team``, a ``kind`` and the ``primitive``.
+    The rules are the contract's: a coverage line is an ask (``CoverageLine``) or a later line about one
+    (``OutcomeLine``: the same ``id`` and an ``outcome``, a re-check's ``quality`` or a ``note``); a growth line
+    is a ``GrowthLine``. Only the team id's folder-name safety is checked here, since a schema pattern cannot refuse a
+    trailing newline.
     """
-    out = [f"{k}: required" for k in ("id", "when") if log == "coverage" and not line.get(k)]
-    if log == "coverage":
-        if "ask" in line:
-            out += [f"{k}: required" for k in ("team", "verdict") if not line.get(k)]
-            if line.get("verdict") and line["verdict"] not in VERDICTS:
-                out.append(f"verdict: one of {VERDICTS}")
-        else:  # a later line about an earlier ask: its outcome, a re-check, a note
-            extra = set(line) - FOLLOW_UP_KEYS
-            if extra:
-                out.append(f"{sorted(extra)}: not allowed on a line without `ask` (only {sorted(FOLLOW_UP_KEYS - {'id', 'when', 'team'})})")
-            if not set(line) & {"outcome", "quality", "note"}:
-                out.append("a line without `ask` follows an earlier one: it needs `outcome`, `quality` or `note`")
-            if "outcome" in line and line["outcome"] not in OUTCOMES:
-                out.append(f"outcome: one of {OUTCOMES}")
-    elif log == "growth":
-        out += [f"{k}: required" for k in ("when", "team", "kind", "primitive") if not line.get(k)]
-        if line.get("kind") and line["kind"] not in GROWTH_KINDS:
-            out.append(f"kind: one of {GROWTH_KINDS}")
-        if line.get("status") and line["status"] not in GROWTH_STATUSES:
-            out.append(f"status: one of {GROWTH_STATUSES}")
-        if line.get("class") and line["class"] not in GROWTH_CLASSES:
-            out.append(f"class: one of {GROWTH_CLASSES}")
-    else:
-        out.append(f"log: one of {LOGS}")
-    if line.get("team") and not TEAM_ID.fullmatch(str(line["team"])):
-        out.append("team: lower-case words joined by '-' (it names a folder)")
+    kind = _kind(log, line)
+    if kind is None:
+        return [f"log: one of {LOGS}"]
+    out = contract.errors(line, kind)
+    if line.get("team") and not TEAM_ID.fullmatch(str(line["team"])) and not any(e.startswith("$.team") for e in out):
+        out.append("$.team: lower-case words joined by '-' (it names a folder)")
     return out
 
 

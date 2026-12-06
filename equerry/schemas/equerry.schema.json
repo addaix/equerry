@@ -1545,6 +1545,194 @@
           "description": "Idempotency keys already applied."
         }
       }
+    },
+    "TeamVerdict": {
+      "enum": [
+        "covered",
+        "covered-with-gaps",
+        "train",
+        "hire",
+        "escalate"
+      ],
+      "description": "A team lead's coverage verdict on an ask (docs/teams.md, step 3)."
+    },
+    "TeamOutcome": {
+      "enum": [
+        "accepted",
+        "revised",
+        "rejected"
+      ],
+      "description": "What the principal later did with a deliverable; a later coverage line with the ask's id."
+    },
+    "GrowthKind": {
+      "enum": [
+        "train",
+        "hire",
+        "retire",
+        "merge",
+        "quarantine",
+        "tools"
+      ],
+      "description": "What a growth line did to a primitive."
+    },
+    "GrowthStatus": {
+      "enum": [
+        "proposed",
+        "admitted",
+        "rejected",
+        "withdrawn",
+        "retired",
+        "quarantined"
+      ],
+      "description": "Where a growth step stands."
+    },
+    "GrowthClass": {
+      "enum": [
+        "mechanic",
+        "instance"
+      ],
+      "description": "Whether a primitive is public framework (mechanic) or private (instance)."
+    },
+    "CoverageLine": {
+      "type": "object",
+      "required": [
+        "id",
+        "when",
+        "team",
+        "ask",
+        "verdict"
+      ],
+      "description": "One line of a team's coverage log: an ask and the lead's verdict. Other facts (procedure, quality, knowledge, context, authority, primitives_used, similar, candidate, cost) are kept as written by the Python writer; a Zod consumer should parse with `.passthrough()`, which drops nothing.",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "when": {
+          "type": "string",
+          "minLength": 1
+        },
+        "team": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]*$",
+          "description": "A team id: lower-case words joined by '-' (it names a folder in the records root). Writers also refuse a trailing newline, which this pattern's `$` cannot."
+        },
+        "ask": {
+          "type": "string"
+        },
+        "verdict": {
+          "$ref": "#/$defs/TeamVerdict"
+        }
+      }
+    },
+    "OutcomeLine": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "when"
+      ],
+      "anyOf": [
+        {
+          "properties": {
+            "outcome": {
+              "$ref": "#/$defs/TeamOutcome"
+            }
+          },
+          "required": [
+            "outcome"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "quality": {
+              "type": "array"
+            }
+          },
+          "required": [
+            "quality"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "note": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "note"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "A later line of the coverage log about an earlier ask (the same id): its outcome, a re-check's quality, a note. No other key is allowed.",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "when": {
+          "type": "string",
+          "minLength": 1
+        },
+        "team": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]*$",
+          "description": "A team id: lower-case words joined by '-' (it names a folder in the records root). Writers also refuse a trailing newline, which this pattern's `$` cannot."
+        },
+        "outcome": {
+          "$ref": "#/$defs/TeamOutcome"
+        },
+        "quality": {
+          "type": "array",
+          "description": "A re-check's list of checks, each {check, pass, total}."
+        },
+        "note": {
+          "type": "string"
+        },
+        "outcome_note": {
+          "type": "string"
+        },
+        "links": {
+          "type": "array"
+        }
+      }
+    },
+    "GrowthLine": {
+      "type": "object",
+      "required": [
+        "when",
+        "team",
+        "kind",
+        "primitive"
+      ],
+      "description": "One line of a team's growth log. Other facts (from_version, to_version, ask, coverage_ref, evidence, gates, decided_by, cost) are kept as written by the Python writer; a Zod consumer should parse with `.passthrough()`, which drops nothing.",
+      "properties": {
+        "when": {
+          "type": "string",
+          "minLength": 1
+        },
+        "team": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]*$",
+          "description": "A team id: lower-case words joined by '-' (it names a folder in the records root). Writers also refuse a trailing newline, which this pattern's `$` cannot."
+        },
+        "kind": {
+          "$ref": "#/$defs/GrowthKind"
+        },
+        "primitive": {
+          "type": "string",
+          "minLength": 1
+        },
+        "status": {
+          "$ref": "#/$defs/GrowthStatus"
+        },
+        "class": {
+          "$ref": "#/$defs/GrowthClass"
+        }
+      }
     }
   }
 }
