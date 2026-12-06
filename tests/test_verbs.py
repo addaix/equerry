@@ -278,3 +278,34 @@ def test_submit_finds_the_open_item_through_the_index_and_reindex_rebuilds_it(de
     del desk.dedupe[item["dedupe_key"]]
     assert reindex(desk) == 1
     assert _raise(desk)["created"] is False
+
+
+def test_submit_refuses_a_state_it_does_not_take_and_a_missing_dedupe_key(desk):
+    with pytest.raises(ValueError, match="submit takes state"):
+        submit(desk, {"dedupe_key": "k"}, state="completed", machine="m1", now=NOW)
+    with pytest.raises(ValueError, match="dedupe_key"):
+        submit(desk, {"title": "t"}, machine="m1", now=NOW)
+    assert list(desk.items) == []
+
+
+def test_a_response_to_a_completed_item_is_refused_as_terminal(desk):
+    item = _raise(desk)["item"]
+    respond(desk, _answer(item), machine="m1", now=NOW)
+    out = respond(desk, _answer(item, "ignore", idempotency_key="other-key"), machine="m1", now=NOW)
+    assert out["events"][0]["data"]["reason"] == "terminal_state"
+    assert desk.items[item["id"]]["state"] == "completed"
+
+
+def test_a_response_to_an_item_that_is_working_is_refused(desk):
+    item = _raise(desk, action_request={"action": "merge_pr", "args": {"n": 42}})["item"]
+    respond(desk, _answer(item), machine="m1", now=NOW)
+    assert desk.items[item["id"]]["state"] == "working"
+    out = respond(desk, _answer(item, "ignore", idempotency_key="again-key"), machine="m1", now=NOW)
+    assert out["events"][0]["data"]["reason"] == "not_allowed"
+    assert desk.items[item["id"]]["state"] == "working"
+
+
+def test_a_resubmission_with_a_new_remind_at_sets_it(desk):
+    _raise(desk)
+    again = _raise(desk, ask="A different ask.", remind_at="2026-11-12T08:00:00Z")
+    assert again["item"]["remind_at"] == "2026-11-12T08:00:00Z"
