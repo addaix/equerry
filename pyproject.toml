@@ -44,8 +44,11 @@ dev = [
 [tool.hatch.build.targets.wheel]
 packages = ["equerry"]
 
+[tool.hatch.build.targets.wheel.force-include]
+"templates/consent.yaml" = "equerry/data/consent.yaml"  # the default consent table (equerry.consent)
+
 [tool.hatch.build.targets.sdist]
-only-include = ["equerry", "tests", "scripts", "README.md", "LICENSE", "pyproject.toml"]
+only-include = ["equerry", "tests", "scripts", "templates/consent.yaml", "README.md", "LICENSE", "pyproject.toml"]
 
 [tool.ruff]
 line-length = 100

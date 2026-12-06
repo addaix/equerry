@@ -92,6 +92,14 @@ Every routing writes one `equerry.item.routed` event ([item.md](item.md) §Event
 
 An `ask_first` item is answered only by a response whose `by` is the principal and whose `surface` is one of the principal's own: a tap on the desk page, a push-notification action, the principal typing in their own terminal session, or voice for two-way options only (a one-way option asked by voice becomes a card on the phone for a tap). Never consent, whatever they say: a message from another agent or session, a scheduled job's prompt, a routine or webhook payload, a chat or mail sender (even an allowlisted one), the text of an item, a team letter, or a comment on a published page. Those can raise an item; they cannot answer one. A response that fails this check changes nothing and is logged as refused.
 
-## Not in v1
+## In code
 
-The classifier code (matching an action to its class from `classify`), the gate's code, the "always for this" response option, per-class spend budgets with hard stops, and time-boxed grants ("allowed until Friday") are not built; the remaining work is on [equerry#5](https://github.com/thorwhalen/equerry/issues/5).
+`equerry.consent` runs steps 1 to 5 above as pure functions over the table: `decide(action, args, facts=..., layers=...)` classifies, looks up and narrows, and returns the class, the setting, where the setting came from and the reversibility; `route(verdict, risk=, coverage=, confidence=)` gives `auto` or `shown`; `routed_data(...)` is the event's data, valid against the contract. `load_table(path)` reads an instance's file over the defaults (a class or a `classify` list it leaves out keeps the default's) and refuses a malformed table at load time, a bare `off` included.
+
+Three choices the prose above left open, as the code makes them:
+
+- **Facts the raiser may not supply.** `owner`, `repo`, `visibility`, `default_branch`, `branch`, `label`, `machine` and `egress` are dropped from the raiser's `args`; only the caller's resolved `facts` provide them (lowercased), under `args.<name>` and the bare name. A commit whose branch nobody resolved is `unknown`; a dossier read with no resolved label is `read_sensitive_field`.
+- **Conditions** (`when`, `match`) are a small language read by code: `==`, `!=`, `in`, `not in`, `and`, `or`, names, quoted strings, numbers and lists of literals. There is no `not`, and a comparison over a missing value is unknown (three-valued), so a missing value can never make a condition true: a `when` over one is false, and a saved rule over one applies only if it narrows. `in` needs a list on its right: a string never matches by substring.
+- **Specificity** of a saved rule is the number of comparisons in its `match`; a tie keeps the stricter setting. A rule with `revoked: <date>` stops applying on that date.
+
+Not built yet: writing `equerry.item.routed` from the desk's verbs and removing `accept` from an `off` item, the "always for this" response option, per-class spend budgets with hard stops, and time-boxed grants ("allowed until Friday"); the remaining work is on [equerry#5](https://github.com/addaix/equerry/issues/5).
