@@ -35,15 +35,17 @@ export function contractSource(schema = JSON.parse(fs.readFileSync(SCHEMA, 'utf8
     order.push(name);
   };
   Object.keys(defs).sort().forEach(visit);
-  // A local $ref becomes the name of the schema already emitted for it. A oneOf becomes a
+  // A local $ref becomes the name of the schema already emitted for it. A oneOf or anyOf becomes a
   // z.union, so its type is the union rather than `any` (json-schema-to-zod's default is
   // an untyped refinement); every oneOf here has disjoint branches (null versus object,
   // or distinct const discriminators), so union and oneOf accept the same documents.
   const parserOverride = (node) => {
     if (typeof node.$ref === 'string' && node.$ref.startsWith('#/$defs/')) return node.$ref.slice(8);
-    if (Array.isArray(node.oneOf)) {
-      const { oneOf, ...rest } = node;
-      const union = `z.union([${oneOf.map((m) => jsonSchemaToZod(m, { parserOverride })).join(', ')}])`;
+    // an anyOf is the same union: a document passes when one branch does
+    const alt = Array.isArray(node.oneOf) ? 'oneOf' : Array.isArray(node.anyOf) ? 'anyOf' : null;
+    if (alt) {
+      const { [alt]: branches, ...rest } = node;
+      const union = `z.union([${branches.map((m) => jsonSchemaToZod(m, { parserOverride })).join(', ')}])`;
       const hasOwnShape = rest.properties || rest.required || rest.allOf;
       return hasOwnShape ? `${jsonSchemaToZod(rest, { parserOverride })}.and(${union})` : union;
     }

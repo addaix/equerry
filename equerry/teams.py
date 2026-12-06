@@ -37,6 +37,8 @@ from equerry import contract
 #: where the teams' logs live unless told otherwise: the instance's records root, never a code repository
 DFLT_RECORDS = "~/.local/share/equerry/teams"
 RECORDS_ENV = "EQUERRY_TEAM_RECORDS"
+
+
 def _vocabulary(name: str) -> tuple[str, ...]:
     return tuple(contract.schema()["$defs"][name]["enum"])
 

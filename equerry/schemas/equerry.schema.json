@@ -1602,7 +1602,7 @@
         "ask",
         "verdict"
       ],
-      "description": "One line of a team's coverage log: an ask and the lead's verdict. Other facts (procedure, quality, knowledge, context, authority, primitives_used, similar, candidate, cost) are kept as written.",
+      "description": "One line of a team's coverage log: an ask and the lead's verdict. Other facts (procedure, quality, knowledge, context, authority, primitives_used, similar, candidate, cost) are kept as written by the Python writer; a Zod consumer should parse with `.passthrough()`, which drops nothing.",
       "properties": {
         "id": {
           "type": "string",
@@ -1634,19 +1634,37 @@
       ],
       "anyOf": [
         {
+          "properties": {
+            "outcome": {
+              "$ref": "#/$defs/TeamOutcome"
+            }
+          },
           "required": [
             "outcome"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "properties": {
+            "quality": {
+              "type": "array"
+            }
+          },
           "required": [
             "quality"
-          ]
+          ],
+          "type": "object"
         },
         {
+          "properties": {
+            "note": {
+              "type": "string"
+            }
+          },
           "required": [
             "note"
-          ]
+          ],
+          "type": "object"
         }
       ],
       "description": "A later line of the coverage log about an earlier ask (the same id): its outcome, a re-check's quality, a note. No other key is allowed.",
@@ -1667,14 +1685,19 @@
         "outcome": {
           "$ref": "#/$defs/TeamOutcome"
         },
-        "quality": {},
+        "quality": {
+          "type": "array",
+          "description": "A re-check's list of checks, each {check, pass, total}."
+        },
         "note": {
           "type": "string"
         },
         "outcome_note": {
           "type": "string"
         },
-        "links": {}
+        "links": {
+          "type": "array"
+        }
       }
     },
     "GrowthLine": {
@@ -1685,7 +1708,7 @@
         "kind",
         "primitive"
       ],
-      "description": "One line of a team's growth log. Other facts (from_version, to_version, ask, coverage_ref, evidence, gates, decided_by, cost) are kept as written.",
+      "description": "One line of a team's growth log. Other facts (from_version, to_version, ask, coverage_ref, evidence, gates, decided_by, cost) are kept as written by the Python writer; a Zod consumer should parse with `.passthrough()`, which drops nothing.",
       "properties": {
         "when": {
           "type": "string",

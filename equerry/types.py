@@ -395,10 +395,10 @@ class OutcomeLine1(TypedDict):
     when: str
     team: NotRequired[str]
     outcome: TeamOutcome
-    quality: NotRequired[Any]
+    quality: NotRequired[List]
     note: NotRequired[str]
     outcome_note: NotRequired[str]
-    links: NotRequired[Any]
+    links: NotRequired[List]
 
 
 class OutcomeLine2(TypedDict):
@@ -406,10 +406,10 @@ class OutcomeLine2(TypedDict):
     when: str
     team: NotRequired[str]
     outcome: NotRequired[TeamOutcome]
-    quality: Any
+    quality: List
     note: NotRequired[str]
     outcome_note: NotRequired[str]
-    links: NotRequired[Any]
+    links: NotRequired[List]
 
 
 class OutcomeLine3(TypedDict):
@@ -417,10 +417,10 @@ class OutcomeLine3(TypedDict):
     when: str
     team: NotRequired[str]
     outcome: NotRequired[TeamOutcome]
-    quality: NotRequired[Any]
+    quality: NotRequired[List]
     note: str
     outcome_note: NotRequired[str]
-    links: NotRequired[Any]
+    links: NotRequired[List]
 
 
 OutcomeLine = Union[OutcomeLine1, OutcomeLine2, OutcomeLine3]
