@@ -19,9 +19,9 @@ def test_a_valid_coverage_line_is_appended_and_a_later_outcome_shares_its_id(tmp
 
 @pytest.mark.parametrize("line, expect", [
     ({**ASK, "verdict": "fine"}, "verdict"),
-    ({**ASK, "verdict": ""}, "verdict: required"),
+    ({**ASK, "verdict": ""}, "verdict"),
     ({**ASK, "team": "../etc"}, "team"),
-    ({"id": "x", "when": "w"}, "follows an earlier"),
+    ({"id": "x", "when": "w"}, "required property"),
     ({"id": "x", "when": "w", "outcome": "maybe"}, "outcome"),
 ])
 def test_an_invalid_line_writes_nothing(tmp_path, line, expect):
@@ -69,8 +69,8 @@ def test_the_tool_takes_the_line_as_json_text(tmp_path):
 
 
 @pytest.mark.parametrize("line, expect", [
-    ({"id": "x", "when": "w", "verdict": "bogus", "note": "n"}, "not allowed on a line without `ask`"),
-    ({"id": "x", "when": "w", "foo": 1, "note": "n"}, "not allowed on a line without `ask`"),
+    ({"id": "x", "when": "w", "verdict": "bogus", "note": "n"}, "was unexpected"),
+    ({"id": "x", "when": "w", "foo": 1, "note": "n"}, "was unexpected"),
     ({"id": "x", "when": "w", "team": "finance", "note": "n"}, "the argument and the line's own team differ"),
     ({"id": "x", "when": "w", "note": float("nan")}, "not JSON"),
 ])
@@ -98,3 +98,15 @@ def test_a_team_id_is_whole_or_refused(tmp_path, team):
     out = teams.log_line("coverage", {"id": "a", "when": "x", "outcome": "accepted"}, team=team, records=str(tmp_path))
     assert out["ok"] is False
     assert list(tmp_path.iterdir()) == []
+
+
+def test_the_vocabularies_are_the_schemas_and_the_line_shapes_are_contract_definitions():
+    from equerry import contract
+
+    defs = contract.schema()["$defs"]
+    assert teams.VERDICTS == tuple(defs["TeamVerdict"]["enum"]) and teams.GROWTH_KINDS == tuple(defs["GrowthKind"]["enum"])
+    assert {"CoverageLine", "OutcomeLine", "GrowthLine"} <= set(contract.kinds())
+    assert contract.is_valid(ASK, "CoverageLine") and not contract.is_valid({**ASK, "verdict": "fine"}, "CoverageLine")
+    assert contract.is_valid({"id": "a", "when": "w", "note": "n"}, "OutcomeLine")
+    assert not contract.is_valid({"id": "a", "when": "w"}, "OutcomeLine")
+    assert not contract.is_valid({"when": "w", "team": "legal", "kind": "party", "primitive": "p"}, "GrowthLine")

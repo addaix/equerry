@@ -15,6 +15,12 @@ export type AnnotatedData = z.infer<typeof AnnotatedData>;
 export const Confidence = z.enum(["low","moderate","high"]).describe("Ordinal confidence; combined by the weakest factor. The gate requires high for route auto and never widens a route on it.");
 export type Confidence = z.infer<typeof Confidence>;
 
+export const TeamVerdict = z.enum(["covered","covered-with-gaps","train","hire","escalate"]).describe("A team lead's coverage verdict on an ask (docs/teams.md, step 3).");
+export type TeamVerdict = z.infer<typeof TeamVerdict>;
+
+export const CoverageLine = z.object({ "id": z.string().min(1), "when": z.string().min(1), "team": z.string().regex(new RegExp("^[a-z][a-z0-9-]*$")).describe("A team id: lower-case words joined by '-' (it names a folder in the records root). Writers also refuse a trailing newline, which this pattern's `$` cannot."), "ask": z.string(), "verdict": TeamVerdict }).describe("One line of a team's coverage log: an ask and the lead's verdict. Other facts (procedure, quality, knowledge, context, authority, primitives_used, similar, candidate, cost) are kept as written.");
+export type CoverageLine = z.infer<typeof CoverageLine>;
+
 export const DeliveredData = z.object({ "channel": z.string().describe("desk, brief, push, voice ..."), "level": z.enum(["L0","L1","L2","L3","L4"]).optional(), "brief_id": z.string().optional(), "revision": z.number().int().gte(1) }).strict();
 export type DeliveredData = z.infer<typeof DeliveredData>;
 
@@ -71,3 +77,21 @@ export type WokeData = z.infer<typeof WokeData>;
 
 export const Event = z.object({ "specversion": z.literal("1.0"), "id": z.string().min(1).describe("Unique within source. Deterministic when the event is derived from an idempotent cause (a response's idempotency key)."), "source": z.string().min(1).describe("URI-reference of the writer, e.g. /equerry/desk/<machine-id> or /equerry/gate."), "type": z.string().regex(new RegExp("^equerry\\.")).describe("Reverse-DNS event type; one branch of oneOf per type."), "subject": z.string().describe("The item id, for every equerry.item.* event.").optional(), "time": z.string().datetime({ offset: true }), "datacontenttype": z.literal("application/json").optional(), "dataschema": z.string().optional(), "data": z.record(z.string(), z.any()) }).describe("One line of the desk's append-only event log: a CloudEvents 1.0 event in JSON format. Consumers treat equal (source, id) as duplicates. One branch of oneOf per type. See docs/item.md.").and(z.union([z.object({ "type": z.literal("equerry.item.submitted"), "data": SubmittedData, "subject": z.string().min(1) }).describe("type equerry.item.submitted"), z.object({ "type": z.literal("equerry.item.revised"), "data": RevisedData, "subject": z.string().min(1) }).describe("type equerry.item.revised"), z.object({ "type": z.literal("equerry.item.annotated"), "data": AnnotatedData, "subject": z.string().min(1) }).describe("type equerry.item.annotated"), z.object({ "type": z.literal("equerry.item.routed"), "data": RoutedData, "subject": z.string().min(1) }).describe("type equerry.item.routed"), z.object({ "type": z.literal("equerry.item.responded"), "data": RespondedData, "subject": z.string().min(1) }).describe("type equerry.item.responded"), z.object({ "type": z.literal("equerry.item.state_changed"), "data": StateChangedData, "subject": z.string().min(1) }).describe("type equerry.item.state_changed"), z.object({ "type": z.literal("equerry.item.delivered"), "data": DeliveredData, "subject": z.string().min(1) }).describe("type equerry.item.delivered"), z.object({ "type": z.literal("equerry.item.refused"), "data": RefusedData, "subject": z.string().min(1) }).describe("type equerry.item.refused"), z.object({ "type": z.literal("equerry.item.woke"), "data": WokeData, "subject": z.string().min(1) }).describe("type equerry.item.woke"), z.object({ "type": z.literal("equerry.source.checked"), "data": SourceCheckedData }).describe("type equerry.source.checked"), z.object({ "type": z.literal("equerry.item.overridden"), "subject": z.string().min(1), "data": OverriddenData }).describe("type equerry.item.overridden")]));
 export type Event = z.infer<typeof Event>;
+
+export const GrowthClass = z.enum(["mechanic","instance"]).describe("Whether a primitive is public framework (mechanic) or private (instance).");
+export type GrowthClass = z.infer<typeof GrowthClass>;
+
+export const GrowthKind = z.enum(["train","hire","retire","merge","quarantine","tools"]).describe("What a growth line did to a primitive.");
+export type GrowthKind = z.infer<typeof GrowthKind>;
+
+export const GrowthStatus = z.enum(["proposed","admitted","rejected","withdrawn","retired","quarantined"]).describe("Where a growth step stands.");
+export type GrowthStatus = z.infer<typeof GrowthStatus>;
+
+export const GrowthLine = z.object({ "when": z.string().min(1), "team": z.string().regex(new RegExp("^[a-z][a-z0-9-]*$")).describe("A team id: lower-case words joined by '-' (it names a folder in the records root). Writers also refuse a trailing newline, which this pattern's `$` cannot."), "kind": GrowthKind, "primitive": z.string().min(1), "status": GrowthStatus.optional(), "class": GrowthClass.optional() }).describe("One line of a team's growth log. Other facts (from_version, to_version, ask, coverage_ref, evidence, gates, decided_by, cost) are kept as written.");
+export type GrowthLine = z.infer<typeof GrowthLine>;
+
+export const TeamOutcome = z.enum(["accepted","revised","rejected"]).describe("What the principal later did with a deliverable; a later coverage line with the ask's id.");
+export type TeamOutcome = z.infer<typeof TeamOutcome>;
+
+export const OutcomeLine = z.object({ "id": z.string().min(1), "when": z.string().min(1), "team": z.string().regex(new RegExp("^[a-z][a-z0-9-]*$")).describe("A team id: lower-case words joined by '-' (it names a folder in the records root). Writers also refuse a trailing newline, which this pattern's `$` cannot.").optional(), "outcome": TeamOutcome.optional(), "quality": z.any().optional(), "note": z.string().optional(), "outcome_note": z.string().optional(), "links": z.any().optional() }).strict().and(z.union([z.any(), z.any(), z.any()])).describe("A later line of the coverage log about an earlier ask (the same id): its outcome, a re-check's quality, a note. No other key is allowed.");
+export type OutcomeLine = z.infer<typeof OutcomeLine>;

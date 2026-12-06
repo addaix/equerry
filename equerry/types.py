@@ -365,6 +365,80 @@ class Source(TypedDict):
     reason: NotRequired[str]
 
 
+TeamVerdict = Literal['covered', 'covered-with-gaps', 'train', 'hire', 'escalate']
+
+
+TeamOutcome = Literal['accepted', 'revised', 'rejected']
+
+
+GrowthKind = Literal['train', 'hire', 'retire', 'merge', 'quarantine', 'tools']
+
+
+GrowthStatus = Literal[
+    'proposed', 'admitted', 'rejected', 'withdrawn', 'retired', 'quarantined'
+]
+
+
+GrowthClass = Literal['mechanic', 'instance']
+
+
+class CoverageLine(TypedDict):
+    id: str
+    when: str
+    team: str
+    ask: str
+    verdict: TeamVerdict
+
+
+class OutcomeLine1(TypedDict):
+    id: str
+    when: str
+    team: NotRequired[str]
+    outcome: TeamOutcome
+    quality: NotRequired[Any]
+    note: NotRequired[str]
+    outcome_note: NotRequired[str]
+    links: NotRequired[Any]
+
+
+class OutcomeLine2(TypedDict):
+    id: str
+    when: str
+    team: NotRequired[str]
+    outcome: NotRequired[TeamOutcome]
+    quality: Any
+    note: NotRequired[str]
+    outcome_note: NotRequired[str]
+    links: NotRequired[Any]
+
+
+class OutcomeLine3(TypedDict):
+    id: str
+    when: str
+    team: NotRequired[str]
+    outcome: NotRequired[TeamOutcome]
+    quality: NotRequired[Any]
+    note: str
+    outcome_note: NotRequired[str]
+    links: NotRequired[Any]
+
+
+OutcomeLine = Union[OutcomeLine1, OutcomeLine2, OutcomeLine3]
+
+
+GrowthLine = TypedDict(
+    'GrowthLine',
+    {
+        'when': str,
+        'team': str,
+        'kind': GrowthKind,
+        'primitive': str,
+        'status': NotRequired[GrowthStatus],
+        'class': NotRequired[GrowthClass],
+    },
+)
+
+
 class ConfidenceBasis(TypedDict):
     margin: NotRequired[Confidence]
     flips_if: NotRequired[str]
