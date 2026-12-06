@@ -13,6 +13,7 @@ any later MCP or HTTP adapter expose; the core knows nothing of them.
 
 from __future__ import annotations
 
+from typing import Any
 import json
 from pathlib import Path
 
@@ -20,14 +21,14 @@ from equerry import contract, items, teams, telemetry, verbs
 from equerry.store import DFLT_ROOTDIR, mk_desk
 
 
-def _documents(path: Path) -> list:
+def _documents(path: Path) -> list[Any]:
     text = path.read_text(encoding="utf-8")
     if path.suffix == ".jsonl":
         return [json.loads(line) for line in text.splitlines() if line.strip()]
     return [json.loads(text)]
 
 
-def validate_file(path: str, *, kind: str = "") -> dict:
+def validate_file(path: str, *, kind: str = "") -> dict[str, Any]:
     """Validate a ``.json`` document, or every line of a ``.jsonl`` file, against the contract.
 
     ``kind`` is a definition name (``Item``, ``Event``, ...); by default ``Event`` for
@@ -49,25 +50,25 @@ def kinds() -> list[str]:
     return list(contract.kinds())
 
 
-def submit(item: dict, *, rootdir: str = "", machine: str = "", state: str = "submitted") -> dict:
+def submit(item: dict[str, Any], *, rootdir: str = "", machine: str = "", state: str = "submitted") -> dict[str, Any]:
     """Put an item on the desk at ``rootdir``, or merge it into the open item with its
     ``dedupe_key``; on the desk's writer of record. See :func:`equerry.verbs.submit`."""
     out = verbs.submit(mk_desk(rootdir or None), item, state=state, machine=machine or None)
     return {"item": out["item"], "created": out["created"], "revised": out["revised"]}
 
 
-def record(invocation: dict, *, rootdir: str = "", machine: str = "") -> dict:
+def record(invocation: dict[str, Any], *, rootdir: str = "", machine: str = "") -> dict[str, Any]:
     """Record a principal's response, create-once, on any machine. See :func:`equerry.verbs.record`."""
     out = verbs.record(mk_desk(rootdir or None), invocation, machine=machine or None)
     return {"key": out["key"], "created": out["created"], "refused": out["refused"]}
 
 
-def apply(*, rootdir: str = "", machine: str = "") -> dict:
+def apply(*, rootdir: str = "", machine: str = "") -> dict[str, Any]:
     """Apply every recorded response not yet applied; on the writer of record."""
     return verbs.apply(mk_desk(rootdir or None), machine=machine or None)
 
 
-def respond(invocation: dict, *, rootdir: str = "", machine: str = "") -> dict:
+def respond(invocation: dict[str, Any], *, rootdir: str = "", machine: str = "") -> dict[str, Any]:
     """Record a response and apply it at once; on the writer of record."""
     return verbs.respond(mk_desk(rootdir or None), invocation, machine=machine or None)
 
@@ -79,7 +80,7 @@ def _has_desk(rootdir: str) -> bool:
     return (Path(rootdir or DFLT_ROOTDIR).expanduser() / "items").is_dir()
 
 
-def list_items(*, rootdir: str = "", include_later: bool = False, limit: int = 0) -> list[dict] | dict:
+def list_items(*, rootdir: str = "", include_later: bool = False, limit: int = 0) -> list[dict[str, Any]] | dict[str, Any]:
     """The items waiting for the principal's answer, most pressing first (severity, band, newest claim); those put
     off with ``later`` only with ``include_later``; ``limit`` keeps the first N (0: all).
     No desk at the root: ``{"ok": False, "error": ...}``, not an empty list.
@@ -91,7 +92,7 @@ def list_items(*, rootdir: str = "", include_later: bool = False, limit: int = 0
     return items.open_items(mk_desk(rootdir or None), include_later=include_later, limit=limit or None)
 
 
-def get_item(item_id: str, *, rootdir: str = "") -> dict:
+def get_item(item_id: str, *, rootdir: str = "") -> dict[str, Any]:
     """One item by id, whatever its state, as ``{found, item}``: what a client reads back
     before it sends a verb (``item`` is ``None`` when there is no such item)."""
     if not _has_desk(rootdir):
@@ -101,7 +102,7 @@ def get_item(item_id: str, *, rootdir: str = "") -> dict:
     except (KeyError, ValueError) as exc:  # the message names the id, never the desk's path
         return {"found": False, "item": None, "error": str(exc.args[0])}
 
-def decision_stats(*, rootdir: str = "", since: str = "", quick_seconds: float = telemetry.DFLT_QUICK_S) -> dict:
+def decision_stats(*, rootdir: str = "", since: str = "", quick_seconds: float = telemetry.DFLT_QUICK_S) -> dict[str, Any]:
     """How the principal has been answering, from the desk's event log: latency, verbs,
     acceptance and quick answers by action class and surface, and the longest run of
     accepts (``since``: an ISO time in UTC). Read only. See :mod:`equerry.telemetry`."""
@@ -112,7 +113,7 @@ def decision_stats(*, rootdir: str = "", since: str = "", quick_seconds: float =
     return {"ok": True, **telemetry.decision_stats(rows, quick_s=quick_seconds, since=since or None)}
 
 
-def team_log(log: str, line: dict | str, *, team: str = "", records: str = "") -> dict:
+def team_log(log: str, line: dict[str, Any] | str, *, team: str = "", records: str = "") -> dict[str, Any]:
     """Append a validated line (an object, or its JSON text) to a team's ``coverage`` or ``growth`` log. See :func:`equerry.teams.log_line`."""
     if isinstance(line, str):
         try:
@@ -124,7 +125,7 @@ def team_log(log: str, line: dict | str, *, team: str = "", records: str = "") -
     return teams.log_line(log, line, team=team, records=records)
 
 
-def team_roster(root: str = ".", *, team: str = "") -> list[dict]:
+def team_roster(root: str = ".", *, team: str = "") -> list[dict[str, Any]]:
     """The register of a repository's team primitives, generated from their frontmatter."""
     return teams.roster(root, team=team)
 

@@ -33,7 +33,7 @@ SCHEMA_RESOURCE = "schemas/equerry.schema.json"
 
 
 @cache
-def schema() -> dict:
+def schema() -> dict[str, Any]:
     """The contract as a dict, read once from the package data."""
     text = files("equerry").joinpath(SCHEMA_RESOURCE).read_text(encoding="utf-8")
     return json.loads(text)
@@ -64,7 +64,7 @@ def _deepest(error: ValidationError) -> ValidationError:
     """The error inside a failed ``oneOf``/``anyOf`` that says what is wrong (the branch
     that came closest), rather than "not valid under any of the given schemas"."""
     while error.context:
-        branches: dict = {}
+        branches: dict[str, Any] = {}
         for sub in error.context:
             branches.setdefault(sub.relative_schema_path[0], []).append(sub)
         # A branch refused on a discriminator (a const, e.g. an event's type) or on the
@@ -89,7 +89,7 @@ def is_valid(doc: Any, kind: str) -> bool:
     return validator(kind).is_valid(doc)
 
 
-def validate(doc: Mapping, kind: str) -> Mapping:
+def validate(doc: Mapping[str, Any], kind: str) -> Mapping[str, Any]:
     """Return ``doc`` if it is a valid ``kind``; raise the most relevant error otherwise.
 
     The error is :class:`jsonschema.exceptions.ValidationError`, whose message names the

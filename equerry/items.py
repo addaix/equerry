@@ -52,7 +52,7 @@ def _moment(text: Any) -> datetime | None:
     return _aware(moment)
 
 
-def rank_key(item: Mapping[str, Any]) -> tuple:
+def rank_key(item: Mapping[str, Any]) -> tuple[Any, ...]:
     """Severity, then band, then the newest claim first (``said.at``, else ``created``);
     the id breaks ties. Unknown severities, bands and times sort last."""
 
@@ -75,7 +75,7 @@ def put_off(item: Mapping[str, Any], *, now: datetime) -> bool:
     return back_at is not None and back_at > _aware(now)
 
 
-def _readable(desk: Desk) -> Iterator[dict]:
+def _readable(desk: Desk) -> Iterator[dict[str, Any]]:
     for key in desk.items:
         try:
             doc = desk.items[key]
@@ -86,7 +86,7 @@ def _readable(desk: Desk) -> Iterator[dict]:
 
 
 def open_items(desk: Desk, *, now: datetime | None = None, include_later: bool = False,
-               limit: int | None = None, states: frozenset[str] = AWAITING) -> list[dict]:
+               limit: int | None = None, states: frozenset[str] = AWAITING) -> list[dict[str, Any]]:
     """The items waiting for the principal (``states``), ranked by :func:`rank_key`; those
     put off with ``later`` only when ``include_later``. ``limit`` keeps the first N."""
     if limit is not None and limit < 0:
@@ -102,7 +102,7 @@ class UnreadableItem(ValueError):
     """The item's file exists but cannot be read as an item."""
 
 
-def get_item(desk: Desk, item_id: str) -> dict:
+def get_item(desk: Desk, item_id: str) -> dict[str, Any]:
     """One item by id, whatever its state: ``KeyError`` when there is none,
     :class:`UnreadableItem` when its file cannot be read."""
     try:

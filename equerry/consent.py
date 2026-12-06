@@ -111,10 +111,10 @@ class Condition:
     """A parsed condition: its tree and how many comparisons it makes (its specificity)."""
 
     text: str
-    tree: tuple
+    tree: tuple[Any, ...]
     specificity: int
     #: Every name it reads, as a path (``("args", "owner")``, ``("own_orgs",)``).
-    names: frozenset = frozenset()
+    names: frozenset[Any] = frozenset()
 
     def __call__(self, namespace: Mapping[str, Any]) -> bool | None:
         """True, False, or :data:`UNKNOWN` when a value it compares was not supplied."""
@@ -161,7 +161,7 @@ def parse(text: str) -> Condition:
     def literal(kind: str, value: str) -> Any:
         return value[1:-1] if kind == "str" else int(value)
 
-    def operand() -> tuple:
+    def operand() -> tuple[Any, ...]:
         kind, value = take()
         if kind in ("str", "num"):
             return ("lit", literal(kind, value))
@@ -182,7 +182,7 @@ def parse(text: str) -> Condition:
             return ("name", tuple(value.split(".")))
         raise ConsentError(f"the condition {text!r}: expected a name, a quoted string, a number or a list, got {value!r}")
 
-    def comparison() -> tuple:
+    def comparison() -> tuple[Any, ...]:
         left = operand()
         nxt = peek()
         if nxt in (("op", "=="), ("op", "!=")) or nxt == ("word", "in"):
@@ -195,7 +195,7 @@ def parse(text: str) -> Condition:
             raise ConsentError(f"the condition {text!r} needs ==, !=, in or not in after {name}")
         return ("cmp", op, left, operand())
 
-    def joined(word: str, part) -> tuple:
+    def joined(word: str, part) -> tuple[Any, ...]:
         parts = [part()]
         while peek() == ("word", word):
             take()
@@ -208,7 +208,7 @@ def parse(text: str) -> Condition:
     return Condition(str(text), tree, _count(tree), frozenset(_names(tree)))
 
 
-def _count(tree: tuple) -> int:
+def _count(tree: tuple[Any, ...]) -> int:
     """Comparisons a match must pass: an ``or`` counts only its least specific branch."""
     if tree[0] == "cmp":
         return 1
@@ -216,7 +216,7 @@ def _count(tree: tuple) -> int:
     return min(counts) if tree[0] == "or" else sum(counts)
 
 
-def _names(tree: tuple) -> Iterable[tuple]:
+def _names(tree: tuple[Any, ...]) -> Iterable[tuple[Any, ...]]:
     if tree[0] == "cmp":
         yield from (side[1] for side in tree[2:] if side[0] == "name")
     else:
@@ -238,7 +238,7 @@ def _norm(value: Any) -> Any:
     return value
 
 
-def _resolve(operand: tuple, namespace: Mapping[str, Any]) -> Any:
+def _resolve(operand: tuple[Any, ...], namespace: Mapping[str, Any]) -> Any:
     if operand[0] == "lit":
         return operand[1]
     value: Any = namespace
@@ -268,7 +268,7 @@ def _compare(op: str, left: Any, right: Any) -> bool | None:
     return same if op == "==" else not same
 
 
-def _evaluate(tree: tuple, namespace: Mapping[str, Any]) -> bool | None:
+def _evaluate(tree: tuple[Any, ...], namespace: Mapping[str, Any]) -> bool | None:
     kind = tree[0]
     if kind == "cmp":
         _, op, left, right = tree
@@ -315,7 +315,7 @@ def _owners(value: Any, where: str) -> tuple[str, ...]:
     return names
 
 
-def _readable_by_widening(path: tuple, facts: frozenset[str]) -> bool:
+def _readable_by_widening(path: tuple[Any, ...], facts: frozenset[str]) -> bool:
     return path == ("own_orgs",) or (len(path) == 1 and path[0] in facts) or (
         len(path) == 2 and path[0] == "args" and path[1] in facts)
 
@@ -331,7 +331,7 @@ def _only_facts(condition: Condition, facts: frozenset[str], where: str) -> None
                            "a rule that can widen may read only facts (add the name to `facts:` if the gate resolves it)")
 
 
-def _unique(entries: Sequence[Mapping], where: str) -> None:
+def _unique(entries: Sequence[Mapping[str, Any]], where: str) -> None:
     seen: set[str] = set()
     for entry in entries:
         if entry["id"] in seen:
@@ -430,7 +430,7 @@ class _UniqueKeyLoader(yaml.SafeLoader):
     """A safe loader that refuses a key given twice, which YAML would silently keep last."""
 
 
-def _no_duplicates(loader: yaml.SafeLoader, node: yaml.MappingNode, deep: bool = False) -> dict:
+def _no_duplicates(loader: yaml.SafeLoader, node: yaml.MappingNode, deep: bool = False) -> dict[str, Any]:
     keys = [loader.construct_object(k, deep=deep) for k, _ in node.value]
     twice = sorted({str(k) for k in keys if keys.count(k) > 1})
     if twice:

@@ -42,7 +42,7 @@ DFLT_QUICK_S = 10.0
 DFLT_SKEW_S = 120.0
 
 
-def read_log(desk: Desk | str | Path) -> Iterator[dict]:
+def read_log(desk: Desk | str | Path) -> Iterator[dict[str, Any]]:
     """The events of a desk (or of the desk at a folder), oldest first, every machine's
     files; nothing when there is no events folder (reading never creates one)."""
     folder = Path(getattr(desk, "rootdir", desk)).expanduser() / "events"
@@ -68,7 +68,7 @@ def _revision(value: Any) -> int | None:
         return None
 
 
-def decisions(events: Iterable[Any], *, skew_s: float = DFLT_SKEW_S) -> list[dict]:
+def decisions(events: Iterable[Any], *, skew_s: float = DFLT_SKEW_S) -> list[dict[str, Any]]:
     """One row per response, once per idempotency key: ``item``, ``revision``, ``verb``,
     ``by``, ``surface``, ``action_class``, ``shown_at``, ``answered_at``, ``latency_s``.
 
@@ -128,7 +128,7 @@ def decisions(events: Iterable[Any], *, skew_s: float = DFLT_SKEW_S) -> list[dic
         elif kind == "equerry.item.routed" and _text(data.get("action_class")):
             routed[subject] = data["action_class"]  # the gate's class wins over the raiser's
 
-    rows: dict[str, dict] = {}
+    rows: dict[str, dict[str, Any]] = {}
     for event in events:  # pass 2: the answers
         if event.get("type") != "equerry.item.responded":
             continue
@@ -151,7 +151,7 @@ def decisions(events: Iterable[Any], *, skew_s: float = DFLT_SKEW_S) -> list[dic
     return sorted(rows.values(), key=lambda r: _moment(r["answered_at"]) or epoch)  # stable: log order breaks ties
 
 
-def _summary(rows: list[dict], quick_s: float) -> dict:
+def _summary(rows: list[dict[str, Any]], quick_s: float) -> dict[str, Any]:
     decided = [r for r in rows if r["verb"] != "later"]
     verbs = Counter(r["verb"] for r in decided)
     latencies = [r["latency_s"] for r in decided if r["latency_s"] is not None]
@@ -179,7 +179,7 @@ def longest_accept_run(rows: Iterable[Mapping[str, Any]]) -> int:
 
 
 def decision_stats(rows: Iterable[Mapping[str, Any]], *, quick_s: float = DFLT_QUICK_S,
-                   by: str = "principal", since: str | None = None) -> dict:
+                   by: str = "principal", since: str | None = None) -> dict[str, Any]:
     """The baseline over the answers given as ``by`` (the principal; an item's own
     ``owner`` answering under another name is not counted): overall, by action class and
     by surface, with the longest run of consecutive accepts. ``later`` is counted as
@@ -192,7 +192,7 @@ def decision_stats(rows: Iterable[Mapping[str, Any]], *, quick_s: float = DFLT_Q
             raise ValueError(f"since: {since!r} is not an ISO time")
         rows = [r for r in rows if (moment := _moment(r.get("answered_at"))) is not None and moment >= start]
     mine = [r for r in rows if r.get("by") == by]
-    groups: dict[str, dict[str, list]] = {"by_class": {}, "by_surface": {}}
+    groups: dict[str, dict[str, list[Any]]] = {"by_class": {}, "by_surface": {}}
     for row in mine:
         groups["by_class"].setdefault(row.get("action_class") or "unclassified", []).append(row)
         groups["by_surface"].setdefault(row.get("surface") or "unknown", []).append(row)
