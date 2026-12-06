@@ -16,7 +16,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from equerry import contract, verbs
+from equerry import contract, teams, verbs
 from equerry.store import mk_desk
 
 
@@ -72,4 +72,21 @@ def respond(invocation: dict, *, rootdir: str = "", machine: str = "") -> dict:
     return verbs.respond(mk_desk(rootdir or None), invocation, machine=machine or None)
 
 
-TOOLS = [validate_file, kinds, submit, record, apply, respond]
+def team_log(log: str, line: dict | str, *, team: str = "", records: str = "") -> dict:
+    """Append a validated line (an object, or its JSON text) to a team's ``coverage`` or ``growth`` log. See :func:`equerry.teams.log_line`."""
+    if isinstance(line, str):
+        try:
+            line = json.loads(line)
+        except ValueError as exc:
+            return {"ok": False, "problems": [f"line: not JSON ({exc})"]}
+        if not isinstance(line, dict):
+            return {"ok": False, "problems": ["line: a JSON object"]}
+    return teams.log_line(log, line, team=team, records=records)
+
+
+def team_roster(root: str = ".", *, team: str = "") -> list[dict]:
+    """The register of a repository's team primitives, generated from their frontmatter."""
+    return teams.roster(root, team=team)
+
+
+TOOLS = [validate_file, kinds, submit, record, apply, respond, team_log, team_roster]

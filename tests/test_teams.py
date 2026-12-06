@@ -1,0 +1,66 @@
+"""The team logs take only valid lines, and the register is read from the files."""
+
+import json
+
+import pytest
+
+from equerry import teams, tools
+
+ASK = {"id": "legal-20261206-0900", "when": "2026-12-06T09:00", "team": "legal", "ask": "a question", "verdict": "covered"}
+
+
+def test_a_valid_coverage_line_is_appended_and_a_later_outcome_shares_its_id(tmp_path):
+    assert teams.log_line("coverage", ASK, records=str(tmp_path))["ok"]
+    out = {"id": ASK["id"], "when": "2026-12-07T09:00", "outcome": "accepted"}
+    assert teams.log_line("coverage", out, team="legal", records=str(tmp_path))["ok"]
+    lines = (tmp_path / "legal" / "coverage.jsonl").read_text().splitlines()
+    assert [json.loads(x)["id"] for x in lines] == [ASK["id"]] * 2
+
+
+@pytest.mark.parametrize("line, expect", [
+    ({**ASK, "verdict": "fine"}, "verdict"),
+    ({**ASK, "verdict": ""}, "verdict: required"),
+    ({**ASK, "team": "../etc"}, "team"),
+    ({"id": "x", "when": "w"}, "follows an earlier"),
+    ({"id": "x", "when": "w", "outcome": "maybe"}, "outcome"),
+])
+def test_an_invalid_line_writes_nothing(tmp_path, line, expect):
+    out = teams.log_line("coverage", line, team=line.get("team") or "legal", records=str(tmp_path))
+    assert not out["ok"] and any(expect in p for p in out["problems"])
+    assert not list(tmp_path.rglob("*.jsonl"))
+
+
+def test_growth_lines_need_a_known_kind_and_a_primitive(tmp_path):
+    ok = {"when": "2026-12-06", "team": "legal", "kind": "admitted", "primitive": "legal/x", "status": "active"}
+    assert teams.log_line("growth", ok, records=str(tmp_path))["ok"]
+    assert not teams.log_line("growth", {**ok, "kind": "party"}, records=str(tmp_path))["ok"]
+    assert not teams.log_line("nope", ok, records=str(tmp_path))["ok"]
+
+
+def test_the_records_root_comes_from_the_environment(tmp_path, monkeypatch):
+    monkeypatch.setenv(teams.RECORDS_ENV, str(tmp_path))
+    assert teams.log_line("coverage", ASK)["written"].startswith(str(tmp_path))
+
+
+def test_the_roster_is_read_from_frontmatter(tmp_path):
+    (tmp_path / ".claude/agents").mkdir(parents=True)
+    (tmp_path / ".claude/skills/equerry-legal").mkdir(parents=True)
+    (tmp_path / ".claude/agents/legal-lead.md").write_text("---\nname: legal-lead\nmetadata: {equerry: {team: legal, class: mechanic, version: '1', status: active}}\n---\nbody")
+    (tmp_path / ".claude/skills/equerry-legal/SKILL.md").write_text("---\nname: equerry-legal\nmetadata: {equerry: {team: legal, class: mechanic}}\n---\n")
+    (tmp_path / ".claude/skills/other").mkdir()
+    (tmp_path / ".claude/skills/other/SKILL.md").write_text("---\nname: other\n---\n")
+    rows = tools.team_roster(str(tmp_path))
+    assert [(r["id"], r["kind"]) for r in rows] == [("legal/legal-lead", "subagent"), ("legal/equerry-legal", "skill")]
+    assert tools.team_roster(str(tmp_path), team="finance") == []
+
+
+def test_the_real_register_has_every_lead():
+    from pathlib import Path
+
+    rows = teams.roster(str(Path(__file__).resolve().parent.parent))
+    assert {"legal/legal-lead", "finance/finance-lead"} <= {r["id"] for r in rows}
+
+
+def test_the_tool_takes_the_line_as_json_text(tmp_path):
+    out = tools.team_log("coverage", json.dumps(ASK), records=str(tmp_path))
+    assert out["ok"] and tools.team_log("coverage", "{oops", records=str(tmp_path))["ok"] is False
