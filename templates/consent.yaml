@@ -15,6 +15,13 @@
 
 version: 1
 
+# Facts: values the gate resolves itself (from the forge, the dossier, the machine, the
+# people records), never from what the raiser wrote. A raiser's argument with one of these
+# names is dropped before any rule reads it. A `when`, and a rule that widens its class,
+# may read only facts (as args.<name> or <name>) and own_orgs. A file may add names here;
+# it never removes the default ones.
+facts: [owner, repo, visibility, default_branch, branch, label, machine, egress, recipient, target]
+
 # Owners (GitHub users or organisations) whose repositories count as yours.
 # Empty means every merge counts as `merge_outside_orgs`.
 own_orgs: []
@@ -38,7 +45,10 @@ classes:
 # `action` matches the item's action_request.action; `when` is an optional condition on
 # its args, evaluated by code, never by a model. The gate resolves `owner`, `repo` and
 # `visibility` from the forge (lowercased), never from what the raiser wrote. A `when`
-# over a missing value is false, so each action's last, unconditioned rule is its strictest.
+# that cannot be decided (it reads a value nobody resolved) makes every later rule of the
+# action that might apply a candidate, up to the first that surely does (`unknown` if
+# none), and the strictest candidate wins. Nothing may follow an action's unconditioned rule.
+# Text is compared without regard to case or surrounding spaces.
 classify:
   - {id: open_pr,           action: open_pr,           class: reversible}
   - {id: commit_branch,     action: commit,            when: "args.branch != default_branch", class: reversible}
@@ -49,7 +59,7 @@ classify:
   - {id: publish_page,      action: publish_page,      class: publish}   # public, or visibility not resolved
   - {id: send_message,      action: send_message,      class: message_person}
   - {id: comment_outside,   action: comment,           when: "args.owner not in own_orgs",    class: message_person}
-  - {id: comment_own,       action: comment,           when: "args.visibility in ['private', 'internal']", class: reversible}
+  - {id: comment_own,       action: comment,           when: "args.owner in own_orgs and args.visibility in ['private', 'internal']", class: reversible}
   - {id: comment_public,    action: comment,           class: message_person}   # an own repository with outside readers, or visibility not resolved
   - {id: delete,            action: delete,            class: delete}
   - {id: pay,               action: pay,               class: spend}
@@ -62,7 +72,11 @@ classify:
   - {id: dossier_read,      action: read_field,        class: read_sensitive_field}   # amber, red, or no label
 
 # Your saved, revocable rules. Each narrows or widens one class for what it matches.
-# The most specific match wins; a tie keeps the stricter. Revoke by deleting the entry
+# The most specific match wins (the number of comparisons; an `or` counts its smallest
+# branch); a tie keeps the stricter. A rule whose match cannot be decided, or that reads
+# what the raiser says rather than facts, can only make the setting stricter. A rule that
+# widens its class may read only facts.
+# Revoke by deleting the entry
 # or adding `revoked: YYYY-MM-DD`. Examples, commented out:
 rules: []
 #  - id: docs-site-publish

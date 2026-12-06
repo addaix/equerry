@@ -1,0 +1,646 @@
+"""The consent table as code: classify an action, look up its setting, narrow it, route it.
+
+The first half of the gate in ``docs/consent-table.md``: which class an action is, and
+whether an agent may take it without the principal. Everything here is a pure function
+over the table as data (``templates/consent.yaml`` is the default; an instance names its
+own copy on a ``- Consent:`` line), so the same verdict comes out on every machine and
+every surface. The class is decided by a rule, never by a model, and the table fails
+closed: an action no rule recognises is ``unknown``; the raiser never supplies a fact; a
+classification that reads a value nobody resolved falls to the action's strictest rule;
+and a rule that would widen a class reads only facts and never applies on a guess.
+
+>>> table = default_table()
+>>> v = decide("merge_pr", {"owner": "acme"}, table=table)   # owner not resolved: the raiser's word is dropped
+>>> v.action_class, v.setting, v.consent()
+('merge_outside_orgs', 'ask_first', {'setting': 'ask_first', 'from': 'default', 'rule': 'merge_pr'})
+>>> own = table.replace(own_orgs=("acme",))
+>>> decide("merge_pr", facts={"owner": "Acme"}, table=own).action_class   # facts come from the forge
+'reversible'
+>>> decide("set_secret", table=table).setting
+'off'
+>>> decide("publish_page", table=table, layers=[("letter:marketing", {"publish": "off"})]).consent()
+{'setting': 'off', 'from': 'letter:marketing', 'rule': 'publish_page'}
+>>> decide("teleport", table=table).consent()
+{'setting': 'ask_first', 'from': 'default'}
+
+What is not here yet (addaix/equerry#5): writing ``equerry.item.routed`` from the desk's
+verbs, removing ``accept`` from an ``off`` item, the "always for this" response, per-class
+spend budgets and time-boxed grants.
+"""
+
+from __future__ import annotations
+
+import re
+import unicodedata
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
+from datetime import date, datetime
+from functools import cache, lru_cache
+from importlib.resources import files
+from pathlib import Path
+from types import MappingProxyType
+from typing import Any
+
+import yaml
+
+from equerry.contract import schema
+
+#: The three settings, least strict first: combining two always keeps the later one.
+SETTINGS = ("allowed", "ask_first", "off")
+#: Where the default table lives in a wheel (copied there at build time) and in a checkout.
+PACKAGED_TABLE = "data/consent.yaml"
+SOURCE_TABLE = Path(__file__).resolve().parents[1] / "templates" / "consent.yaml"
+#: The names a condition may read besides ``args.*`` and the resolved facts.
+_RESERVED = frozenset({"args", "own_orgs"})
+
+
+class ConsentError(ValueError):
+    """The table, a rule, a layer or a condition is malformed: refused before any verdict."""
+
+
+@cache
+def action_classes() -> tuple[str, ...]:
+    """The classes the contract knows (``ActionClass`` in the schema)."""
+    return tuple(schema()["$defs"]["ActionClass"]["enum"])
+
+
+def _rank(setting: str) -> int:
+    return SETTINGS.index(setting)
+
+
+def stricter(a: str, b: str) -> str:
+    """The stricter of two settings.
+
+    >>> stricter("allowed", "off"), stricter("ask_first", "allowed")
+    ('off', 'ask_first')
+    """
+    return a if _rank(a) >= _rank(b) else b
+
+
+def setting_of(value: Any, *, where: str) -> str:
+    """A setting from YAML, refusing the boolean a bare ``off`` turns into."""
+    if value is False:
+        raise ConsentError(f"{where}: a bare off reads as the boolean false in YAML; write \"off\" in quotes")
+    if value not in SETTINGS:
+        raise ConsentError(f"{where}: {value!r} is not a setting; one of {', '.join(SETTINGS)}")
+    return value
+
+
+# --------------------------------------------------------------------------------------
+# Conditions: the small language of `when` and `match`, evaluated by code.
+#
+#   condition  := conjunction ("or" conjunction)*
+#   conjunction:= comparison ("and" comparison)*
+#   comparison := operand ("==" | "!=" | "in" | "not in") operand
+#   operand    := name | 'string' | "string" | integer | [literal, ...]
+#   name       := identifier ("." identifier)*        e.g. args.owner, own_orgs, default_branch
+#
+# Three-valued: a comparison that reads a value nobody supplied is *unknown*, not false.
+# "and" is false if any side is false, "or" true if any side is true; otherwise unknown
+# wins over the remaining side. There is no "not": negating unknown would make it true.
+# --------------------------------------------------------------------------------------
+
+UNKNOWN = None  # the third truth value
+_MISSING = object()
+_TOKENS = re.compile(r"""\s*(?:(?P<str>'[^']*'|"[^"]*")|(?P<num>-?\d+)\b|(?P<op>==|!=|\[|\]|,)|(?P<word>[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*))""")
+_KEYWORDS = frozenset({"and", "or", "in", "not"})
+
+
+@dataclass(frozen=True)
+class Condition:
+    """A parsed condition: its tree and how many comparisons it makes (its specificity)."""
+
+    text: str
+    tree: tuple
+    specificity: int
+    #: Every name it reads, as a path (``("args", "owner")``, ``("own_orgs",)``).
+    names: frozenset = frozenset()
+
+    def __call__(self, namespace: Mapping[str, Any]) -> bool | None:
+        """True, False, or :data:`UNKNOWN` when a value it compares was not supplied."""
+        return _evaluate(self.tree, namespace)
+
+
+def _tokenize(text: str) -> list[tuple[str, str]]:
+    out, at = [], 0
+    text = text.rstrip()
+    while at < len(text):
+        found = _TOKENS.match(text, at)
+        if not found or found.end() == at:
+            raise ConsentError(f"cannot read the condition {text!r} at {text[at:]!r}")
+        kind = found.lastgroup
+        out.append((kind, found.group(kind)))
+        at = found.end()
+    return out
+
+
+@lru_cache(maxsize=512)
+def parse(text: str) -> Condition:
+    """Parse a condition, or raise :class:`ConsentError` saying where it stops making sense.
+
+    >>> parse("args.owner in own_orgs and args.visibility == 'private'").specificity
+    2
+    >>> parse("args.x is 1")
+    Traceback (most recent call last):
+    ...
+    equerry.consent.ConsentError: the condition 'args.x is 1' needs ==, !=, in or not in after args.x
+    """
+    tokens = _tokenize(str(text))
+    at = 0
+
+    def peek(offset: int = 0) -> tuple[str, str] | None:
+        return tokens[at + offset] if at + offset < len(tokens) else None
+
+    def take() -> tuple[str, str]:
+        nonlocal at
+        if at >= len(tokens):
+            raise ConsentError(f"the condition {text!r} ends too soon")
+        at += 1
+        return tokens[at - 1]
+
+    def literal(kind: str, value: str) -> Any:
+        return value[1:-1] if kind == "str" else int(value)
+
+    def operand() -> tuple:
+        kind, value = take()
+        if kind in ("str", "num"):
+            return ("lit", literal(kind, value))
+        if kind == "op" and value == "[":
+            items = []
+            while peek() != ("op", "]"):
+                k, v = take()
+                if k not in ("str", "num"):
+                    raise ConsentError(f"the condition {text!r}: a list holds only quoted strings or numbers")
+                items.append(literal(k, v))
+                if peek() == ("op", ","):
+                    take()
+                elif peek() != ("op", "]"):
+                    raise ConsentError(f"the condition {text!r}: a list needs commas between its items")
+            take()
+            return ("lit", tuple(items))
+        if kind == "word" and value not in _KEYWORDS:
+            return ("name", tuple(value.split(".")))
+        raise ConsentError(f"the condition {text!r}: expected a name, a quoted string, a number or a list, got {value!r}")
+
+    def comparison() -> tuple:
+        left = operand()
+        nxt = peek()
+        if nxt in (("op", "=="), ("op", "!=")) or nxt == ("word", "in"):
+            op = take()[1]
+        elif nxt == ("word", "not") and peek(1) == ("word", "in"):
+            take(), take()
+            op = "not in"
+        else:
+            name = ".".join(left[1]) if left[0] == "name" else repr(left[1])
+            raise ConsentError(f"the condition {text!r} needs ==, !=, in or not in after {name}")
+        return ("cmp", op, left, operand())
+
+    def joined(word: str, part) -> tuple:
+        parts = [part()]
+        while peek() == ("word", word):
+            take()
+            parts.append(part())
+        return parts[0] if len(parts) == 1 else (word, tuple(parts))
+
+    tree = joined("or", lambda: joined("and", comparison))
+    if at != len(tokens):
+        raise ConsentError(f"the condition {text!r} has something left over: {' '.join(v for _, v in tokens[at:])!r}")
+    return Condition(str(text), tree, _count(tree), frozenset(_names(tree)))
+
+
+def _count(tree: tuple) -> int:
+    """Comparisons a match must pass: an ``or`` counts only its least specific branch."""
+    if tree[0] == "cmp":
+        return 1
+    counts = [_count(t) for t in tree[1]]
+    return min(counts) if tree[0] == "or" else sum(counts)
+
+
+def _names(tree: tuple) -> Iterable[tuple]:
+    if tree[0] == "cmp":
+        yield from (side[1] for side in tree[2:] if side[0] == "name")
+    else:
+        for t in tree[1]:
+            yield from _names(t)
+
+
+_COLLECTIONS = (list, tuple, set, frozenset, dict)
+
+
+def _norm(value: Any) -> Any:
+    """Text compares as its NFKC form, without case, surrounding spaces or invisible
+    format characters (zero-width and the like), in lists too."""
+    if isinstance(value, str):
+        text = unicodedata.normalize("NFKC", value)
+        return "".join(c for c in text if unicodedata.category(c) != "Cf").strip().casefold()
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return tuple(_norm(v) for v in value)
+    return value
+
+
+def _resolve(operand: tuple, namespace: Mapping[str, Any]) -> Any:
+    if operand[0] == "lit":
+        return operand[1]
+    value: Any = namespace
+    for part in operand[1]:
+        if not isinstance(value, Mapping) or part not in value or value[part] is None:
+            return _MISSING
+        value = value[part]
+    return value
+
+
+def _compare(op: str, left: Any, right: Any) -> bool | None:
+    if left is _MISSING or right is _MISSING:
+        return UNKNOWN
+    if op in ("in", "not in"):
+        if not isinstance(right, (list, tuple, set, frozenset)) or isinstance(left, _COLLECTIONS):
+            return UNKNOWN  # a string is not a set of names: "acme" in "acme-other" must not pass
+        try:
+            found = _norm(left) in _norm(right)
+        except TypeError:
+            return UNKNOWN
+        return found if op == "in" else not found
+    if isinstance(left, _COLLECTIONS) != isinstance(right, _COLLECTIONS):
+        return UNKNOWN  # ["x"] is neither equal nor unequal to "x": nobody said which was meant
+    same = _norm(left) == _norm(right)
+    return same if op == "==" else not same
+
+
+def _evaluate(tree: tuple, namespace: Mapping[str, Any]) -> bool | None:
+    kind = tree[0]
+    if kind == "cmp":
+        _, op, left, right = tree
+        return _compare(op, _resolve(left, namespace), _resolve(right, namespace))
+    values = [_evaluate(t, namespace) for t in tree[1]]
+    decisive = kind == "or"  # "or": any True decides; "and": any False decides
+    if decisive in values:
+        return decisive
+    return UNKNOWN if UNKNOWN in values else (not decisive)
+
+
+# --------------------------------------------------------------------------------------
+# The table
+# --------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Table:
+    """A consent table, validated: class settings, classification rules, saved rules."""
+
+    classes: Mapping[str, str]
+    #: The names only the gate resolves; the raiser's ``args`` never supply them.
+    facts: frozenset[str] = frozenset()
+    classify: tuple[Mapping[str, Any], ...] = ()
+    rules: tuple[Mapping[str, Any], ...] = ()
+    own_orgs: tuple[str, ...] = ()
+    #: What a verdict cites in ``consent.from``: ``default`` or the file's name.
+    source: str = "default"
+    #: The classes whose setting came from the built-in default, not from this file.
+    inherited: frozenset[str] = field(default_factory=frozenset)
+
+    def replace(self, *, own_orgs: Sequence[str]) -> Table:
+        """A copy with other owners (lowercased). Anything else changes through a file,
+        so that it is validated: :func:`table_from`."""
+        return replace(self, own_orgs=_owners(own_orgs, "own_orgs"))
+
+
+def _owners(value: Any, where: str) -> tuple[str, ...]:
+    if isinstance(value, str) or not isinstance(value, (list, tuple)) or not all(isinstance(o, str) for o in value):
+        raise ConsentError(f"{where}: a list of owner names")
+    return tuple(o.strip().lower() for o in value)
+
+
+def _readable_by_widening(path: tuple, facts: frozenset[str]) -> bool:
+    return path == ("own_orgs",) or (len(path) == 1 and path[0] in facts) or (
+        len(path) == 2 and path[0] == "args" and path[1] in facts)
+
+
+def _reads_only_facts(condition: Condition, facts: frozenset[str]) -> bool:
+    return all(_readable_by_widening(n, facts) for n in condition.names)
+
+
+def _only_facts(condition: Condition, facts: frozenset[str], where: str) -> None:
+    raisers = sorted(".".join(n) for n in condition.names if not _readable_by_widening(n, facts))
+    if raisers:
+        raise ConsentError(f"{where}: {condition.text!r} reads {', '.join(raisers)}, which the raiser supplies; "
+                           "a rule that can widen may read only facts (add the name to `facts:` if the gate resolves it)")
+
+
+def _unique(entries: Sequence[Mapping], where: str) -> None:
+    seen: set[str] = set()
+    for entry in entries:
+        if entry["id"] in seen:
+            raise ConsentError(f"{where}: the id {entry['id']!r} is used twice")
+        seen.add(entry["id"])
+
+
+def _class_of(value: Any, where: str) -> str:
+    if value not in action_classes():
+        raise ConsentError(f"{where}: {value!r} is not a class; one of {', '.join(action_classes())}")
+    return value
+
+
+def table_from(data: Mapping[str, Any], *, source: str = "default", base: Table | None = None) -> Table:
+    """Validate a table read from YAML. Classes it leaves out keep ``base``'s setting, and
+    with no ``classify`` key at all it keeps ``base``'s classification rules."""
+    if not isinstance(data, Mapping):
+        raise ConsentError(f"{source}: a consent table is a mapping, not {type(data).__name__}")
+    if data.get("version") != 1:
+        raise ConsentError(f"{source}: version {data.get('version')!r} is not one this code reads (1)")
+    for key, kind in (("classes", Mapping), ("classify", list), ("rules", list), ("facts", list)):
+        if data.get(key) is not None and not isinstance(data[key], kind):
+            raise ConsentError(f"{source} {key}: a {'mapping' if kind is Mapping else 'list'}")
+    given = data.get("classes") or {}
+    classes = {_class_of(k, f"{source} classes"): setting_of(v, where=f"{source} classes.{k}") for k, v in given.items()}
+    missing = [c for c in action_classes() if c not in classes]
+    if missing and base is None:
+        raise ConsentError(f"{source}: no setting for {', '.join(missing)}")
+    inherited = frozenset(missing)
+    for c in missing:
+        classes[c] = base.classes[c]
+
+    named = data.get("facts")
+    if named is None and base is None:
+        raise ConsentError(f"{source}: a table with no base names its `facts:`")
+    if not all(isinstance(f, str) for f in named or ()):
+        raise ConsentError(f"{source} facts: a list of names")
+    facts = frozenset(named or ()) | (base.facts if base else frozenset())  # a file adds facts, never removes one
+    if facts & _RESERVED:
+        raise ConsentError(f"{source} facts: {', '.join(sorted(facts & _RESERVED))} cannot be a fact")
+
+    classify = []
+    for i, rule in enumerate(data.get("classify") or ()):
+        where = f"{source} classify[{i}]"
+        if not isinstance(rule, Mapping) or not {"id", "action", "class"} <= set(rule):
+            raise ConsentError(f"{where}: needs id, action and class")
+        entry = {"id": str(rule["id"]), "action": str(rule["action"]), "class": _class_of(rule["class"], where)}
+        if rule.get("when") is not None:
+            entry["when"] = parse(str(rule["when"]))
+            _only_facts(entry["when"], facts, f"{where}.when")
+        classify.append(MappingProxyType(entry))
+    _unique(classify, f"{source} classify")
+    if "classify" in data and not classify:
+        raise ConsentError(f"{source} classify: empty; leave the key out to keep the default classification")
+    closed: set[str] = set()
+    for entry in classify:
+        if entry["action"] in closed:
+            raise ConsentError(f"{source} classify: {entry['id']!r} comes after an unconditioned rule for "
+                               f"{entry['action']!r}, so it could never apply")
+        if "when" not in entry:
+            closed.add(entry["action"])
+    if "classify" not in data and base is not None:
+        classify = list(base.classify)  # a file that leaves classification out keeps the default's
+
+    rules = []
+    for i, rule in enumerate(data.get("rules") or ()):
+        where = f"{source} rules[{i}]"
+        if not isinstance(rule, Mapping) or not {"id", "class", "match", "setting"} <= set(rule):
+            raise ConsentError(f"{where}: needs id, class, match and setting")
+        entry = {**rule, "id": str(rule["id"]), "class": _class_of(rule["class"], where),
+                 "setting": setting_of(rule["setting"], where=f"{where}.setting"), "match": parse(str(rule["match"])),
+                 "revoked": _day(rule.get("revoked"), f"{where}.revoked")}
+        if _rank(entry["setting"]) < _rank(classes[entry["class"]]):
+            _only_facts(entry["match"], facts, f"{where}.match")
+        # A rule over what the raiser says may only ever tighten (see look_up).
+        entry["trusted"] = _reads_only_facts(entry["match"], facts)
+        rules.append(MappingProxyType(entry))
+    _unique(rules, f"{source} rules")
+
+    return Table(classes=MappingProxyType(classes), facts=facts, classify=tuple(classify), rules=tuple(rules),
+                 own_orgs=_owners(data.get("own_orgs") or [], f"{source} own_orgs"), source=source, inherited=inherited)
+
+
+def _day(value: Any, where: str) -> date | None:
+    if isinstance(value, datetime):
+        return value.date()
+    if value is None or isinstance(value, date):
+        return value
+    try:
+        return date.fromisoformat(str(value))
+    except ValueError:
+        raise ConsentError(f"{where}: {value!r} is not a date (YYYY-MM-DD)") from None
+
+
+class _UniqueKeyLoader(yaml.SafeLoader):
+    """A safe loader that refuses a key given twice, which YAML would silently keep last."""
+
+
+def _no_duplicates(loader: yaml.SafeLoader, node: yaml.MappingNode, deep: bool = False) -> dict:
+    keys = [loader.construct_object(k, deep=deep) for k, _ in node.value]
+    twice = sorted({str(k) for k in keys if keys.count(k) > 1})
+    if twice:
+        raise ConsentError(f"the key {', '.join(twice)} is given twice (line {node.start_mark.line + 1})")
+    return loader.construct_mapping(node, deep=deep)
+
+
+_UniqueKeyLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _no_duplicates)
+
+
+def read_yaml(text: str) -> Any:
+    """YAML as data, refusing duplicate keys."""
+    try:
+        return yaml.load(text, Loader=_UniqueKeyLoader)
+    except yaml.YAMLError as exc:
+        raise ConsentError(f"cannot read the table: {exc}") from None
+
+
+def _default_text() -> str:
+    packaged = files("equerry").joinpath(PACKAGED_TABLE)
+    if packaged.is_file():
+        return packaged.read_text(encoding="utf-8")
+    return SOURCE_TABLE.read_text(encoding="utf-8")
+
+
+@cache
+def default_table() -> Table:
+    """The framework's default table (``templates/consent.yaml``): the strict settings."""
+    return table_from(read_yaml(_default_text()), source="default")
+
+
+def load_table(path: str | Path | None = None) -> Table:
+    """The table in ``path`` (an instance's ``consent.yaml``), over the defaults; none: the defaults."""
+    if path is None:
+        return default_table()
+    path = Path(path).expanduser()
+    return table_from(read_yaml(path.read_text(encoding="utf-8")), source=path.name, base=default_table())
+
+
+# --------------------------------------------------------------------------------------
+# The gate's steps
+# --------------------------------------------------------------------------------------
+
+
+def namespace(args: Mapping[str, Any] | None, facts: Mapping[str, Any] | None, *, table: Table) -> dict[str, Any]:
+    """What a condition reads: ``args.*`` (the raiser's, minus fact names, plus the
+    facts), ``own_orgs``, and each fact by its bare name. Text facts are lowercased."""
+    facts = {k: (v.lower() if isinstance(v, str) else v) for k, v in (facts or {}).items()}
+    clash = _RESERVED & set(facts)
+    if clash:
+        raise ConsentError(f"a fact may not be named {', '.join(sorted(clash))}")
+    merged = {k: v for k, v in (args or {}).items() if k not in table.facts}
+    merged.update(facts)
+    return {**facts, "args": merged, "own_orgs": table.own_orgs}
+
+
+def classify(action: str, ns: Mapping[str, Any], *, table: Table) -> tuple[tuple[str, str | None], ...]:
+    """The classes the action may be, as ``(class, id of the classify rule)`` pairs.
+
+    Decided: one pair, the first rule for this action whose ``when`` is true, or
+    ``("unknown", None)``. A ``when`` that cannot be decided (it reads a value nobody
+    resolved) makes every later rule that might apply a candidate too, up to the first
+    that surely does (``unknown`` when none does): the gate then takes the strictest.
+    """
+    found: list[tuple[str, str | None]] = []
+    for rule in (r for r in table.classify if r["action"] == action):
+        holds = rule["when"](ns) if "when" in rule else True
+        if holds is False:
+            continue
+        found.append((rule["class"], rule["id"]))
+        if holds is True:
+            return tuple(found)
+    return (*found, ("unknown", None))
+
+
+def _active(rule: Mapping[str, Any], today: date) -> bool:
+    return rule["revoked"] is None or today < rule["revoked"]
+
+
+def look_up(action_class: str, ns: Mapping[str, Any], *, table: Table, today: date | None = None) -> tuple[str, str]:
+    """``(setting, from)`` for a class: its default, or the most specific saved rule that
+    surely matches (a tie keeps the stricter).
+
+    A rule whose match cannot be decided (a value nobody resolved), or that reads what the
+    raiser says rather than facts, never wins outright: when it would have outranked the
+    winner, it can only make the setting stricter. So not knowing never loosens a verdict.
+    """
+    today = _as_day(today)
+    sure, unsure = [], []
+    for rule in table.rules:
+        if rule["class"] != action_class or not _active(rule, today):
+            continue
+        matched = rule["match"](ns)
+        if matched is True and rule["trusted"]:
+            sure.append(rule)
+        elif matched is not False:
+            unsure.append(rule)
+    if sure:
+        winner = max(sure, key=lambda r: (r["match"].specificity, _rank(r["setting"])))
+        setting, source, floor = winner["setting"], f"{table.source}#{winner['id']}", winner["match"].specificity
+    else:
+        setting = table.classes[action_class]
+        source, floor = ("default" if action_class in table.inherited else table.source), -1
+    for rule in unsure:
+        if rule["match"].specificity >= floor and stricter(rule["setting"], setting) != setting:
+            setting, source = rule["setting"], f"{table.source}#{rule['id']}"
+    return setting, source
+
+
+def _as_day(today: date | None) -> date:
+    if today is None:
+        return date.today()
+    return today.date() if isinstance(today, datetime) else today
+
+
+def narrow(action_class: str, setting: str, source: str,
+           layers: Iterable[tuple[str, Mapping[str, Any]]] = ()) -> tuple[str, str]:
+    """Apply narrowing layers (a team letter's ``consent:`` map, a host's block), each
+    ``(name, {class: setting})``. A layer only ever tightens; a layer that tries to widen
+    is ignored, and a layer is cited only when it is what tightened the setting."""
+    if isinstance(layers, Mapping):
+        raise ConsentError("layers is a sequence of (name, {class: setting}) pairs, not a mapping")
+    for name, mapping in layers:
+        mapping = mapping or {}
+        if not isinstance(mapping, Mapping):
+            raise ConsentError(f"{name}: a layer is a mapping of class to setting")
+        for cls in mapping:
+            _class_of(cls, name)  # a misspelt class would silently lose the narrowing it meant
+        if action_class not in mapping:
+            continue
+        value = mapping[action_class]
+        value = "off" if value is False else setting_of(value, where=f"{name}.{action_class}")  # a bare off: the strictest reading
+        if stricter(value, setting) != setting:
+            setting, source = value, name
+    return setting, source
+
+
+def reversibility(action_class: str) -> str:
+    """``two_way`` for ``reversible`` and ``create_agent_primitive`` (undone by removing it),
+    ``unknown`` for ``unknown``, ``one_way`` otherwise."""
+    return {"reversible": "two_way", "create_agent_primitive": "two_way", "unknown": "unknown"}.get(action_class, "one_way")
+
+
+@dataclass(frozen=True)
+class Verdict:
+    """What the table says about one action."""
+
+    action_class: str
+    classified_by: str | None
+    setting: str
+    source: str
+    reversibility: str
+
+    def consent(self) -> dict[str, str]:
+        """The ``consent`` field of ``equerry.item.routed``."""
+        out = {"setting": self.setting, "from": self.source}
+        if self.classified_by:
+            out["rule"] = self.classified_by
+        return out
+
+
+def decide(action: str, args: Mapping[str, Any] | None = None, *, table: Table | None = None,
+           facts: Mapping[str, Any] | None = None, layers: Iterable[tuple[str, Mapping[str, Any]]] = (),
+           today: date | None = None) -> Verdict:
+    """Classify ``action``, look up its setting, narrow it: steps 1 to 4 of the gate.
+
+    ``facts`` are what the caller resolved itself (``owner``, ``repo`` and ``visibility``
+    from the forge, a dossier field's ``label``, ...); the raiser's ``args`` never supply
+    a name the table lists under ``facts``. Whatever then performs the action must be
+    bound to the same action name: the gate trusts the name it was given.
+    """
+    table = table or default_table()
+    ns = namespace(args, facts, table=table)
+    layers = list(layers) if not isinstance(layers, Mapping) else layers
+    verdicts = []
+    for action_class, rule in classify(action, ns, table=table):
+        setting, source = look_up(action_class, ns, table=table, today=today)
+        setting, source = narrow(action_class, setting, source, layers)
+        verdicts.append(Verdict(action_class, rule, setting, source, reversibility(action_class)))
+    return strictest(verdicts)
+
+
+def strictest(verdicts: Iterable[Verdict]) -> Verdict:
+    """The verdict an item with several options is routed by: its strictest option's."""
+    verdicts = list(verdicts)
+    if not verdicts:
+        raise ConsentError("an item with no options has no verdict to route by")
+    return max(verdicts, key=lambda v: (_rank(v.setting), v.reversibility != "two_way"))
+
+
+def route(verdict: Verdict, *, risk: str | None = None, coverage: str | None = None,
+          confidence: str | None = None) -> str:
+    """Step 5: ``auto`` only for ``allowed`` with the representative's low risk and direct
+    or adjacent coverage (and ``high`` confidence when the item carries one); else ``shown``.
+
+    >>> v = decide("open_pr")
+    >>> route(v), route(v, risk="low", coverage="direct"), route(v, risk="low", coverage="direct", confidence="medium")
+    ('shown', 'auto', 'shown')
+    """
+    if verdict.setting != "allowed":
+        return "shown"
+    if risk == "low" and coverage in ("direct", "adjacent") and confidence in (None, "high"):
+        return "auto"
+    return "shown"
+
+
+def routed_data(verdict: Verdict, *, route: str, revision: int, risk: str | None = None,
+                coverage: str | None = None) -> dict[str, Any]:
+    """The data of an ``equerry.item.routed`` event, valid against the contract."""
+    if route == "auto" and verdict.setting != "allowed":
+        raise ConsentError(f"a {verdict.setting} verdict is never routed auto")
+    data: dict[str, Any] = {"route": route, "action_class": verdict.action_class,
+                            "reversibility": verdict.reversibility, "consent": verdict.consent(), "revision": revision}
+    if risk is not None:
+        data["risk"] = risk
+    if coverage is not None:
+        data["coverage"] = coverage
+    return data
