@@ -118,3 +118,12 @@ def test_an_unreadable_item_is_said_without_the_desks_path(desk):
     assert out["found"] is False and "cannot be read" in out["error"]
     assert str(desk.rootdir) not in out["error"]
     assert str(desk.rootdir) not in tools.get_item("itm-none", rootdir=str(desk.rootdir))["error"]
+
+
+def test_reading_a_missing_desk_reports_it_and_creates_nothing(tmp_path):
+    root = tmp_path / "typo-desk"
+    listed = tools.list_items(rootdir=str(root))
+    assert listed["ok"] is False and str(tmp_path) not in listed["error"]
+    got = tools.get_item("x", rootdir=str(tmp_path / "typo2"))
+    assert got["found"] is False and "no desk" in got["error"] and str(tmp_path) not in got["error"]
+    assert list(tmp_path.iterdir()) == []
