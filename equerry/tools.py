@@ -16,7 +16,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from equerry import contract, teams, verbs
+from equerry import contract, items, teams, verbs
 from equerry.store import mk_desk
 
 
@@ -72,6 +72,24 @@ def respond(invocation: dict, *, rootdir: str = "", machine: str = "") -> dict:
     return verbs.respond(mk_desk(rootdir or None), invocation, machine=machine or None)
 
 
+def list_items(*, rootdir: str = "", include_later: bool = False, limit: int = 0) -> list[dict]:
+    """The items waiting for the principal's answer, most pressing first (severity, band, newest claim); those put
+    off with ``later`` only with ``include_later``; ``limit`` keeps the first N (0: all).
+    See :func:`equerry.items.open_items`."""
+    if limit < 0:
+        raise ValueError(f"limit must be 0 or more, not {limit}")
+    return items.open_items(mk_desk(rootdir or None), include_later=include_later, limit=limit or None)
+
+
+def get_item(item_id: str, *, rootdir: str = "") -> dict:
+    """One item by id, whatever its state, as ``{found, item}``: what a client reads back
+    before it sends a verb (``item`` is ``None`` when there is no such item)."""
+    try:
+        return {"found": True, "item": items.get_item(mk_desk(rootdir or None), item_id)}
+    except (KeyError, ValueError) as exc:  # the message names the id, never the desk's path
+        return {"found": False, "item": None, "error": str(exc.args[0])}
+
+
 def team_log(log: str, line: dict | str, *, team: str = "", records: str = "") -> dict:
     """Append a validated line (an object, or its JSON text) to a team's ``coverage`` or ``growth`` log. See :func:`equerry.teams.log_line`."""
     if isinstance(line, str):
@@ -89,4 +107,4 @@ def team_roster(root: str = ".", *, team: str = "") -> list[dict]:
     return teams.roster(root, team=team)
 
 
-TOOLS = [validate_file, kinds, submit, record, apply, respond, team_log, team_roster]
+TOOLS = [validate_file, kinds, list_items, get_item, submit, record, apply, respond, team_log, team_roster]

@@ -55,6 +55,8 @@ from equerry.store import Desk, KeyConflict, WriteConflict, file_name
 
 PRINCIPAL_SURFACES = frozenset({"tap", "push_action", "voice", "terminal"})
 TERMINAL = frozenset({"completed", "failed", "canceled", "rejected"})
+#: The states in which an item waits for the principal's answer: the only ones a verb applies to.
+AWAITING = frozenset({"input-required"})
 DECISION_FIELDS = ("ask", "decision", "action_request", "action_class")
 UNREADABLE_GRACE_S = 3600  # a response file unreadable for longer than this is refused, not awaited
 STORE_FIELDS = ("id", "revision", "state", "created", "updated", "last_response", "attention")
@@ -294,7 +296,7 @@ def _refusal(item: Mapping | None, inv: Mapping) -> tuple[str, str] | None:
         return "not_allowed", f"{inv['by']} does not hold the decision"
     if inv["verb"] not in item.get("allowed_responses", ["accept", "edit", "respond", "ignore", "later"]):
         return "not_allowed", f"{inv['verb']} is not allowed on this item"
-    if item["state"] != "input-required":
+    if item["state"] not in AWAITING:
         return "not_allowed", f"the item is {item['state']}"
     if inv["revision"] != item["revision"]:
         return "stale_revision", f"answered revision {inv['revision']}, the item is at {item['revision']}"
