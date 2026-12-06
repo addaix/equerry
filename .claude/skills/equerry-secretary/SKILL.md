@@ -22,6 +22,7 @@ Read it first: `rg -A30 '^## equerry' CLAUDE.md .claude/CLAUDE.md`. The bosun us
 - Venture pages: <folder>
 - Team records: <records root>/teams/
 - Desk: manual-task issues in <owner/repo>
+- Brief command: <optional: a command that composes the brief by code and prints where it wrote it; see (a) below>
 - Brief sources:
   - live sessions: <roster command>; <per-session ledger command> (only those whose state says waiting or blocked)
   - obligations: <owed command, with predicates off (`--no-verify` or equivalent)>; <blocked command>
@@ -37,7 +38,8 @@ Read it first: `rg -A30 '^## equerry' CLAUDE.md .claude/CLAUDE.md`. The bosun us
 
 | Line | When absent |
 |---|---|
-| `Brief sources:` | say "this host names no brief sources" and stop; never guess commands |
+| `Brief command:` | compose the brief by steps 1 to 7 below |
+| `Brief sources:` | say "this host names no brief sources" and stop; never guess commands (a host with a `Brief command:` needs none for job (a)) |
 | a source kind | leave it out of the brief and list it under **Not connected** as "not configured" |
 | `Briefs:` | compose and show the brief in the reply; write nothing; say there is nowhere to record it |
 | `Desk:` | job (b) prints the item it would have filed and says the host has no desk |
@@ -46,6 +48,14 @@ Read it first: `rg -A30 '^## equerry' CLAUDE.md .claude/CLAUDE.md`. The bosun us
 **The `Brief sources:` line holds read-only verbs only.** A command that runs text taken from issue bodies is not read-only, whatever it is called: an obligations check lists obligations without running their predicates (`--no-verify` or the tool's equivalent no-execute mode), because one predicate can dispatch a workflow, close an issue or delete a file. A source line with no read-only form is not run: list that source under **Not connected**, with why, and say the host line needs a read-only verb.
 
 ## (a) Compose a brief
+
+### 0. The host's brief command, when it names one
+
+A host that composes its brief by code names it on a `Brief command:` line. **That command is the brief**, and steps 1 to 6 are only its specification for hosts without one: one implementation per host, so the brief the principal reads on schedule and the one asked for on demand never disagree. Then:
+
+- Run it once and read the file it names: with its publish option when the brief is to be delivered (the command then publishes it and records where the next window opens, as step 7 asks), without it for a look. Do not re-window, re-rank, re-cap or rewrite it: its window, sections, caps and wording stand as written.
+- Add only what its rules cannot see, at most three lines under **Judgment** in your reply, beside the brief's link: an item the code put under Know or left out that needs the principal now, with its link and why; a source that failed or missed something; an item in Needs you whose state changed since the command read it (step 5's check).
+- A command that fails is said in the reply with its error; then compose by steps 1 to 7 from the `Brief sources:` line if the host has one, and say so.
 
 ### 1. Window
 
