@@ -183,8 +183,9 @@ def test_a_duplicate_key_in_a_table_file_is_refused(tmp_path):
 
 
 def test_an_unhashable_value_is_unknown_not_an_error():
-    assert parse("args.a in ['x']")({"args": {"a": ["x"]}}) is False
-    assert consent._compare("in", {"x": 1}, frozenset({"x"})) is False  # sets are compared as tuples: no TypeError
+    assert parse("args.a in ['x']")({"args": {"a": ["x"]}}) is None  # a list is not one of the names
+    assert parse("args.a == 'x'")({"args": {"a": ["x"]}}) is None
+    assert consent._compare("in", {"x": 1}, frozenset({"x"})) is None  # a mapping is not one of the names
 
 
 def test_routed_data_never_auto_routes_what_is_not_allowed():
@@ -290,3 +291,62 @@ def test_the_packaged_copy_is_read_when_present(monkeypatch, tmp_path):
     (tmp_path / "data" / "consent.yaml").write_text(consent.SOURCE_TABLE.read_text().replace("create_agent_primitive: allowed", "create_agent_primitive: ask_first"))
     monkeypatch.setattr(consent, "files", lambda _pkg: tmp_path)
     assert yaml.safe_load(consent._default_text())["classes"]["create_agent_primitive"] == "ask_first"
+
+
+# Second review round: not knowing, or what the raiser says, never loosens a verdict.
+CLIENT = {"id": "client", "class": "reversible", "match": "args.repo == 'acme/shared'", "setting": "ask_first"}
+
+
+def test_an_undecided_exception_cannot_outrank_a_stricter_rule():
+    docs = {"id": "docs", "class": "reversible", "match": "args.repo == 'acme/shared' and args.branch == 'docs'", "setting": "allowed"}
+    table = _table(classify=default_table_classify(), rules=[CLIENT, docs])
+    assert decide("open_pr", facts={"repo": "acme/shared"}, table=table).setting == "ask_first"  # branch unknown
+    assert decide("open_pr", facts={"repo": "acme/shared", "branch": "main"}, table=table).setting == "ask_first"
+    assert decide("open_pr", facts={"repo": "acme/shared", "branch": "docs"}, table=table).setting == "allowed"
+
+
+def test_a_rule_over_the_raisers_words_only_tightens():
+    docs = {"id": "docs", "class": "reversible", "match": "args.repo == 'acme/shared' and args.path == 'docs/'", "setting": "allowed"}
+    table = _table(classify=default_table_classify(), rules=[CLIENT, docs])  # loads: allowed is the class default
+    for args in ({"path": "docs/"}, {}):
+        assert decide("open_pr", args, facts={"repo": "acme/shared"}, table=table).setting == "ask_first"
+
+
+def test_an_undecided_classification_takes_the_strictest_candidate():
+    rules = [{"id": "own", "action": "x", "class": "reversible", "when": "args.owner in own_orgs"},
+             {"id": "red", "action": "x", "class": "secret_or_account_change", "when": "args.label == 'red'"},
+             {"id": "rest", "action": "x", "class": "publish"}]
+    table = _table(classify=rules)
+    v = decide("x", facts={"label": "red"}, table=table)  # owner unknown: own, red and rest are all possible
+    assert (v.setting, v.classified_by) == ("off", "red")
+    assert decide("x", facts={"label": "red", "owner": "acme"}, table=table).setting == "allowed"
+    assert decide("x", table=_table(classify=rules[:2])).setting == "off"  # own and red both undecided: red could apply
+
+
+@pytest.mark.parametrize("classify, says", [
+    ([], "empty"),
+    ([{"id": "a", "action": "x", "class": "publish"}, {"id": "b", "action": "x", "class": "reversible"}], "could never apply"),
+])
+def test_a_classification_that_hides_rules_is_refused(classify, says):
+    with pytest.raises(ConsentError, match=says):
+        _table(classify=classify)
+
+
+def test_invisible_and_compatibility_characters_do_not_dodge_a_rule():
+    rule = {"id": "secrets", "class": "message_person", "match": "args.recipient == 'client-x'", "setting": "off"}
+    table = _table(classify=default_table_classify(), rules=[rule])
+    for who in ("client-x\u200b", "ｃｌｉｅｎｔ-ｘ", ["client-x"]):
+        assert decide("send_message", facts={"recipient": who}, table=table).setting == "off"
+
+
+def test_only_owners_change_without_a_file_and_odd_inputs_are_consent_errors(tmp_path):
+    with pytest.raises(TypeError):
+        default_table().replace(classes={})
+    path = tmp_path / "consent.yaml"
+    path.write_text("version: 1\nbase: &b {spend: allowed}\nclasses: {<<: *b}\n")
+    with pytest.raises(ConsentError):
+        load_table(path)
+    with pytest.raises(ConsentError):
+        decide("release", layers={"letter:x": {"publish": "off"}})
+    from datetime import datetime
+    assert decide("open_pr", today=datetime(2026, 12, 6, 9)).setting == "allowed"

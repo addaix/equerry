@@ -31,6 +31,7 @@ spend budgets and time-boxed grants.
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime
@@ -223,10 +224,15 @@ def _names(tree: tuple) -> Iterable[tuple]:
             yield from _names(t)
 
 
+_COLLECTIONS = (list, tuple, set, frozenset, dict)
+
+
 def _norm(value: Any) -> Any:
-    """Text compares without regard to case or surrounding spaces, in lists too."""
+    """Text compares as its NFKC form, without case, surrounding spaces or invisible
+    format characters (zero-width and the like), in lists too."""
     if isinstance(value, str):
-        return value.strip().casefold()
+        text = unicodedata.normalize("NFKC", value)
+        return "".join(c for c in text if unicodedata.category(c) != "Cf").strip().casefold()
     if isinstance(value, (list, tuple, set, frozenset)):
         return tuple(_norm(v) for v in value)
     return value
@@ -247,13 +253,15 @@ def _compare(op: str, left: Any, right: Any) -> bool | None:
     if left is _MISSING or right is _MISSING:
         return UNKNOWN
     if op in ("in", "not in"):
-        if not isinstance(right, (list, tuple, set, frozenset)):
+        if not isinstance(right, (list, tuple, set, frozenset)) or isinstance(left, _COLLECTIONS):
             return UNKNOWN  # a string is not a set of names: "acme" in "acme-other" must not pass
         try:
             found = _norm(left) in _norm(right)
         except TypeError:
             return UNKNOWN
         return found if op == "in" else not found
+    if isinstance(left, _COLLECTIONS) != isinstance(right, _COLLECTIONS):
+        return UNKNOWN  # ["x"] is neither equal nor unequal to "x": nobody said which was meant
     same = _norm(left) == _norm(right)
     return same if op == "==" else not same
 
@@ -290,11 +298,10 @@ class Table:
     #: The classes whose setting came from the built-in default, not from this file.
     inherited: frozenset[str] = field(default_factory=frozenset)
 
-    def replace(self, **changes: Any) -> Table:
-        """A copy with some fields changed (``own_orgs`` lowercased)."""
-        if "own_orgs" in changes:
-            changes["own_orgs"] = _owners(changes["own_orgs"], "own_orgs")
-        return replace(self, **changes)
+    def replace(self, *, own_orgs: Sequence[str]) -> Table:
+        """A copy with other owners (lowercased). Anything else changes through a file,
+        so that it is validated: :func:`table_from`."""
+        return replace(self, own_orgs=_owners(own_orgs, "own_orgs"))
 
 
 def _owners(value: Any, where: str) -> tuple[str, ...]:
@@ -306,6 +313,10 @@ def _owners(value: Any, where: str) -> tuple[str, ...]:
 def _readable_by_widening(path: tuple, facts: frozenset[str]) -> bool:
     return path == ("own_orgs",) or (len(path) == 1 and path[0] in facts) or (
         len(path) == 2 and path[0] == "args" and path[1] in facts)
+
+
+def _reads_only_facts(condition: Condition, facts: frozenset[str]) -> bool:
+    return all(_readable_by_widening(n, facts) for n in condition.names)
 
 
 def _only_facts(condition: Condition, facts: frozenset[str], where: str) -> None:
@@ -368,6 +379,15 @@ def table_from(data: Mapping[str, Any], *, source: str = "default", base: Table 
             _only_facts(entry["when"], facts, f"{where}.when")
         classify.append(MappingProxyType(entry))
     _unique(classify, f"{source} classify")
+    if "classify" in data and not classify:
+        raise ConsentError(f"{source} classify: empty; leave the key out to keep the default classification")
+    closed: set[str] = set()
+    for entry in classify:
+        if entry["action"] in closed:
+            raise ConsentError(f"{source} classify: {entry['id']!r} comes after an unconditioned rule for "
+                               f"{entry['action']!r}, so it could never apply")
+        if "when" not in entry:
+            closed.add(entry["action"])
     if "classify" not in data and base is not None:
         classify = list(base.classify)  # a file that leaves classification out keeps the default's
 
@@ -381,6 +401,8 @@ def table_from(data: Mapping[str, Any], *, source: str = "default", base: Table 
                  "revoked": _day(rule.get("revoked"), f"{where}.revoked")}
         if _rank(entry["setting"]) < _rank(classes[entry["class"]]):
             _only_facts(entry["match"], facts, f"{where}.match")
+        # A rule over what the raiser says may only ever tighten (see look_up).
+        entry["trusted"] = _reads_only_facts(entry["match"], facts)
         rules.append(MappingProxyType(entry))
     _unique(rules, f"{source} rules")
 
@@ -416,7 +438,10 @@ _UniqueKeyLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG,
 
 def read_yaml(text: str) -> Any:
     """YAML as data, refusing duplicate keys."""
-    return yaml.load(text, Loader=_UniqueKeyLoader)
+    try:
+        return yaml.load(text, Loader=_UniqueKeyLoader)
+    except yaml.YAMLError as exc:
+        raise ConsentError(f"cannot read the table: {exc}") from None
 
 
 def _default_text() -> str:
@@ -457,20 +482,23 @@ def namespace(args: Mapping[str, Any] | None, facts: Mapping[str, Any] | None, *
     return {**facts, "args": merged, "own_orgs": table.own_orgs}
 
 
-def classify(action: str, ns: Mapping[str, Any], *, table: Table) -> tuple[str, str | None]:
-    """``(class, id of the classify rule)``: the first rule for this action whose ``when``
-    is true; ``("unknown", None)`` when none is. A ``when`` that cannot be decided (it
-    reads a value nobody resolved) ends the search: the action takes its last,
-    unconditioned rule, its strictest by the table's convention, or ``unknown``."""
-    mine = [rule for rule in table.classify if rule["action"] == action]
-    for rule in mine:
-        verdict = rule["when"](ns) if "when" in rule else True
-        if verdict is True:
-            return rule["class"], rule["id"]
-        if verdict is UNKNOWN:
-            last = [r for r in mine if "when" not in r]
-            return (last[-1]["class"], last[-1]["id"]) if last else ("unknown", None)
-    return "unknown", None
+def classify(action: str, ns: Mapping[str, Any], *, table: Table) -> tuple[tuple[str, str | None], ...]:
+    """The classes the action may be, as ``(class, id of the classify rule)`` pairs.
+
+    Decided: one pair, the first rule for this action whose ``when`` is true, or
+    ``("unknown", None)``. A ``when`` that cannot be decided (it reads a value nobody
+    resolved) makes every later rule that might apply a candidate too, up to the first
+    that surely does (``unknown`` when none does): the gate then takes the strictest.
+    """
+    found: list[tuple[str, str | None]] = []
+    for rule in (r for r in table.classify if r["action"] == action):
+        holds = rule["when"](ns) if "when" in rule else True
+        if holds is False:
+            continue
+        found.append((rule["class"], rule["id"]))
+        if holds is True:
+            return tuple(found)
+    return (*found, ("unknown", None))
 
 
 def _active(rule: Mapping[str, Any], today: date) -> bool:
@@ -479,23 +507,38 @@ def _active(rule: Mapping[str, Any], today: date) -> bool:
 
 def look_up(action_class: str, ns: Mapping[str, Any], *, table: Table, today: date | None = None) -> tuple[str, str]:
     """``(setting, from)`` for a class: its default, or the most specific saved rule that
-    matches (a tie keeps the stricter). A rule that does not widen applies when its match
-    reads a value nobody resolved; a rule that widens does not."""
-    today = today or date.today()
-    default = table.classes[action_class]
-    best: tuple[int, int, Mapping] | None = None
+    surely matches (a tie keeps the stricter).
+
+    A rule whose match cannot be decided (a value nobody resolved), or that reads what the
+    raiser says rather than facts, never wins outright: when it would have outranked the
+    winner, it can only make the setting stricter. So not knowing never loosens a verdict.
+    """
+    today = _as_day(today)
+    sure, unsure = [], []
     for rule in table.rules:
         if rule["class"] != action_class or not _active(rule, today):
             continue
         matched = rule["match"](ns)
-        widens = _rank(rule["setting"]) < _rank(default)
-        if matched is True or (matched is UNKNOWN and not widens):
-            key = (rule["match"].specificity, _rank(rule["setting"]), rule)
-            if best is None or key[:2] > best[:2]:
-                best = key
-    if best is not None:
-        return best[2]["setting"], f"{table.source}#{best[2]['id']}"
-    return default, ("default" if action_class in table.inherited else table.source)
+        if matched is True and rule["trusted"]:
+            sure.append(rule)
+        elif matched is not False:
+            unsure.append(rule)
+    if sure:
+        winner = max(sure, key=lambda r: (r["match"].specificity, _rank(r["setting"])))
+        setting, source, floor = winner["setting"], f"{table.source}#{winner['id']}", winner["match"].specificity
+    else:
+        setting = table.classes[action_class]
+        source, floor = ("default" if action_class in table.inherited else table.source), -1
+    for rule in unsure:
+        if rule["match"].specificity >= floor and stricter(rule["setting"], setting) != setting:
+            setting, source = rule["setting"], f"{table.source}#{rule['id']}"
+    return setting, source
+
+
+def _as_day(today: date | None) -> date:
+    if today is None:
+        return date.today()
+    return today.date() if isinstance(today, datetime) else today
 
 
 def narrow(action_class: str, setting: str, source: str,
@@ -503,6 +546,8 @@ def narrow(action_class: str, setting: str, source: str,
     """Apply narrowing layers (a team letter's ``consent:`` map, a host's block), each
     ``(name, {class: setting})``. A layer only ever tightens; a layer that tries to widen
     is ignored, and a layer is cited only when it is what tightened the setting."""
+    if isinstance(layers, Mapping):
+        raise ConsentError("layers is a sequence of (name, {class: setting}) pairs, not a mapping")
     for name, mapping in layers:
         mapping = mapping or {}
         if not isinstance(mapping, Mapping):
@@ -554,10 +599,13 @@ def decide(action: str, args: Mapping[str, Any] | None = None, *, table: Table |
     """
     table = table or default_table()
     ns = namespace(args, facts, table=table)
-    action_class, rule = classify(action, ns, table=table)
-    setting, source = look_up(action_class, ns, table=table, today=today)
-    setting, source = narrow(action_class, setting, source, layers)
-    return Verdict(action_class, rule, setting, source, reversibility(action_class))
+    layers = list(layers) if not isinstance(layers, Mapping) else layers
+    verdicts = []
+    for action_class, rule in classify(action, ns, table=table):
+        setting, source = look_up(action_class, ns, table=table, today=today)
+        setting, source = narrow(action_class, setting, source, layers)
+        verdicts.append(Verdict(action_class, rule, setting, source, reversibility(action_class)))
+    return strictest(verdicts)
 
 
 def strictest(verdicts: Iterable[Verdict]) -> Verdict:

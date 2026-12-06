@@ -45,8 +45,9 @@ classes:
 # `action` matches the item's action_request.action; `when` is an optional condition on
 # its args, evaluated by code, never by a model. The gate resolves `owner`, `repo` and
 # `visibility` from the forge (lowercased), never from what the raiser wrote. A `when`
-# that cannot be decided (it reads a value nobody resolved) ends the search: the action
-# takes its last, unconditioned rule, which must be its strictest (`unknown` if it has none).
+# that cannot be decided (it reads a value nobody resolved) makes every later rule of the
+# action that might apply a candidate, up to the first that surely does (`unknown` if
+# none), and the strictest candidate wins. Nothing may follow an action's unconditioned rule.
 # Text is compared without regard to case or surrounding spaces.
 classify:
   - {id: open_pr,           action: open_pr,           class: reversible}
@@ -72,8 +73,9 @@ classify:
 
 # Your saved, revocable rules. Each narrows or widens one class for what it matches.
 # The most specific match wins (the number of comparisons; an `or` counts its smallest
-# branch); a tie keeps the stricter. A rule that does not widen its class also applies when
-# a value it reads is unresolved; a rule that widens never does, and may read only facts.
+# branch); a tie keeps the stricter. A rule whose match cannot be decided, or that reads
+# what the raiser says rather than facts, can only make the setting stricter. A rule that
+# widens its class may read only facts.
 # Revoke by deleting the entry
 # or adding `revoked: YYYY-MM-DD`. Examples, commented out:
 rules: []
