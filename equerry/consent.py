@@ -246,6 +246,8 @@ def _resolve(operand: tuple, namespace: Mapping[str, Any]) -> Any:
         if not isinstance(value, Mapping) or part not in value or value[part] is None:
             return _MISSING
         value = value[part]
+    if isinstance(value, str) and not _norm(value):
+        return _MISSING  # a blank fact is a value nobody resolved: it never widens
     return value
 
 
@@ -307,7 +309,10 @@ class Table:
 def _owners(value: Any, where: str) -> tuple[str, ...]:
     if isinstance(value, str) or not isinstance(value, (list, tuple)) or not all(isinstance(o, str) for o in value):
         raise ConsentError(f"{where}: a list of owner names")
-    return tuple(o.strip().lower() for o in value)
+    names = tuple(o.strip().lower() for o in value)
+    if not all(_norm(n) for n in names):
+        raise ConsentError(f"{where}: a blank owner name")
+    return names
 
 
 def _readable_by_widening(path: tuple, facts: frozenset[str]) -> bool:
@@ -632,11 +637,17 @@ def route(verdict: Verdict, *, risk: str | None = None, coverage: str | None = N
     return "shown"
 
 
+_route_for = route  # routed_data's ``route`` argument shadows the function
+
+
 def routed_data(verdict: Verdict, *, route: str, revision: int, risk: str | None = None,
-                coverage: str | None = None) -> dict[str, Any]:
-    """The data of an ``equerry.item.routed`` event, valid against the contract."""
-    if route == "auto" and verdict.setting != "allowed":
-        raise ConsentError(f"a {verdict.setting} verdict is never routed auto")
+                coverage: str | None = None, confidence: str | None = None) -> dict[str, Any]:
+    """The data of an ``equerry.item.routed`` event, valid against the contract.
+
+    An ``auto`` route is refused unless :func:`route` would give it for the same inputs.
+    """
+    if route == "auto" and _route_for(verdict, risk=risk, coverage=coverage, confidence=confidence) != "auto":
+        raise ConsentError(f"a {verdict.setting} verdict with risk={risk!r} and coverage={coverage!r} is not routed auto")
     data: dict[str, Any] = {"route": route, "action_class": verdict.action_class,
                             "reversibility": verdict.reversibility, "consent": verdict.consent(), "revision": revision}
     if risk is not None:

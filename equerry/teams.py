@@ -44,7 +44,7 @@ GROWTH_CLASSES = ("mechanic", "instance")
 #: the only keys a coverage line about an earlier ask may carry
 FOLLOW_UP_KEYS = frozenset({"id", "when", "team", "outcome", "quality", "note", "outcome_note", "links"})
 LOGS = ("coverage", "growth")
-TEAM_ID = re.compile(r"^[a-z][a-z0-9-]*$")
+TEAM_ID = re.compile(r"[a-z][a-z0-9-]*")  # used with fullmatch: "$" would let a trailing newline through
 #: frontmatter folders scanned for the register, relative to a repository root
 PRIMITIVE_GLOBS = (".claude/agents/*.md", ".claude/skills/*/SKILL.md")
 
@@ -84,7 +84,7 @@ def problems(log: str, line: Mapping[str, Any]) -> list[str]:
             out.append(f"class: one of {GROWTH_CLASSES}")
     else:
         out.append(f"log: one of {LOGS}")
-    if line.get("team") and not TEAM_ID.match(str(line["team"])):
+    if line.get("team") and not TEAM_ID.fullmatch(str(line["team"])):
         out.append("team: lower-case words joined by '-' (it names a folder)")
     return out
 

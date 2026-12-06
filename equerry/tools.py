@@ -72,18 +72,30 @@ def respond(invocation: dict, *, rootdir: str = "", machine: str = "") -> dict:
     return verbs.respond(mk_desk(rootdir or None), invocation, machine=machine or None)
 
 
-def list_items(*, rootdir: str = "", include_later: bool = False, limit: int = 0) -> list[dict]:
+_NO_DESK = "no desk at that root"  # reading never creates a desk, and never names the path
+
+
+def _has_desk(rootdir: str) -> bool:
+    return (Path(rootdir or DFLT_ROOTDIR).expanduser() / "items").is_dir()
+
+
+def list_items(*, rootdir: str = "", include_later: bool = False, limit: int = 0) -> list[dict] | dict:
     """The items waiting for the principal's answer, most pressing first (severity, band, newest claim); those put
     off with ``later`` only with ``include_later``; ``limit`` keeps the first N (0: all).
+    No desk at the root: ``{"ok": False, "error": ...}``, not an empty list.
     See :func:`equerry.items.open_items`."""
     if limit < 0:
         raise ValueError(f"limit must be 0 or more, not {limit}")
+    if not _has_desk(rootdir):
+        return {"ok": False, "error": _NO_DESK}
     return items.open_items(mk_desk(rootdir or None), include_later=include_later, limit=limit or None)
 
 
 def get_item(item_id: str, *, rootdir: str = "") -> dict:
     """One item by id, whatever its state, as ``{found, item}``: what a client reads back
     before it sends a verb (``item`` is ``None`` when there is no such item)."""
+    if not _has_desk(rootdir):
+        return {"found": False, "item": None, "error": _NO_DESK}
     try:
         return {"found": True, "item": items.get_item(mk_desk(rootdir or None), item_id)}
     except (KeyError, ValueError) as exc:  # the message names the id, never the desk's path

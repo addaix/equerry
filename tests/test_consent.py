@@ -350,3 +350,27 @@ def test_only_owners_change_without_a_file_and_odd_inputs_are_consent_errors(tmp
         decide("release", layers={"letter:x": {"publish": "off"}})
     from datetime import datetime
     assert decide("open_pr", today=datetime(2026, 12, 6, 9)).setting == "allowed"
+
+
+@pytest.mark.parametrize("blank", ["", "  ", "\t\n", "​"])
+def test_a_blank_fact_never_widens(blank):
+    verdict = decide("commit", facts={"branch": blank, "default_branch": "main"}, table=default_table())
+    assert verdict.setting == "ask_first"
+
+
+def test_a_blank_owner_name_is_refused():
+    with pytest.raises(ConsentError, match="blank owner"):
+        default_table().replace(own_orgs=("",))
+    with pytest.raises(ConsentError, match="blank owner"):
+        default_table().replace(own_orgs=("acme", "  "))
+
+
+@pytest.mark.parametrize("risk, coverage", [("high", "none"), ("high", "direct"), ("low", "none"), (None, None)])
+def test_routed_data_refuses_an_auto_route_the_rule_would_not_give(risk, coverage):
+    with pytest.raises(ConsentError, match="not routed auto"):
+        consent.routed_data(decide("open_pr"), route="auto", revision=1, risk=risk, coverage=coverage)
+
+
+def test_routed_data_accepts_the_auto_route_the_rule_gives():
+    data = consent.routed_data(decide("open_pr"), route="auto", revision=1, risk="low", coverage="direct")
+    assert data["route"] == "auto"

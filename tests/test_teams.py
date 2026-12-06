@@ -91,3 +91,10 @@ def test_a_team_all_primitive_is_in_every_teams_roster(tmp_path):
     (tmp_path / ".claude/agents").mkdir(parents=True)
     (tmp_path / ".claude/agents/navigator.md").write_text("---\r\nname: navigator\r\nmetadata: {equerry: {team: all}}\r\n---\r\n")
     assert [r["id"] for r in teams.roster(str(tmp_path), team="legal")] == ["all/navigator"]
+
+
+@pytest.mark.parametrize("team", ["legal\n", "legal\r", "legal\r\n", "Legal", "", "-legal"])
+def test_a_team_id_is_whole_or_refused(tmp_path, team):
+    out = teams.log_line("coverage", {"id": "a", "when": "x", "outcome": "accepted"}, team=team, records=str(tmp_path))
+    assert out["ok"] is False
+    assert list(tmp_path.iterdir()) == []
