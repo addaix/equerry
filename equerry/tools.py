@@ -16,8 +16,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from equerry import contract, items, teams, verbs
-from equerry.store import mk_desk
+from equerry import contract, items, teams, telemetry, verbs
+from equerry.store import DFLT_ROOTDIR, mk_desk
 
 
 def _documents(path: Path) -> list:
@@ -89,6 +89,16 @@ def get_item(item_id: str, *, rootdir: str = "") -> dict:
     except (KeyError, ValueError) as exc:  # the message names the id, never the desk's path
         return {"found": False, "item": None, "error": str(exc.args[0])}
 
+def decision_stats(*, rootdir: str = "", since: str = "", quick_seconds: float = telemetry.DFLT_QUICK_S) -> dict:
+    """How the principal has been answering, from the desk's event log: latency, verbs,
+    acceptance and quick answers by action class and surface, and the longest run of
+    accepts (``since``: an ISO time in UTC). Read only. See :mod:`equerry.telemetry`."""
+    root = Path(rootdir or DFLT_ROOTDIR).expanduser()
+    if not (root / "events").is_dir():
+        return {"ok": False, "error": "no desk event log at that root"}  # reading never creates a desk
+    rows = telemetry.decisions(telemetry.read_log(root))
+    return {"ok": True, **telemetry.decision_stats(rows, quick_s=quick_seconds, since=since or None)}
+
 
 def team_log(log: str, line: dict | str, *, team: str = "", records: str = "") -> dict:
     """Append a validated line (an object, or its JSON text) to a team's ``coverage`` or ``growth`` log. See :func:`equerry.teams.log_line`."""
@@ -107,4 +117,4 @@ def team_roster(root: str = ".", *, team: str = "") -> list[dict]:
     return teams.roster(root, team=team)
 
 
-TOOLS = [validate_file, kinds, list_items, get_item, submit, record, apply, respond, team_log, team_roster]
+TOOLS = [validate_file, kinds, list_items, get_item, submit, record, apply, respond, decision_stats, team_log, team_roster]
