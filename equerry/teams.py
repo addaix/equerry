@@ -30,13 +30,19 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from dol.atomic import LockedAppender
+
 #: where the teams' logs live unless told otherwise: the instance's records root, never a code repository
 DFLT_RECORDS = "~/.local/share/equerry/teams"
 RECORDS_ENV = "EQUERRY_TEAM_RECORDS"
 #: the closed vocabularies of ``docs/teams.md`` (steps 3 and 10)
 VERDICTS = ("covered", "covered-with-gaps", "train", "hire", "escalate")
 OUTCOMES = ("accepted", "revised", "rejected")
-GROWTH_KINDS = ("train", "hire", "retire", "merge", "quarantine", "tool", "admitted", "proposed")
+GROWTH_KINDS = ("train", "hire", "retire", "merge", "quarantine", "tools")
+GROWTH_STATUSES = ("proposed", "admitted", "rejected", "withdrawn", "retired", "quarantined")
+GROWTH_CLASSES = ("mechanic", "instance")
+#: the only keys a coverage line about an earlier ask may carry
+FOLLOW_UP_KEYS = frozenset({"id", "when", "team", "outcome", "quality", "note", "outcome_note", "links"})
 LOGS = ("coverage", "growth")
 TEAM_ID = re.compile(r"^[a-z][a-z0-9-]*$")
 #: frontmatter folders scanned for the register, relative to a repository root
@@ -61,7 +67,10 @@ def problems(log: str, line: Mapping[str, Any]) -> list[str]:
             if line.get("verdict") and line["verdict"] not in VERDICTS:
                 out.append(f"verdict: one of {VERDICTS}")
         else:  # a later line about an earlier ask: its outcome, a re-check, a note
-            if not set(line) - {"id", "when", "team"}:
+            extra = set(line) - FOLLOW_UP_KEYS
+            if extra:
+                out.append(f"{sorted(extra)}: not allowed on a line without `ask` (only {sorted(FOLLOW_UP_KEYS - {'id', 'when', 'team'})})")
+            if not set(line) & {"outcome", "quality", "note"}:
                 out.append("a line without `ask` follows an earlier one: it needs `outcome`, `quality` or `note`")
             if "outcome" in line and line["outcome"] not in OUTCOMES:
                 out.append(f"outcome: one of {OUTCOMES}")
@@ -69,6 +78,10 @@ def problems(log: str, line: Mapping[str, Any]) -> list[str]:
         out += [f"{k}: required" for k in ("when", "team", "kind", "primitive") if not line.get(k)]
         if line.get("kind") and line["kind"] not in GROWTH_KINDS:
             out.append(f"kind: one of {GROWTH_KINDS}")
+        if line.get("status") and line["status"] not in GROWTH_STATUSES:
+            out.append(f"status: one of {GROWTH_STATUSES}")
+        if line.get("class") and line["class"] not in GROWTH_CLASSES:
+            out.append(f"class: one of {GROWTH_CLASSES}")
     else:
         out.append(f"log: one of {LOGS}")
     if line.get("team") and not TEAM_ID.match(str(line["team"])):
@@ -82,20 +95,21 @@ def log_line(log: str, line: dict, *, team: str = "", records: str = "") -> dict
     ``team`` names the folder when the line does not carry it (an outcome line). Returns
     ``{"ok": True, "written": path}`` or ``{"ok": False, "problems": [...]}``.
     """
+    mismatch = bool(team and line.get("team") and team != line["team"])
     team = team or str(line.get("team") or "")
-    bad = problems(log, {**line, "team": team} if team else line)
+    bad = ["team: the argument and the line's own team differ"] if mismatch else []
+    bad += problems(log, {**line, "team": team} if team else line)
     if not team and log in LOGS:
         bad.append("team: required (in the line or as the argument)")
     try:
-        json.dumps(line)
+        json.dumps(line, allow_nan=False)
     except (TypeError, ValueError) as exc:
         bad.append(f"line: not JSON ({exc})")
     if bad:
         return {"ok": False, "problems": bad}
     path = records_root(records) / team / f"{log}.jsonl"
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a", encoding="utf-8") as f:
-        f.write(json.dumps(line, ensure_ascii=False) + "\n")
+    LockedAppender(path, line_end=b"\n").append(json.dumps(line, ensure_ascii=False, allow_nan=False).encode("utf-8") + b"\n")
     return {"ok": True, "written": str(path)}
 
 
@@ -103,7 +117,7 @@ def _frontmatter(path: Path) -> dict:
     """The YAML frontmatter of ``path``, or ``{}``."""
     import yaml
 
-    m = re.match(r"---\n(.*?)\n---", path.read_text(encoding="utf-8"), re.S)
+    m = re.match(r"\A\ufeff?---\r?\n(.*?)\r?\n---", path.read_text(encoding="utf-8"), re.S)
     try:
         data = yaml.safe_load(m.group(1)) if m else {}
     except yaml.YAMLError:
@@ -112,7 +126,7 @@ def _frontmatter(path: Path) -> dict:
 
 
 def roster(root: str = ".", *, team: str = "") -> list[dict]:
-    """The register generated from the files: one row per agent or skill carrying ``metadata.equerry``.
+    """A subset of the register, generated from the files (no references, checklists or borrowed tools): one row per agent or skill carrying ``metadata.equerry``.
 
     ``root`` is a repository (or any folder holding ``.claude/``). Each row has ``id``
     (``<team>/<name>``), ``kind`` (``subagent`` or ``skill``), ``where`` and the frontmatter's
@@ -127,7 +141,7 @@ def roster(root: str = ".", *, team: str = "") -> list[dict]:
                 continue
             kind = "subagent" if path.parent.name == "agents" else "skill"
             name = path.stem if kind == "subagent" else path.parent.name
-            if not team or meta["team"] == team:
-                rows.append({"id": f"{meta['team']}/{name}", "kind": kind,
-                             "where": str(path.relative_to(base)), **{k: v for k, v in meta.items() if k != "team"}, "team": meta["team"]})
+            if not team or meta["team"] in (team, "all"):
+                rows.append({**{k: v for k, v in meta.items() if k != "team"}, "id": f"{meta['team']}/{name}", "kind": kind,
+                             "where": str(path.relative_to(base)), "team": meta["team"]})
     return rows

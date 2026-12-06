@@ -31,9 +31,11 @@ def test_an_invalid_line_writes_nothing(tmp_path, line, expect):
 
 
 def test_growth_lines_need_a_known_kind_and_a_primitive(tmp_path):
-    ok = {"when": "2026-12-06", "team": "legal", "kind": "admitted", "primitive": "legal/x", "status": "active"}
+    ok = {"when": "2026-12-06", "team": "legal", "kind": "train", "primitive": "legal/x", "status": "admitted", "class": "mechanic"}
     assert teams.log_line("growth", ok, records=str(tmp_path))["ok"]
-    assert not teams.log_line("growth", {**ok, "kind": "party"}, records=str(tmp_path))["ok"]
+    for bad in ({"kind": "party"}, {"kind": "admitted"}, {"status": "active"}, {"class": "fleet"}):
+        assert not teams.log_line("growth", {**ok, **bad}, records=str(tmp_path))["ok"]
+    assert teams.log_line("growth", {**ok, "kind": "tools"}, records=str(tmp_path))["ok"]
     assert not teams.log_line("nope", ok, records=str(tmp_path))["ok"]
 
 
@@ -64,3 +66,28 @@ def test_the_real_register_has_every_lead():
 def test_the_tool_takes_the_line_as_json_text(tmp_path):
     out = tools.team_log("coverage", json.dumps(ASK), records=str(tmp_path))
     assert out["ok"] and tools.team_log("coverage", "{oops", records=str(tmp_path))["ok"] is False
+
+
+@pytest.mark.parametrize("line, expect", [
+    ({"id": "x", "when": "w", "verdict": "bogus", "note": "n"}, "not allowed on a line without `ask`"),
+    ({"id": "x", "when": "w", "foo": 1, "note": "n"}, "not allowed on a line without `ask`"),
+    ({"id": "x", "when": "w", "team": "finance", "note": "n"}, "the argument and the line's own team differ"),
+    ({"id": "x", "when": "w", "note": float("nan")}, "not JSON"),
+])
+def test_the_follow_up_rule_the_team_argument_and_nan_are_refused(tmp_path, line, expect):
+    out = teams.log_line("coverage", line, team="legal", records=str(tmp_path))
+    assert out["ok"] is False and out["problems"] == [expect] or any(expect in p for p in out["problems"])
+    assert not list(tmp_path.rglob("*.jsonl"))
+
+
+def test_a_long_line_is_written_whole(tmp_path):
+    line = {**ASK, "knowledge": "x" * 20000}
+    teams.log_line("coverage", line, records=str(tmp_path))
+    (written,) = (tmp_path / "legal" / "coverage.jsonl").read_text().splitlines()
+    assert json.loads(written) == line
+
+
+def test_a_team_all_primitive_is_in_every_teams_roster(tmp_path):
+    (tmp_path / ".claude/agents").mkdir(parents=True)
+    (tmp_path / ".claude/agents/navigator.md").write_text("---\r\nname: navigator\r\nmetadata: {equerry: {team: all}}\r\n---\r\n")
+    assert [r["id"] for r in teams.roster(str(tmp_path), team="legal")] == ["all/navigator"]
