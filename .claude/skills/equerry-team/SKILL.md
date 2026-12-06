@@ -142,6 +142,8 @@ Anything else (a verb that writes, sends, installs or deletes; a script that ope
 
 Logs are append-only JSONL, one object per line, compact keys in the order given in `references/team-files.md`. The file is created by the first append, never beforehand.
 
+Where the `equerry` package is installed (`equerry[cli]`), append with its command, which refuses a line that breaks the vocabulary (`verdict`, `outcome`, growth `kind`) and writes nothing: `python -m equerry team-log coverage '<the line as JSON>' --team $TEAM --records $RECORDS` (`growth` for the growth log; `python -m equerry team-roster <repository root> --team $TEAM` lists the register from the files' frontmatter). Otherwise use the heredoc below.
+
 ```bash
 mkdir -p "$RECORDS/$TEAM"
 cat >> "$RECORDS/$TEAM/coverage.jsonl" <<'EOF'
