@@ -17,7 +17,7 @@ import json
 from pathlib import Path
 
 from equerry import contract, items, teams, telemetry, verbs
-from equerry.store import mk_desk
+from equerry.store import DFLT_ROOTDIR, mk_desk
 
 
 def _documents(path: Path) -> list:
@@ -93,8 +93,11 @@ def decision_stats(*, rootdir: str = "", since: str = "", quick_seconds: float =
     """How the principal has been answering, from the desk's event log: latency, verbs,
     acceptance and quick answers by action class and surface, and the longest run of
     accepts (``since``: an ISO time in UTC). Read only. See :mod:`equerry.telemetry`."""
-    rows = telemetry.decisions(telemetry.read_log(mk_desk(rootdir or None), since=since or None))
-    return telemetry.decision_stats(rows, quick_s=quick_seconds)
+    root = Path(rootdir or DFLT_ROOTDIR).expanduser()
+    if not (root / "events").is_dir():
+        return {"ok": False, "error": "no desk event log at that root"}  # reading never creates a desk
+    rows = telemetry.decisions(telemetry.read_log(root))
+    return {"ok": True, **telemetry.decision_stats(rows, quick_s=quick_seconds, since=since or None)}
 
 
 def team_log(log: str, line: dict | str, *, team: str = "", records: str = "") -> dict:
