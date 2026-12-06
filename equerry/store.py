@@ -106,7 +106,7 @@ def key_of(name: str) -> str:
 class JsonFiles(MutableMapping):
     """JSON documents in one folder, one file per key; atomic writes under a lock."""
 
-    def __init__(self, rootdir: str | os.PathLike):
+    def __init__(self, rootdir: str | os.PathLike[str]):
         self.rootdir = Path(rootdir)
         self.rootdir.mkdir(parents=True, exist_ok=True)
 
@@ -226,7 +226,7 @@ class Desk:
     dedupe: JsonFiles
 
 
-def mk_desk(rootdir: str | os.PathLike | None = None) -> Desk:
+def mk_desk(rootdir: str | os.PathLike[str] | None = None) -> Desk:
     """Open (creating if needed) the desk at ``rootdir`` (default ``~/.local/share/equerry/desk``)."""
     root = Path(os.path.expanduser(rootdir or DFLT_ROOTDIR))
     return Desk(

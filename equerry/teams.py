@@ -86,7 +86,7 @@ def problems(log: str, line: Mapping[str, Any]) -> list[str]:
     return out
 
 
-def log_line(log: str, line: dict, *, team: str = "", records: str = "") -> dict:
+def log_line(log: str, line: dict[str, Any], *, team: str = "", records: str = "") -> dict[str, Any]:
     """Append one validated line to ``<records>/<team>/<log>.jsonl``; refuse, writing nothing, when it is not valid.
 
     ``team`` names the folder when the line does not carry it (an outcome line). Returns
@@ -110,7 +110,7 @@ def log_line(log: str, line: dict, *, team: str = "", records: str = "") -> dict
     return {"ok": True, "written": str(path)}
 
 
-def _frontmatter(path: Path) -> dict:
+def _frontmatter(path: Path) -> dict[str, Any]:
     """The YAML frontmatter of ``path``, or ``{}``."""
     import yaml
 
@@ -122,7 +122,7 @@ def _frontmatter(path: Path) -> dict:
     return data if isinstance(data, dict) else {}
 
 
-def roster(root: str = ".", *, team: str = "") -> list[dict]:
+def roster(root: str = ".", *, team: str = "") -> list[dict[str, Any]]:
     """A subset of the register, generated from the files (no references, checklists or borrowed tools): one row per agent or skill carrying ``metadata.equerry``.
 
     ``root`` is a repository (or any folder holding ``.claude/``). Each row has ``id``

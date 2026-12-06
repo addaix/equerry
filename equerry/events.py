@@ -26,6 +26,7 @@ know, so a newer writer never breaks an older reader. Events with the same
 
 from __future__ import annotations
 
+from typing import Any
 import hashlib
 import json
 import os
@@ -67,13 +68,13 @@ def machine_id(machine: str | None = None) -> str:
 
 def cloudevent(
     type: str,
-    data: Mapping,
+    data: Mapping[str, Any],
     *,
     source: str,
     subject: str | None = None,
     id: str | None = None,
     time: str | None = None,
-) -> dict:
+) -> dict[str, Any]:
     """One CloudEvents 1.0 event in JSON form.
 
     ``id`` should be derived from the cause when the cause is idempotent (a response's
@@ -96,7 +97,7 @@ def cloudevent(
 class EventLog:
     """The events folder of one desk, written as one machine and read across all of them."""
 
-    def __init__(self, rootdir: str | os.PathLike, *, machine: str | None = None):
+    def __init__(self, rootdir: str | os.PathLike[str], *, machine: str | None = None):
         self.rootdir = Path(rootdir)
         self.rootdir.mkdir(parents=True, exist_ok=True)
         self.machine = machine_id(machine)
@@ -108,14 +109,14 @@ class EventLog:
         """The file this machine appends to."""
         return self.rootdir / f"{self.machine}.jsonl"
 
-    def append(self, event: Mapping) -> None:
+    def append(self, event: Mapping[str, Any]) -> None:
         """Append one event as one line."""
         if self._appender is None:
             self._appender = LockedAppender(self.path, line_end=b"\n")
         line = json.dumps(event, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
         self._appender.append(line.encode("utf-8") + b"\n")
 
-    def extend(self, events: Iterable[Mapping]) -> None:
+    def extend(self, events: Iterable[Mapping[str, Any]]) -> None:
         """Append several events, in order."""
         for event in events:
             self.append(event)
@@ -126,14 +127,14 @@ class EventLog:
                  for p in self.rootdir.iterdir() if (m := _FILE.match(p.name))]
         return [p for *_, p in sorted(found)]
 
-    def read(self, *, since: str | None = None, types: Iterable[str] | None = None) -> Iterator[dict]:
+    def read(self, *, since: str | None = None, types: Iterable[str] | None = None) -> Iterator[dict[str, Any]]:
         """Every event, oldest first, once per ``(source, id)``; bad lines skipped.
 
         ``since``: only events whose ``time`` is at or after it (ISO 8601 strings in UTC
         compare as text). ``types``: only these event types.
         """
         wanted = set(types) if types is not None else None
-        seen: set[tuple] = set()
+        seen: set[tuple[Any, ...]] = set()
         events = []
         for path in self.files():
             stamp = _FILE.match(path.name)["stamp"]
@@ -152,7 +153,7 @@ class EventLog:
         events.sort(key=lambda e: str(e.get("time", "")))  # stable: file order breaks ties
         return iter(events)
 
-    def __iter__(self) -> Iterator[dict]:
+    def __iter__(self) -> Iterator[dict[str, Any]]:
         return self.read()
 
     def close(self) -> None:
@@ -168,7 +169,7 @@ def _stamp_time(stamp: str) -> str:
     return f"{d[:4]}-{d[4:6]}-{d[6:8]}T{t[:2]}:{t[2:4]}:{t[4:6]}Z"
 
 
-def _records(path: Path) -> Iterator[dict]:
+def _records(path: Path) -> Iterator[dict[str, Any]]:
     try:
         lines = path.read_bytes().splitlines()
     except FileNotFoundError:

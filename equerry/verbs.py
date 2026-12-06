@@ -41,6 +41,7 @@ window left.
 
 from __future__ import annotations
 
+from typing import Any
 import hashlib
 import json
 import os
@@ -75,7 +76,7 @@ def idempotency_key(item: str, revision: int, verb: str, args=None, text=None, u
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:32]
 
 
-def _answer(inv: Mapping) -> tuple:
+def _answer(inv: Mapping[str, Any]) -> tuple[Any, ...]:
     return tuple(inv.get(k) or None for k in ANSWER_FIELDS)
 
 
@@ -93,7 +94,7 @@ def _writer(desk: Desk):
     return file_lock(desk.rootdir / WRITER_LOCK)
 
 
-def _open_item(desk: Desk, fields: Mapping):
+def _open_item(desk: Desk, fields: Mapping[str, Any]):
     """The open item a submission merges into, with its store version, or ``None``."""
     try:
         indexed = desk.dedupe.get(fields["dedupe_key"]) or {}
@@ -138,12 +139,12 @@ def reindex(desk: Desk) -> int:
 
 def submit(
     desk: Desk,
-    item: Mapping,
+    item: Mapping[str, Any],
     *,
     state: str = "submitted",
     machine: str | None = None,
     now: str | None = None,
-) -> dict:
+) -> dict[str, Any]:
     """Create ``item`` on the desk, or merge it into the open item with its ``dedupe_key``.
 
     The raiser's fields are kept; the store writes ``id`` (unless given), ``revision``,
@@ -238,7 +239,7 @@ def _merge(desk, fields, state, current, version, log, now):
     return {"item": merged, "created": False, "revised": True, "events": events}
 
 
-def record(desk: Desk, invocation: Mapping, *, machine: str | None = None, now: str | None = None) -> dict:
+def record(desk: Desk, invocation: Mapping[str, Any], *, machine: str | None = None, now: str | None = None) -> dict[str, Any]:
     """Record a response from a principal surface, create-once, on any machine.
 
     The idempotency key is computed when missing. The same answer again (whatever its
@@ -270,7 +271,7 @@ def record(desk: Desk, invocation: Mapping, *, machine: str | None = None, now: 
     return {"key": key, "created": False, "refused": "key_conflict", "invocation": inv}
 
 
-def _refused(inv: Mapping, reason: str, detail: str, log: EventLog, now: str) -> dict:
+def _refused(inv: Mapping[str, Any], reason: str, detail: str, log: EventLog, now: str) -> dict[str, Any]:
     key = inv.get("idempotency_key", "")
     data = {"reason": reason, "verb": inv.get("verb"), "idempotency_key": key, "by": inv.get("by"),
             "surface": inv.get("surface"), "detail": detail}
@@ -280,12 +281,12 @@ def _refused(inv: Mapping, reason: str, detail: str, log: EventLog, now: str) ->
                       id=f"refused-{reason}-{key}", time=now)
 
 
-def _subject(inv: Mapping, key: str) -> str:
+def _subject(inv: Mapping[str, Any], key: str) -> str:
     item = inv.get("item")
     return item if isinstance(item, str) and item else f"response:{key}"
 
 
-def _refusal(item: Mapping | None, inv: Mapping) -> tuple[str, str] | None:
+def _refusal(item: Mapping[str, Any] | None, inv: Mapping[str, Any]) -> tuple[str, str] | None:
     if item is None:
         return "not_allowed", "no such item"
     if item["state"] in TERMINAL:
@@ -303,7 +304,7 @@ def _refusal(item: Mapping | None, inv: Mapping) -> tuple[str, str] | None:
     return None
 
 
-def _next_state(item: Mapping, verb: str) -> str:
+def _next_state(item: Mapping[str, Any], verb: str) -> str:
     if verb == "later":
         return item["state"]
     if verb == "ignore":
@@ -313,7 +314,7 @@ def _next_state(item: Mapping, verb: str) -> str:
     return "working"
 
 
-def _response_events(inv: Mapping, item_id: str, before: str, after: Mapping, log: EventLog, now: str) -> list[dict]:
+def _response_events(inv: Mapping[str, Any], item_id: str, before: str, after: Mapping[str, Any], log: EventLog, now: str) -> list[dict[str, Any]]:
     """The events of an applied response, the same on a replay (ids from the key)."""
     key = inv["idempotency_key"]
     events = [cloudevent("equerry.item.responded", dict(inv), source=log.source, subject=item_id,
@@ -329,7 +330,7 @@ def _response_events(inv: Mapping, item_id: str, before: str, after: Mapping, lo
     return events
 
 
-def _apply_one(desk: Desk, inv: Mapping, log: EventLog, now: str) -> list[dict]:
+def _apply_one(desk: Desk, inv: Mapping[str, Any], log: EventLog, now: str) -> list[dict[str, Any]]:
     key, subject = inv["idempotency_key"], inv["item"]
     for _ in range(MAX_TRIES):
         try:
@@ -400,7 +401,7 @@ def _pending(desk: Desk, log: EventLog, now: str, *, grace_s: float = UNREADABLE
     return sorted(pending, key=lambda inv: (inv.get("at", ""), inv["idempotency_key"])), refusals
 
 
-def apply(desk: Desk, *, machine: str | None = None, now: str | None = None) -> dict:
+def apply(desk: Desk, *, machine: str | None = None, now: str | None = None) -> dict[str, Any]:
     """Apply every recorded response not applied yet, oldest first; on the writer of record.
 
     Returns ``{'applied': [keys], 'events': [...]}``.
@@ -417,7 +418,7 @@ def apply(desk: Desk, *, machine: str | None = None, now: str | None = None) -> 
     return {"applied": applied, "events": events}
 
 
-def respond(desk: Desk, invocation: Mapping, *, machine: str | None = None, now: str | None = None) -> dict:
+def respond(desk: Desk, invocation: Mapping[str, Any], *, machine: str | None = None, now: str | None = None) -> dict[str, Any]:
     """Record a response and apply what is pending: the writer of record's one call.
 
     Returns ``{'key', 'created', 'refused', 'events'}``: the events this response caused
