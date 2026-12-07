@@ -356,8 +356,12 @@ def _reads_only_facts(condition: Condition, facts: frozenset[str]) -> bool:
 def _only_facts(condition: Condition, facts: frozenset[str], where: str) -> None:
     raisers = sorted(".".join(n) for n in condition.names if not _readable_by_widening(n, facts))
     if raisers:
-        raise ConsentError(f"{where}: reads {', '.join(raisers)}, which the raiser supplies; "
-                           "a rule that can widen may read only facts (add the name to `facts:` if the gate resolves it)")
+        error = ConsentError(f"{where}: reads {', '.join(raisers)}, which the raiser supplies; "
+                             "a rule that can widen may read only facts (add the name to `facts:` if the gate resolves it)")
+        # a surface that is handed a file it must not echo (``consent-decide``) says this instead: the count, not the names
+        error.safe = (f"{where}: reads {len(raisers)} name{'s' if len(raisers) != 1 else ''} the raiser supplies; "
+                      "a rule that can widen may read only facts")
+        raise error
 
 
 def _unique(entries: Sequence[Mapping[str, Any]], where: str) -> None:
