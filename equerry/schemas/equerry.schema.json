@@ -35,7 +35,7 @@
         "revision": {
           "type": "integer",
           "minimum": 1,
-          "description": "Counts changes to what the principal would have to decide again (ask, decision, action_request, action_class). Written by the store. Annotations and attention do not bump it."
+          "description": "Counts changes to what the principal would have to decide again (ask, decision, action_request, and action_class when no gate routes the item). Written by the store. Annotations and attention do not bump it."
         },
         "state": {
           "$ref": "#/$defs/State"
@@ -216,7 +216,8 @@
           ]
         },
         "action_class": {
-          "$ref": "#/$defs/ActionClass"
+          "$ref": "#/$defs/ActionClass",
+          "description": "Written by the gate from the rule table when one routes the item; a raiser's value is then ignored."
         },
         "reversibility": {
           "enum": [
@@ -233,6 +234,10 @@
             "logged"
           ],
           "description": "The gate's verdict: acted without the principal, shown on the desk, or logged under tolerance."
+        },
+        "consent": {
+          "$ref": "#/$defs/Consent",
+          "description": "Written by the gate with route: the setting the action was routed by. accept and edit are refused with off_by_consent when it is off."
         },
         "predicted_objection": {
           "type": "object",
@@ -835,29 +840,7 @@
           ]
         },
         "consent": {
-          "type": "object",
-          "required": [
-            "setting",
-            "from"
-          ],
-          "additionalProperties": false,
-          "properties": {
-            "setting": {
-              "enum": [
-                "allowed",
-                "ask_first",
-                "off"
-              ]
-            },
-            "from": {
-              "type": "string",
-              "description": "default, consent.yaml, consent.yaml#rule-id, or letter:<team>"
-            },
-            "rule": {
-              "type": "string",
-              "description": "Id of the classification rule that chose the class."
-            }
-          }
+          "$ref": "#/$defs/Consent"
         },
         "risk": {
           "enum": [
@@ -1401,8 +1384,15 @@
         "until": {
           "description": "later: an RFC 3339 date-time, or the constant on_change.",
           "anyOf": [
-            {"type": "string", "format": "date-time", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$"},
-            {"type": "string", "const": "on_change"}
+            {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$"
+            },
+            {
+              "type": "string",
+              "const": "on_change"
+            }
           ]
         },
         "by": {
@@ -1736,6 +1726,32 @@
           "$ref": "#/$defs/GrowthClass"
         }
       }
+    },
+    "Consent": {
+      "type": "object",
+      "required": [
+        "setting",
+        "from"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "setting": {
+          "enum": [
+            "allowed",
+            "ask_first",
+            "off"
+          ]
+        },
+        "from": {
+          "type": "string",
+          "description": "default, consent.yaml, consent.yaml#rule-id, or letter:<team>"
+        },
+        "rule": {
+          "type": "string",
+          "description": "Id of the classification rule that chose the class."
+        }
+      },
+      "description": "The consent table's verdict on an action: its setting, where the setting came from, and the classification rule."
     }
   }
 }

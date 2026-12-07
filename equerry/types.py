@@ -153,26 +153,6 @@ class AnnotatedData(TypedDict):
     by: str
 
 
-Consent = TypedDict(
-    'Consent',
-    {
-        'setting': Literal['allowed', 'ask_first', 'off'],
-        'from': str,
-        'rule': NotRequired[str],
-    },
-)
-
-
-class RoutedData(TypedDict):
-    route: Literal['auto', 'shown', 'logged']
-    action_class: ActionClass
-    reversibility: Literal['two_way', 'one_way', 'unknown']
-    consent: Consent
-    risk: NotRequired[Literal['low', 'medium', 'high', 'uncalibrated']]
-    coverage: NotRequired[Literal['direct', 'adjacent', 'none']]
-    revision: int
-
-
 StateChangedData = TypedDict(
     'StateChangedData',
     {
@@ -241,18 +221,6 @@ class AnnotatedEvent(TypedDict):
     datacontenttype: NotRequired[Literal['application/json']]
     dataschema: NotRequired[str]
     data: AnnotatedData
-
-
-class RoutedEvent(TypedDict):
-    specversion: Literal['1.0']
-    id: str
-    source: str
-    type: Literal['equerry.item.routed']
-    subject: str
-    time: str
-    datacontenttype: NotRequired[Literal['application/json']]
-    dataschema: NotRequired[str]
-    data: RoutedData
 
 
 class StateChangedEvent(TypedDict):
@@ -439,6 +407,16 @@ GrowthLine = TypedDict(
 )
 
 
+Consent = TypedDict(
+    'Consent',
+    {
+        'setting': Literal['allowed', 'ask_first', 'off'],
+        'from': str,
+        'rule': NotRequired[str],
+    },
+)
+
+
 class ConfidenceBasis(TypedDict):
     margin: NotRequired[Confidence]
     flips_if: NotRequired[str]
@@ -490,6 +468,7 @@ class Item(TypedDict):
     action_class: NotRequired[ActionClass]
     reversibility: NotRequired[Literal['two_way', 'one_way', 'unknown']]
     route: NotRequired[Literal['auto', 'shown', 'logged']]
+    consent: NotRequired[Consent]
     predicted_objection: NotRequired[PredictedObjection]
     review: NotRequired[List[ReviewItem]]
     raised_by: str
@@ -519,6 +498,16 @@ class SubmittedData(TypedDict):
     item: Item
 
 
+class RoutedData(TypedDict):
+    route: Literal['auto', 'shown', 'logged']
+    action_class: ActionClass
+    reversibility: Literal['two_way', 'one_way', 'unknown']
+    consent: Consent
+    risk: NotRequired[Literal['low', 'medium', 'high', 'uncalibrated']]
+    coverage: NotRequired[Literal['direct', 'adjacent', 'none']]
+    revision: int
+
+
 RespondedData = VerbInvocation
 
 
@@ -532,6 +521,18 @@ class SubmittedEvent(TypedDict):
     datacontenttype: NotRequired[Literal['application/json']]
     dataschema: NotRequired[str]
     data: SubmittedData
+
+
+class RoutedEvent(TypedDict):
+    specversion: Literal['1.0']
+    id: str
+    source: str
+    type: Literal['equerry.item.routed']
+    subject: str
+    time: str
+    datacontenttype: NotRequired[Literal['application/json']]
+    dataschema: NotRequired[str]
+    data: RoutedData
 
 
 class RespondedEvent(TypedDict):

@@ -23,16 +23,17 @@ and a rule that would widen a class reads only facts and never applies on a gues
 >>> decide("teleport", table=table).consent()
 {'setting': 'ask_first', 'from': 'default'}
 
-What is not here yet (addaix/equerry#5): writing ``equerry.item.routed`` from the desk's
-verbs, removing ``accept`` from an ``off`` item, the "always for this" response, per-class
-spend budgets and time-boxed grants.
+:class:`Gate` is what the desk's ``submit`` runs (``equerry.verbs.submit(..., gate=Gate())``):
+it routes an item's ``action_request`` and writes ``equerry.item.routed``. Not here yet
+(addaix/equerry#44): ``auto`` through the representative, the "always for this" response,
+per-class spend budgets and time-boxed grants.
 """
 
 from __future__ import annotations
 
 import re
 import unicodedata
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from functools import cache, lru_cache
@@ -658,3 +659,74 @@ def routed_data(verdict: Verdict, *, route: str, revision: int, risk: str | None
     if coverage is not None:
         data["coverage"] = coverage
     return data
+
+
+# --------------------------------------------------------------------------------------
+# The gate as the desk runs it
+# --------------------------------------------------------------------------------------
+
+#: The item fields only the gate writes; a raiser's values for them are ignored.
+GATE_FIELDS = ("action_class", "reversibility", "route", "consent")
+#: The responses that hand the item's action to an agent: removed from an ``off`` item.
+ACTING_RESPONSES = ("accept", "edit")
+#: What an ``off`` item keeps when the raiser allowed nothing else: done by hand, or dropped.
+BY_HAND_RESPONSES = ("respond", "ignore")
+
+_ItemFn = Callable[[Mapping[str, Any]], Any]
+
+
+def _default_responses() -> list[str]:
+    return list(schema()["$defs"]["Item"]["properties"]["allowed_responses"]["default"])
+
+
+@dataclass(frozen=True)
+class Gate:
+    """The consent gate as the desk's ``submit`` runs it, for an item's ``action_request``.
+
+    Each part is a seam with a safe default: ``table`` (the shipped default table),
+    ``layers`` (narrowing layers, or a function of the item giving them, such as the
+    raising team's letter), ``facts`` (what the host resolved about the target, or a
+    function of the item; none leaves conditions on facts undecided, so the strictest
+    candidate class wins).
+
+    >>> g = Gate()
+    >>> fields = g.fields({"action_request": {"action": "set_secret"}, "allowed_responses": ["accept", "ignore"]})
+    >>> fields["route"], fields["consent"]["setting"], fields["allowed_responses"]
+    ('shown', 'off', ['ignore'])
+    >>> Gate().fields({"ask": "nothing to act on"}) is None
+    True
+    """
+
+    table: Table | None = None
+    layers: Sequence[tuple[str, Mapping[str, Any]]] | _ItemFn = ()
+    facts: Mapping[str, Any] | _ItemFn | None = None
+    today: date | None = None
+
+    def verdict(self, item: Mapping[str, Any]) -> Verdict | None:
+        """The verdict on the item's ``action_request``; ``None`` when it has none."""
+        request = item.get("action_request")
+        if not isinstance(request, Mapping) or not request.get("action"):
+            return None
+        layers = self.layers(item) if callable(self.layers) else self.layers
+        facts = self.facts(item) if callable(self.facts) else self.facts
+        return decide(request["action"], request.get("args"), table=self.table, facts=facts,
+                      layers=list(layers or ()), today=self.today)
+
+    def fields(self, item: Mapping[str, Any], *, allowed: Sequence[str] | None = None) -> dict[str, Any] | None:
+        """The gate's fields for ``item`` (``action_class``, ``reversibility``, ``route``,
+        ``consent``, ``allowed_responses``), or ``None`` when it has no action to route.
+
+        ``allowed`` is the raiser's ``allowed_responses`` (default: the item's, else all
+        five); an ``off`` verdict removes the responses that hand the action to an agent.
+        Every route is ``shown`` until the representative's assessment is wired in.
+        """
+        v = self.verdict(item)
+        if v is None:
+            return None
+        decision = item.get("decision") if isinstance(item.get("decision"), Mapping) else {}
+        responses = list(allowed if allowed is not None else item.get("allowed_responses") or _default_responses())
+        if v.setting == "off":
+            responses = [r for r in responses if r not in ACTING_RESPONSES] or list(BY_HAND_RESPONSES)
+        return {"action_class": v.action_class, "reversibility": v.reversibility,
+                "route": route(v, confidence=decision.get("confidence")), "consent": v.consent(),
+                "allowed_responses": responses}

@@ -50,6 +50,8 @@ from collections.abc import Mapping
 
 from dol.atomic import file_lock
 
+from equerry.consent import ACTING_RESPONSES, GATE_FIELDS, Gate
+from equerry.consent import routed_data as consent_routed_data
 from equerry.contract import errors, validate
 from equerry.events import EventLog, cloudevent, utc_now
 from equerry.store import Desk, KeyConflict, WriteConflict, file_name
@@ -66,6 +68,7 @@ ANSWER_FIELDS = ("item", "revision", "verb", "args", "text", "until")  # what th
 SUBMIT_STATES = ("submitted", "input-required")
 ASKING_STATES = frozenset({"input-required", "working"})  # a revision asks the principal again
 WRITER_LOCK = "writer"
+GATE_ACTOR = "gate"  # the actor id on the gate's own events
 MAX_TRIES = 5
 
 
@@ -144,6 +147,7 @@ def submit(
     state: str = "submitted",
     machine: str | None = None,
     now: str | None = None,
+    gate: Gate | None = None,
 ) -> dict[str, Any]:
     """Create ``item`` on the desk, or merge it into the open item with its ``dedupe_key``.
 
@@ -164,6 +168,15 @@ def submit(
     adapter that sends only ``ask`` drops ``action_request``); other fields it leaves out
     are kept.
 
+    ``gate`` (a :class:`equerry.consent.Gate`; none: no routing, as before) routes an item
+    with an ``action_request`` when it is created, revised, or its verdict changes: it
+    writes ``equerry.item.routed`` before the state change, sets the gate's fields
+    (``action_class``, ``reversibility``, ``route``, ``consent``) over any value the raiser
+    gave, takes ``allowed_responses`` from this submission (all five when it has none) and
+    removes ``accept`` and ``edit`` from an ``off`` item. A ``shown`` item goes to
+    ``input-required``. Under a gate, ``action_class`` is the gate's, so it is not one of
+    the raiser's decision fields.
+
     Returns ``{'item', 'created', 'revised', 'events'}``.
     """
     if state not in SUBMIT_STATES:
@@ -173,49 +186,87 @@ def submit(
     now = now or utc_now()
     log = _log(desk, machine)
     fields = {k: v for k, v in item.items() if k not in STORE_FIELDS or k == "id"}
+    if gate is not None:
+        fields = {k: v for k, v in fields.items() if k not in GATE_FIELDS}
     with _writer(desk):
         for _ in range(MAX_TRIES):
             existing = _open_item(desk, fields)
             try:
                 if existing is None:
-                    return _create(desk, fields, state, log, now)
-                return _merge(desk, fields, state, *existing, log, now)
+                    return _create(desk, fields, state, log, now, gate)
+                return _merge(desk, fields, state, *existing, log, now, gate)
             except WriteConflict:
                 continue
     raise RuntimeError(f"submit of {fields['dedupe_key']!r} kept conflicting")
 
 
-def _create(desk, fields, state, log, now):
-    new = {**fields, "id": fields.get("id") or new_item_id(), "revision": 1,
+def _gated(item: Mapping[str, Any], gate: Gate | None, allowed: Any, log: EventLog, now: str,
+           *, force: bool = False) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """``item`` with the gate's fields, and the events routing it: ``routed`` (when the
+    item is new, revised or ``force``, or the verdict changed), then the move to
+    ``input-required`` when the item is shown. No gate: ``item`` unchanged, no events."""
+    if gate is None:
+        return dict(item), []
+    out = {k: v for k, v in item.items() if k not in GATE_FIELDS}
+    out.pop("allowed_responses", None)
+    if allowed is not None:
+        out["allowed_responses"] = list(allowed)
+    gated = gate.fields(out)
+    if gated is None:  # nothing to route: the raiser's own list, no gate fields
+        return out, []
+    out.update(gated)
+    if not force and all(out.get(k) == item.get(k) for k in (*GATE_FIELDS, "allowed_responses")):
+        return out, []
+    data = consent_routed_data(gate.verdict(out), route=out["route"], revision=out["revision"])
+    digest = hashlib.sha256(json.dumps([data, out["allowed_responses"]], sort_keys=True).encode()).hexdigest()[:12]
+    events = [cloudevent("equerry.item.routed", data, source=log.source, subject=out["id"],
+                         id=f"routed-{out['id']}-{out['revision']}-{digest}", time=now)]
+    if out["route"] == "shown" and out["state"] == "submitted":
+        events.append(cloudevent("equerry.item.state_changed", {
+            "from": "submitted", "to": "input-required", "cause": "gate", "by": GATE_ACTOR, "reason": "shown"},
+            source=log.source, subject=out["id"], id=f"shown-{out['id']}-{out['revision']}-{digest}", time=now))
+        out["state"] = "input-required"
+    return out, events
+
+
+def _create(desk, fields, state, log, now, gate=None):
+    raw = {**fields, "id": fields.get("id") or new_item_id(), "revision": 1,
            "state": state, "created": now, "updated": now}
+    validate(raw, "Item")
+    new, routing = _gated(raw, gate, fields.get("allowed_responses"), log, now, force=True)
     validate(new, "Item")
     desk.dedupe[new["dedupe_key"]] = {"item": new["id"]}  # first: an entry naming a missing item is a miss
     desk.items.put(new["id"], new, if_none_match=True)
     events = [
-        cloudevent("equerry.item.submitted", {"item": new}, source=log.source, subject=new["id"],
+        cloudevent("equerry.item.submitted", {"item": raw}, source=log.source, subject=new["id"],
                    id=f"submitted-{new['id']}", time=now),
         cloudevent("equerry.item.state_changed", {"from": None, "to": state, "cause": "submit",
                    "by": new["raised_by"]}, source=log.source, subject=new["id"], id=f"created-{new['id']}", time=now),
+        *routing,
     ]
     log.extend(events)
     return {"item": new, "created": True, "revised": False, "events": events}
 
 
-def _merge(desk, fields, state, current, version, log, now):
+def _merge(desk, fields, state, current, version, log, now, gate=None):
     keep = STORE_FIELDS + PRINCIPAL_FIELDS
     incoming = {k: v for k, v in fields.items() if k not in keep}
-    revised = [k for k in DECISION_FIELDS if fields.get(k) != current.get(k)]
+    decision_fields = DECISION_FIELDS if gate is None else tuple(k for k in DECISION_FIELDS if k not in GATE_FIELDS)
+    allowed = fields.get("allowed_responses")
+    revised = [k for k in decision_fields if fields.get(k) != current.get(k)]
     if not revised:
         changed = {k: v for k, v in incoming.items() if current.get(k) != v}
-        if not changed:
+        merged, routing = _gated({**current, **changed}, gate, allowed, log, now)
+        if merged == current:
             return {"item": current, "created": False, "revised": False, "events": []}
-        merged = {**current, **changed, "updated": now}
+        merged["updated"] = now
         validate(merged, "Item")
         desk.items.put(current["id"], merged, if_match=version)
-        return {"item": merged, "created": False, "revised": False, "events": []}
+        log.extend(routing)
+        return {"item": merged, "created": False, "revised": False, "events": routing}
     merged = {k: v for k, v in current.items() if k not in ("remind_at", "attention")}
     merged.update(incoming)
-    for k in DECISION_FIELDS:
+    for k in decision_fields:
         if k not in fields:
             merged.pop(k, None)
     if "remind_at" in fields:
@@ -224,16 +275,20 @@ def _merge(desk, fields, state, current, version, log, now):
     if state == "input-required" or current["state"] in ASKING_STATES:
         merged["state"] = "input-required"
     validate(merged, "Item")
+    raiser_state = merged["state"]  # the state the raiser's revision gives; the gate may move it on
+    merged, routing = _gated(merged, gate, allowed, log, now, force=True)
+    validate(merged, "Item")
     patch = [{"op": "remove", "path": f"/{k}"} if k not in merged else
              {"op": "replace" if k in current else "add", "path": f"/{k}", "value": merged[k]} for k in revised]
     rev = merged["revision"]
     events = [cloudevent("equerry.item.revised", {"revision": rev, "patch": patch, "by": merged["raised_by"]},
                          source=log.source, subject=current["id"], id=f"revised-{current['id']}-{rev}", time=now)]
-    if merged["state"] != current["state"]:
+    if raiser_state != current["state"]:
         events.append(cloudevent("equerry.item.state_changed", {
-            "from": current["state"], "to": merged["state"], "cause": "raiser", "by": merged["raised_by"],
+            "from": current["state"], "to": raiser_state, "cause": "raiser", "by": merged["raised_by"],
             "reason": "revised"}, source=log.source, subject=current["id"], id=f"reopened-{current['id']}-{rev}",
             time=now))
+    events[1:1] = routing  # routed right after revised, before any state change
     desk.items.put(current["id"], merged, if_match=version)
     log.extend(events)
     return {"item": merged, "created": False, "revised": True, "events": events}
@@ -295,6 +350,8 @@ def _refusal(item: Mapping[str, Any] | None, inv: Mapping[str, Any]) -> tuple[st
         return "not_principal_surface", inv["surface"]
     if inv["by"] not in {"principal", item.get("owner", "principal")}:
         return "not_allowed", f"{inv['by']} does not hold the decision"
+    if inv["verb"] in ACTING_RESPONSES and (item.get("consent") or {}).get("setting") == "off":
+        return "off_by_consent", f"{item.get('action_class', 'its class')} is off: no agent performs it"
     if inv["verb"] not in item.get("allowed_responses", ["accept", "edit", "respond", "ignore", "later"]):
         return "not_allowed", f"{inv['verb']} is not allowed on this item"
     if item["state"] not in AWAITING:
