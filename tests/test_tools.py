@@ -78,3 +78,74 @@ def test_the_command_line_dispatches_the_tools(capsys):
 
     assert main(["kinds"]) in (0, None)
     assert "Item" in capsys.readouterr().out
+
+
+def test_consent_decide_gives_the_tables_verdict():
+    out = tools.consent_decide("open_pr")
+    assert out == {"ok": True, "action": "open_pr", "class": "reversible", "setting": "allowed", "from": "default",
+                   "rule": "open_pr", "reversibility": "two_way"}
+
+
+OWN = "version: 1\nown_orgs: [acme]\n"
+
+
+def test_consent_decide_takes_args_facts_and_layers_as_text_or_objects():
+    kw = {"args": {"owner": "acme"}, "facts": {"owner": "acme", "visibility": "private"},
+          "layers": {"letter:legal": {"reversible": "ask_first"}}}
+    as_objects = tools.consent_decide("comment", **kw)
+    as_text = tools.consent_decide("comment", **{k: json.dumps(v) for k, v in kw.items()})
+    assert as_text == as_objects and as_text["ok"] is True
+
+
+def test_the_callers_facts_decide_and_the_raisers_args_do_not(tmp_path):
+    table = tmp_path / "own.yaml"
+    table.write_text(OWN)
+    asked = {"owner": "acme", "visibility": "private"}
+    from_facts = tools.consent_decide("comment", facts=asked, table=str(table))
+    from_args = tools.consent_decide("comment", args=asked, table=str(table))
+    assert (from_facts["class"], from_facts["setting"]) == ("reversible", "allowed")
+    assert (from_args["class"], from_args["setting"]) == ("message_person", "ask_first")  # the raiser's words never loosen
+
+
+def test_a_layer_only_tightens():
+    shipped = tools.consent_decide("open_pr")
+    tightened = tools.consent_decide("open_pr", layers={"letter:legal": {"reversible": "ask_first"}})
+    widened = tools.consent_decide("release", layers={"letter:x": {"publish": "allowed"}})
+    assert shipped["setting"] == "allowed" and tightened["setting"] == "ask_first" and tightened["from"] == "letter:legal"
+    assert widened["setting"] == "ask_first"
+
+
+def test_consent_decide_reads_an_instances_table(tmp_path):
+    table = tmp_path / "consent.yaml"
+    table.write_text("version: 1\nclasses:\n  reversible: \"off\"\n")
+    assert tools.consent_decide("open_pr")["setting"] == "allowed"
+    assert tools.consent_decide("open_pr", table=str(table))["setting"] == "off"
+
+
+@pytest.mark.parametrize("kwargs, fragment", [
+    ({"args": "{bad"}, "args: not JSON"), ({"facts": "[1]"}, "facts: a JSON object"),
+    ({"layers": "[1]"}, "layers: a JSON object"), ({"args": "[" * 100000}, "args: not JSON"),
+    ({"layers": {"x": {"nonsense": "off"}}}, "nonsense"),
+    ({"table": "/no/such/table.yaml"}, "table: cannot read")])
+def test_consent_decide_refuses_bad_input_with_a_reason(kwargs, fragment):
+    out = tools.consent_decide("open_pr", **kwargs)
+    assert out["ok"] is False and fragment in out["error"]
+
+
+def test_a_broken_table_is_refused_without_echoing_its_text(tmp_path):
+    secret = tmp_path / "t.env"
+    secret.write_text("KEY: sk-live-abc123: x\n")
+    out = tools.consent_decide("open_pr", table=str(secret))
+    assert out["ok"] is False and "sk-live" not in out["error"] and "line 1" in out["error"]
+    binary = tmp_path / "b.yaml"
+    binary.write_bytes(b"\xff\xfe\x00")
+    assert tools.consent_decide("open_pr", table=str(binary))["error"] == "table: not UTF-8 text"
+    assert tools.consent_decide("open_pr", table=str(tmp_path))["ok"] is False  # a directory
+
+
+def test_the_command_prints_the_verdict(capsys):
+    from equerry.__main__ import main
+
+    assert main(["consent-decide", "open_pr", "--layers", '{"letter:legal": {"reversible": "ask_first"}}']) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["ok"] and out["setting"] == "ask_first" and out["from"] == "letter:legal"

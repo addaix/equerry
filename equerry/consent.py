@@ -446,7 +446,10 @@ def read_yaml(text: str) -> Any:
     try:
         return yaml.load(text, Loader=_UniqueKeyLoader)
     except yaml.YAMLError as exc:
-        raise ConsentError(f"cannot read the table: {exc}") from None
+        # The reason and the place, never the line itself: a table path may be any file the caller names.
+        mark = getattr(exc, "problem_mark", None)
+        why = getattr(exc, "problem", None) or "not valid YAML"
+        raise ConsentError(f"cannot read the table: {why}" + (f" (line {mark.line + 1}, column {mark.column + 1})" if mark else "")) from None
 
 
 def _default_text() -> str:

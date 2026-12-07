@@ -17,7 +17,7 @@ from typing import Any
 import json
 from pathlib import Path
 
-from equerry import contract, items, teams, telemetry, verbs
+from equerry import consent, contract, items, teams, telemetry, verbs
 from equerry.store import DFLT_ROOTDIR, mk_desk
 
 
@@ -125,9 +125,67 @@ def team_log(log: str, line: dict[str, Any] | str, *, team: str = "", records: s
     return teams.log_line(log, line, team=team, records=records)
 
 
+def _json_object(text: dict[str, Any] | str, name: str) -> tuple[dict[str, Any], str]:
+    """An object, or its JSON text (empty means ``{}``), as ``(object, problem)``."""
+    if isinstance(text, str):
+        try:
+            text = json.loads(text) if text.strip() else {}
+        except (ValueError, RecursionError) as exc:
+            return {}, f"{name}: not JSON ({type(exc).__name__})"
+    if not isinstance(text, dict):
+        return {}, f"{name}: a JSON object"
+    return text, ""
+
+
+def _load_table(path: str):
+    """The consent table at ``path``, or ``(None, problem)``: a problem names the kind of fault, never a line of the file."""
+    try:
+        return consent.load_table(path), ""
+    except OSError as exc:
+        return None, f"table: cannot read ({type(exc).__name__})"
+    except UnicodeDecodeError:
+        return None, "table: not UTF-8 text"
+    except consent.ConsentError as exc:
+        return None, f"table: {exc}"
+
+
+def consent_decide(action: str, *, args: dict[str, Any] | str = "", facts: dict[str, Any] | str = "",
+                   layers: dict[str, Any] | str = "", table: str = "") -> dict[str, Any]:
+    """What the consent table says about one action: the same function the desk calls, for skills and hooks.
+
+    ``args`` are the raiser's words, which never decide a class. ``facts`` are what the CALLER
+    resolved itself from the forge or its own records (``owner``, ``repo``, ``visibility``, ...): a hook
+    must never copy the raiser's request into ``facts``, or the verdict is only as honest as that
+    request. ``layers`` are the narrowing layers, ``{"letter:legal": {"reversible": "ask_first"}}``
+    (a team's letter, a host's block): they can only tighten. Each of the three is an object or its
+    JSON text. ``table`` is the path of an instance's consent file (empty: the shipped default).
+
+    Gives the class, the setting, where the setting came from, the rule that classified the action and
+    its reversibility; routing (``auto`` or ``shown``) needs a representative's risk reading and stays
+    with the caller. A refusal is ``{"ok": false, "error": ...}``: check ``ok`` (the exit status
+    says nothing), and treat anything but ``ok`` with ``setting`` ``allowed`` as not allowed.
+    See :func:`equerry.consent.decide`.
+    """
+    parsed = {name: _json_object(value, name) for name, value in (("args", args), ("facts", facts), ("layers", layers))}
+    if problem := next((p for _, p in parsed.values() if p), ""):
+        return {"ok": False, "error": problem}
+    chosen = None
+    if table:
+        chosen, problem = _load_table(table)
+        if problem:
+            return {"ok": False, "error": problem}
+    try:
+        verdict = consent.decide(action, parsed["args"][0], facts=parsed["facts"][0], table=chosen,
+                                 layers=list(parsed["layers"][0].items()))
+    except consent.ConsentError as exc:
+        return {"ok": False, "error": str(exc)}
+    return {"ok": True, "action": str(action), "class": verdict.action_class, "setting": verdict.setting,
+            "from": verdict.source, "rule": verdict.classified_by, "reversibility": verdict.reversibility}
+
+
 def team_roster(root: str = ".", *, team: str = "") -> list[dict[str, Any]]:
     """The register of a repository's team primitives, generated from their frontmatter."""
     return teams.roster(root, team=team)
 
 
-TOOLS = [validate_file, kinds, list_items, get_item, submit, record, apply, respond, decision_stats, team_log, team_roster]
+TOOLS = [validate_file, kinds, list_items, get_item, submit, record, apply, respond, decision_stats, team_log, team_roster, consent_decide]
