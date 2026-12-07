@@ -85,7 +85,7 @@ def setting_of(value: Any, *, where: str) -> str:
     if value is False:
         raise ConsentError(f"{where}: a bare off reads as the boolean false in YAML; write \"off\" in quotes")
     if value not in SETTINGS:
-        raise ConsentError(f"{where}: {value!r} is not a setting; one of {', '.join(SETTINGS)}")
+        raise ConsentError(f"{where}: not a setting; one of {', '.join(SETTINGS)}")  # no value: #63
     return value
 
 
@@ -330,7 +330,7 @@ def _reads_only_facts(condition: Condition, facts: frozenset[str]) -> bool:
 def _only_facts(condition: Condition, facts: frozenset[str], where: str) -> None:
     raisers = sorted(".".join(n) for n in condition.names if not _readable_by_widening(n, facts))
     if raisers:
-        raise ConsentError(f"{where}: {condition.text!r} reads {', '.join(raisers)}, which the raiser supplies; "
+        raise ConsentError(f"{where}: reads {', '.join(raisers)}, which the raiser supplies; "
                            "a rule that can widen may read only facts (add the name to `facts:` if the gate resolves it)")
 
 
@@ -342,10 +342,23 @@ def _unique(entries: Sequence[Mapping[str, Any]], where: str) -> None:
         seen.add(entry["id"])
 
 
-def _class_of(value: Any, where: str) -> str:
+def _class_of(value: Any, where: str, *, key: bool = False) -> str:
+    """``value`` if it is a class. A key is named in the error (it is the field); a value
+    a table holds is not (#63)."""
     if value not in action_classes():
-        raise ConsentError(f"{where}: {value!r} is not a class; one of {', '.join(action_classes())}")
+        what = f"{value!r} is not a class" if key else "not a class"
+        raise ConsentError(f"{where}: {what}; one of {', '.join(action_classes())}")
     return value
+
+
+def _condition(text: Any, where: str) -> "Condition":
+    """A table's condition, refused without quoting it (#63)."""
+    text = str(text)
+    try:
+        return parse(text)
+    except ConsentError as e:  # keep the parser's reason, cut what it quotes
+        why = re.split(r"(?:,? got|:| at) '", str(e).replace(f" {text!r}", ""))[0]
+        raise ConsentError(f"{where}: cannot be read as a condition ({why})") from None
 
 
 def table_from(data: Mapping[str, Any], *, source: str = "default", base: Table | None = None) -> Table:
@@ -354,12 +367,12 @@ def table_from(data: Mapping[str, Any], *, source: str = "default", base: Table 
     if not isinstance(data, Mapping):
         raise ConsentError(f"{source}: a consent table is a mapping, not {type(data).__name__}")
     if data.get("version") != 1:
-        raise ConsentError(f"{source}: version {data.get('version')!r} is not one this code reads (1)")
+        raise ConsentError(f"{source}: its version is not one this code reads (1)")  # no value: #63
     for key, kind in (("classes", Mapping), ("classify", list), ("rules", list), ("facts", list)):
         if data.get(key) is not None and not isinstance(data[key], kind):
             raise ConsentError(f"{source} {key}: a {'mapping' if kind is Mapping else 'list'}")
     given = data.get("classes") or {}
-    classes = {_class_of(k, f"{source} classes"): setting_of(v, where=f"{source} classes.{k}") for k, v in given.items()}
+    classes = {_class_of(k, f"{source} classes", key=True): setting_of(v, where=f"{source} classes.{k}") for k, v in given.items()}
     missing = [c for c in action_classes() if c not in classes]
     if missing and base is None:
         raise ConsentError(f"{source}: no setting for {', '.join(missing)}")
@@ -383,7 +396,7 @@ def table_from(data: Mapping[str, Any], *, source: str = "default", base: Table 
             raise ConsentError(f"{where}: needs id, action and class")
         entry = {"id": str(rule["id"]), "action": str(rule["action"]), "class": _class_of(rule["class"], where)}
         if rule.get("when") is not None:
-            entry["when"] = parse(str(rule["when"]))
+            entry["when"] = _condition(rule["when"], f"{where}.when")
             _only_facts(entry["when"], facts, f"{where}.when")
         classify.append(MappingProxyType(entry))
     _unique(classify, f"{source} classify")
@@ -405,7 +418,7 @@ def table_from(data: Mapping[str, Any], *, source: str = "default", base: Table 
         if not isinstance(rule, Mapping) or not {"id", "class", "match", "setting"} <= set(rule):
             raise ConsentError(f"{where}: needs id, class, match and setting")
         entry = {**rule, "id": str(rule["id"]), "class": _class_of(rule["class"], where),
-                 "setting": setting_of(rule["setting"], where=f"{where}.setting"), "match": parse(str(rule["match"])),
+                 "setting": setting_of(rule["setting"], where=f"{where}.setting"), "match": _condition(rule["match"], f"{where}.match"),
                  "revoked": _day(rule.get("revoked"), f"{where}.revoked")}
         if _rank(entry["setting"]) < _rank(classes[entry["class"]]):
             _only_facts(entry["match"], facts, f"{where}.match")
@@ -426,7 +439,7 @@ def _day(value: Any, where: str) -> date | None:
     try:
         return date.fromisoformat(str(value))
     except ValueError:
-        raise ConsentError(f"{where}: {value!r} is not a date (YYYY-MM-DD)") from None
+        raise ConsentError(f"{where}: not a date (YYYY-MM-DD)") from None  # no value: #63
 
 
 class _UniqueKeyLoader(yaml.SafeLoader):
@@ -564,7 +577,7 @@ def narrow(action_class: str, setting: str, source: str,
         if not isinstance(mapping, Mapping):
             raise ConsentError(f"{name}: a layer is a mapping of class to setting")
         for cls in mapping:
-            _class_of(cls, name)  # a misspelt class would silently lose the narrowing it meant
+            _class_of(cls, name, key=True)  # a misspelt class would silently lose the narrowing it meant
         if action_class not in mapping:
             continue
         value = mapping[action_class]
