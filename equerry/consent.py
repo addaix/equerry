@@ -830,6 +830,9 @@ class Gate:
     #: Narrowing layers this machine's latch holds from gate files it read (``latched:<name>``): they apply to
     #: every table above, so a tightening only a layer made is not forgotten when a later gate drops it (#82).
     held_layers: Sequence[tuple[str, Mapping[str, Any]]] = ()
+    #: Whether the shipped table, as a floor, is judged with the facts too (default) or without any: a desk's
+    #: gate reads them, so a fact can never widen a verdict past what the shipped table gives with none (#44).
+    floor_facts: bool = True
 
     def verdict(self, item: Mapping[str, Any]) -> Verdict | None:
         """The verdict on the item's ``action_request``; ``None`` when it has none."""
@@ -839,9 +842,10 @@ class Gate:
         layers = list((self.layers(item) if callable(self.layers) else self.layers) or ()) + list(self.held_layers)
         facts = self.facts(item) if callable(self.facts) else self.facts
         floors = [] if self.floor is None else [self.floor] if isinstance(self.floor, Table) else list(self.floor)
-        tables = [self.table] + floors
-        return strictest(decide(request["action"], request.get("args"), table=t, facts=facts, layers=layers,
-                                today=self.today) for t in tables)
+        blind = [] if self.floor_facts else [t for t in floors if t.source == "default"]  # judged without facts
+        return strictest(decide(request["action"], request.get("args"), table=t,
+                                facts=None if any(t is b for b in blind) else facts, layers=layers, today=self.today)
+                         for t in [self.table] + floors)
 
     def route_item(self, item: Mapping[str, Any], *, allowed: Sequence[str] | None = None
                    ) -> tuple[dict[str, Any] | None, Verdict | None]:
@@ -946,7 +950,7 @@ GATE_LATCH = "gate.required"
 MAX_GATE_BYTES = 1 << 20
 #: The most a machine's latch may hold (the tables it keeps as floors) before it asks to be reset.
 MAX_LATCH_BYTES = 8 << 20  # the gate file and its table: a megabyte is far more than either needs
-_GATE_KEYS = frozenset({"table", "layers", "writer"})
+_GATE_KEYS = frozenset({"table", "layers", "writer", "forge_targets"})
 
 
 class GateError(ConsentError):
@@ -1062,10 +1066,11 @@ def desk_gate(rootdir: str | Path) -> Gate | None:
     if not isinstance(data, dict):
         raise GateError(f"{GATE_FILE}: a JSON object with table and layers")
     if set(data) - _GATE_KEYS:
-        raise GateError(f"{GATE_FILE}: unknown keys (only table, layers and writer)")
+        raise GateError(f"{GATE_FILE}: unknown keys (only table, layers, writer and forge_targets)")
     writer = data.get("writer")
     if writer is not None and (not isinstance(writer, str) or not writer or machine_id(writer) != writer):
         raise GateError(f"{GATE_FILE}: writer is a machine id ([a-z0-9-]+), as equerry.events.machine_id gives it")
+    facts = _forge_facts_of(data.get("forge_targets"))
     table, table_entry = _gate_table(root, data.get("table", "default"))
     layers = data.get("layers", {})
     if not isinstance(layers, dict) or not all(isinstance(v, dict) for v in layers.values()):
@@ -1085,7 +1090,23 @@ def desk_gate(rootdir: str | Path) -> Gate | None:
     latched, kept_layers = _latch(root, loosest(table, floor=shipped, layers=checked), table_entry, layer_entries)
     floors = [shipped] + [_latched_table(entry) for entry in latched]
     held = tuple((f"latched:{entry['name']}", entry["data"]) for entry in kept_layers)
-    return Gate(table=table, layers=tuple(checked), floor=tuple(floors), writer=writer, held_layers=held)
+    return Gate(table=table, layers=tuple(checked), floor=tuple(floors), writer=writer, held_layers=held, facts=facts, floor_facts=False)
+
+
+def _forge_facts_of(targets: Any) -> Any:
+    """The gate's ``facts`` seam from ``gate.json``'s ``forge_targets`` (``{action: argument}``), or ``None``
+    (the default: no facts are resolved). Each action is a name in the table's own form, each argument a plain
+    name; the forge is asked about the repository in that argument only (:func:`equerry.facts.forge_facts`)."""
+    if targets is None:
+        return None
+    ok = isinstance(targets, dict) and targets and all(
+        isinstance(a, str) and isinstance(v, str) and re.fullmatch(r"[a-z][a-z0-9_]*", a) and re.fullmatch(r"[a-z][a-z0-9_]*", v)
+        for a, v in targets.items())
+    if not ok:
+        raise GateError(f"{GATE_FILE}: forge_targets maps an action to the name of the argument holding its repository")
+    from equerry.facts import DFLT_DESK_CACHE_S, forge_facts
+
+    return forge_facts(targets=targets, cache_s=DFLT_DESK_CACHE_S)
 
 
 _RESET = "to start again, remove this machine's latch (equerry.consent.gate_latch_path(<desk folder>) names it)"

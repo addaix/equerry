@@ -148,3 +148,98 @@ def test_once_a_desk_has_had_a_gate_a_missing_file_is_an_error(root):
         desk_gate(root)
     gate_latch_path(root).rename(gate_latch_path(root).with_suffix(".old"))
     assert desk_gate(root) is None
+
+
+# --- the forge's facts for the desk's gate (#44), off unless gate.json names forge_targets ---------------------------
+
+
+def _forge(monkeypatch, records):
+    import equerry.facts as facts
+
+    calls = []
+
+    def lookup(name, **kw):
+        calls.append(name)
+        return records.get(name)
+
+    monkeypatch.setattr(facts, "gh_lookup", lookup)
+    return calls
+
+
+PRIVATE = {"full_name": "acme/site", "owner": {"login": "Acme"}, "private": True}
+PUBLIC = {"full_name": "acme/open", "owner": {"login": "Acme"}, "private": False}
+
+
+def _comment(repo, key="c", **claimed):
+    return {**ASK, "dedupe_key": key, "action_request": {"action": "comment", "args": {"repo": repo, **claimed}}}
+
+
+def _forge_desk(root, **extra):
+    (root / "consent.yaml").write_text("version: 1\nown_orgs: [acme]\n")
+    _gate_file(root, {"table": "consent.yaml", **extra})
+
+
+def test_without_forge_targets_no_facts_are_resolved(root, monkeypatch):
+    calls = _forge(monkeypatch, {"acme/site": PRIVATE})
+    _forge_desk(root)
+    assert desk_gate(root).facts is None
+    item = tools.submit(_comment("acme/site"), rootdir=str(root))["item"]
+    assert item["consent"]["setting"] != "allowed" and calls == []
+
+
+def test_forge_targets_route_by_the_forges_visibility_not_the_raisers(root, monkeypatch):
+    """A rule on ``visibility`` tightens by what the forge says (the shipped floor still caps any widening)."""
+    _forge(monkeypatch, {"acme/site": PRIVATE, "acme/open": PUBLIC})
+    (root / "consent.yaml").write_text(
+        "version: 1\nrules: [{id: no-public, class: message_person, match: \"args.visibility == 'public'\", setting: 'off'}]\n")
+    _gate_file(root, {"table": "consent.yaml", "forge_targets": {"comment": "repo"}})
+    own = tools.submit(_comment("acme/site", "a"), rootdir=str(root))["item"]
+    assert own["consent"]["setting"] != "off"
+    public = tools.submit(_comment("acme/open", "b", visibility="private"), rootdir=str(root))["item"]
+    assert public["consent"]["setting"] == "off" and public["consent"]["from"] == "consent.yaml#no-public"  # the claim is ignored
+
+
+def test_an_unresolvable_repository_keeps_the_strictest_reading(root, monkeypatch):
+    _forge(monkeypatch, {})
+    (root / "consent.yaml").write_text(
+        "version: 1\nrules: [{id: no-public, class: message_person, match: \"args.visibility == 'public'\", setting: 'off'}]\n")
+    _gate_file(root, {"table": "consent.yaml", "forge_targets": {"comment": "repo"}})
+    item = tools.submit(_comment("acme/missing"), rootdir=str(root))["item"]
+    assert item["consent"]["setting"] != "allowed"  # nobody resolved visibility: the strictest reading
+
+
+def test_the_forge_is_asked_before_the_writer_lock_and_remembered(root, monkeypatch):
+    from equerry import verbs
+
+    calls = _forge(monkeypatch, {"acme/site": PRIVATE})
+    _forge_desk(root, forge_targets={"comment": "repo"})
+    order = []
+    real = verbs._writer
+
+    def watching(desk):
+        order.append(("lock", len(calls)))
+        return real(desk)
+
+    monkeypatch.setattr(verbs, "_writer", watching)
+    tools.submit(_comment("acme/site"), rootdir=str(root))
+    assert order[0] == ("lock", 1)  # already asked when the lock was taken
+    assert calls == ["acme/site"]  # and the verdict inside the lock reused the answer
+
+
+@pytest.mark.parametrize("value", [["comment"], {"comment": ""}, {"comment": 3}, {"": "repo"}, "repo", {"comment": "a b"}])
+def test_a_bad_forge_targets_is_a_gate_error(root, value):
+    _forge_desk(root, forge_targets=value)
+    with pytest.raises(ConsentError, match="forge_targets"):
+        desk_gate(root)
+
+
+def test_adding_forge_targets_cannot_widen_past_the_shipped_table(root, monkeypatch):
+    """The review's blocker: the shipped ``publish_private`` rule reads ``visibility``, so a fact that said
+    private used to widen a publish past the shipped floor and the latch did not notice."""
+    _forge(monkeypatch, {"acme/site": PRIVATE})
+    item = {**ASK, "dedupe_key": "p", "action_request": {"action": "publish_page", "args": {"repo": "acme/site"}}}
+    _gate_file(root, {"table": "default"})
+    before = tools.submit(item, rootdir=str(root))["item"]["consent"]["setting"]
+    _gate_file(root, {"table": "default", "forge_targets": {"publish_page": "repo"}})
+    after = tools.submit({**item, "dedupe_key": "q"}, rootdir=str(root))["item"]["consent"]["setting"]
+    assert before == after != "allowed"

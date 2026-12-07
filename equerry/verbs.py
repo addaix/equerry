@@ -200,6 +200,7 @@ def submit(
     fields.pop("consent", None)  # only the gate writes it, and the store's refusal reads it
     if gate is not None:
         fields = {k: v for k, v in fields.items() if k not in GATE_FIELDS}
+        _warm_facts(gate, fields)
     with _writer(desk):
         for _ in range(MAX_TRIES):
             existing = _open_item(desk, fields)
@@ -214,6 +215,16 @@ def submit(
 
 class NotWriterOfRecord(RuntimeError):
     """A writer-of-record verb was called on a machine the desk does not name as its writer."""
+
+
+def _warm_facts(gate: Gate, item: Mapping[str, Any]) -> None:
+    """Resolve the gate's facts once before the writer lock is taken, so a slow forge never holds it
+    (a facts function that remembers answers, as the desk's does, serves the verdict inside the lock)."""
+    if callable(gate.facts) and getattr(gate.facts, "warmable", False):  # only one that remembers: others are read once
+        try:
+            gate.facts(item)
+        except Exception:  # the verdict inside the lock asks again and reads a failure as "not resolved"
+            pass
 
 
 def _desk_writer(desk: Desk) -> str | None:
@@ -649,6 +660,11 @@ def attempt(desk: Desk, item_id: str, *, by: str, gate: GateArg = FROM_DESK, mac
     if not isinstance(by, str) or not by.strip() or len(by) > MAX_ACTOR:
         raise ValueError(f"by: the actor id of the session about to act (1 to {MAX_ACTOR} characters)")
     gate = _resolve_gate(desk, gate)
+    if gate is not None:
+        try:
+            _warm_facts(gate, desk.items[item_id])  # best effort, off the lock: the verdict inside it reads the answer
+        except (KeyError, ValueError, OSError):
+            pass
     now = now or utc_now()
     log = _log(desk, machine)
     with _writer(desk):
