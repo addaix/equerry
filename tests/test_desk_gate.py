@@ -5,7 +5,7 @@ import json
 import pytest
 
 from equerry import tools
-from equerry.consent import GATE_FILE, GATE_LATCH, MAX_GATE_BYTES, ConsentError, desk_gate
+from equerry.consent import GATE_FILE, GATE_LATCH, MAX_GATE_BYTES, ConsentError, desk_gate, gate_latch_path
 
 ASK = {"title": "Rotate the CI token", "ask": "Rotate it.", "why_now": "It leaks.", "raised_by": "session:ci"}
 
@@ -142,5 +142,8 @@ def test_once_a_desk_has_had_a_gate_a_missing_file_is_an_error(root):
         desk_gate(root)
     with pytest.raises(ValueError):
         tools.submit(_item(), rootdir=str(root))
-    (root / GATE_LATCH).rename(root / "gate.required.bak")  # dropping the gate on purpose: both files go
+    (root / GATE_LATCH).rename(root / "gate.required.bak")  # dropping the gate on purpose: both files go,
+    with pytest.raises(ConsentError, match="missing"):  # and this machine's latch too
+        desk_gate(root)
+    gate_latch_path(root).rename(gate_latch_path(root).with_suffix(".old"))
     assert desk_gate(root) is None

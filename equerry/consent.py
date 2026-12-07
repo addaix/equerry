@@ -33,7 +33,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
+import stat
 import unicodedata
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -826,26 +828,59 @@ def may_act(item: Mapping[str, Any], *, gate: Gate | None = None) -> tuple[bool,
 GATE_FILE = "gate.json"
 #: Written beside it once a gate has been read: from then on a missing ``gate.json`` is an
 #: error, not "no gate" (a sync conflict or a checkout must not silently stop routing).
-#: To drop the desk's gate on purpose, remove both files.
+#: To drop the desk's gate on purpose, remove both files (and this machine's latch).
 GATE_LATCH = "gate.required"
 MAX_GATE_BYTES = 1 << 20  # the gate file and its table: a megabyte is far more than either needs
 _GATE_KEYS = frozenset({"table", "layers"})
 
 
+class GateError(ConsentError):
+    """The desk's gate cannot be used: its message names the fault, never the files' text."""
+
+
+class _FromDesk:
+    def __repr__(self) -> str:
+        return "FROM_DESK"
+
+
+#: The default ``gate`` of the desk's verbs: the gate the desk names (:func:`desk_gate`).
+FROM_DESK = _FromDesk()
+
+
+def gate_latch_path(rootdir: str | Path) -> Path:
+    """This machine's latch for the desk at ``rootdir``, outside the synced desk folder
+    (``$XDG_STATE_HOME/equerry/gates``): it holds the digest of the gate first read here."""
+    state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state").expanduser()
+    key = hashlib.sha256(str(Path(rootdir).expanduser().resolve()).encode("utf-8")).hexdigest()[:24]
+    return state / "equerry" / "gates" / f"{key}.json"
+
+
 def _no_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     keys = [k for k, _ in pairs]
     if len(keys) != len(set(keys)):
-        raise ConsentError(f"{GATE_FILE}: a key appears twice")  # last-wins would silently drop a narrowing
+        raise GateError(f"{GATE_FILE}: a key appears twice")  # last-wins would silently drop a narrowing
     return dict(pairs)
 
 
-def _read_small(path: Path, what: str) -> str:
+def _read_small(path: Path, what: str) -> bytes:
+    """A regular file's bytes, read no further than the cap: a FIFO or a device never hangs a verb."""
     try:
-        if path.stat().st_size > MAX_GATE_BYTES:
-            raise ConsentError(f"{GATE_FILE}: {what} is larger than {MAX_GATE_BYTES} bytes")
-        return path.read_text(encoding="utf-8-sig")
-    except (OSError, UnicodeDecodeError) as exc:
-        raise ConsentError(f"{GATE_FILE}: {what} cannot be read ({type(exc).__name__})") from None
+        if not stat.S_ISREG(path.stat().st_mode):
+            raise GateError(f"{GATE_FILE}: {what} is not a regular file")
+        with path.open("rb") as f:
+            data = f.read(MAX_GATE_BYTES + 1)
+    except OSError as exc:
+        raise GateError(f"{GATE_FILE}: {what} cannot be read ({type(exc).__name__})") from None
+    if len(data) > MAX_GATE_BYTES:
+        raise GateError(f"{GATE_FILE}: {what} is larger than {MAX_GATE_BYTES} bytes")
+    return data
+
+
+def _text(data: bytes, what: str) -> str:
+    try:
+        return data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        raise GateError(f"{GATE_FILE}: {what} is not UTF-8 text") from None
 
 
 def desk_gate(rootdir: str | Path) -> Gate | None:
@@ -854,30 +889,34 @@ def desk_gate(rootdir: str | Path) -> Gate | None:
 
     ``table`` is ``default`` (the shipped table) or a path, relative to the desk folder
     unless absolute (keep it relative on a synced desk); ``layers`` maps a layer's name to
-    its ``{class: setting}`` narrowing, applied in the file's order. Anything that cannot be
-    read or validated raises :class:`ConsentError`, naming the fault, never the file's
-    text: a broken gate never lets items through unrouted.
+    its ``{class: setting}`` narrowing, applied in the file's order. The first gate read on
+    a machine is latched there (:func:`gate_latch_path`, outside the synced folder): a
+    gate that differs later, in ``gate.json`` or its table, is refused until someone
+    removes that latch by hand. Anything that cannot be read, validated or latched raises
+    :class:`GateError`, naming the fault, never the files' text: a broken or replaced gate
+    never lets items through.
     """
     root = Path(rootdir).expanduser()
     path, latch = root / GATE_FILE, root / GATE_LATCH
     if not path.is_symlink() and not path.exists():  # a dangling link is a broken gate, not none
-        if latch.exists():
-            raise ConsentError(f"{GATE_FILE} is missing, but this desk has had a gate ({GATE_LATCH})")
+        if latch.exists() or gate_latch_path(root).exists():
+            raise GateError(f"{GATE_FILE} is missing, but this desk has had a gate ({GATE_LATCH})")
         return None
+    raw = _read_small(path, "the file")
     try:
-        data = json.loads(_read_small(path, "the file"), object_pairs_hook=_no_duplicates)
-    except ConsentError:
+        data = json.loads(_text(raw, "the file"), object_pairs_hook=_no_duplicates)
+    except GateError:
         raise
     except (ValueError, RecursionError):
-        raise ConsentError(f"{GATE_FILE}: not JSON, or nested too deep") from None
+        raise GateError(f"{GATE_FILE}: not JSON, or nested too deep") from None
     if not isinstance(data, dict):
-        raise ConsentError(f"{GATE_FILE}: a JSON object with table and layers")
+        raise GateError(f"{GATE_FILE}: a JSON object with table and layers")
     if set(data) - _GATE_KEYS:
-        raise ConsentError(f"{GATE_FILE}: unknown keys (only table and layers)")
-    table = _gate_table(root, data.get("table", "default"))
+        raise GateError(f"{GATE_FILE}: unknown keys (only table and layers)")
+    table, table_raw = _gate_table(root, data.get("table", "default"))
     layers = data.get("layers", {})
     if not isinstance(layers, dict) or not all(isinstance(v, dict) for v in layers.values()):
-        raise ConsentError(f"{GATE_FILE}: layers maps a name to {{class: setting}}")
+        raise GateError(f"{GATE_FILE}: layers maps a name to {{class: setting}}")
     checked = []
     for n, (name, mapping) in enumerate(layers.items(), 1):
         normal = {}
@@ -886,26 +925,46 @@ def desk_gate(rootdir: str | Path) -> Gate | None:
                 _class_of(cls, "layer")
                 normal[cls] = "off" if value is False else setting_of(value, where="layer")
             except ConsentError:
-                raise ConsentError(f"{GATE_FILE}: layer {n} names an unknown class or setting") from None
+                raise GateError(f"{GATE_FILE}: layer {n} names an unknown class or setting") from None
         checked.append((str(name), normal))
-    if not latch.exists():
-        latch.write_text("This desk routes with gate.json; remove both files to drop the gate.\n", encoding="utf-8")
+    _latch(root, hashlib.sha256(raw + b"\0" + table_raw).hexdigest())
     return Gate(table=table, layers=tuple(checked))
 
 
-def _gate_table(root: Path, ref: Any) -> Table:
+def _latch(root: Path, digest: str) -> None:
+    """Hold this machine to the first gate it read for the desk, and mark the desk gated."""
+    mine = gate_latch_path(root)
+    try:
+        if mine.exists():
+            held = json.loads(_text(_read_small(mine, "this machine's latch"), "this machine's latch"))
+            if not isinstance(held, dict) or held.get("digest") != digest:
+                raise GateError(f"{GATE_FILE}: the gate changed since this machine latched it; "
+                                "to accept the new gate, remove this machine's latch (equerry.consent.gate_latch_path)")
+        else:
+            mine.parent.mkdir(parents=True, exist_ok=True)
+            mine.write_text(json.dumps({"digest": digest}) + "\n", encoding="utf-8")
+        latch = root / GATE_LATCH
+        if not latch.exists():
+            latch.write_text("This desk routes with gate.json; remove both files to drop the gate.\n", encoding="utf-8")
+    except GateError:
+        raise
+    except (OSError, ValueError) as exc:
+        raise GateError(f"{GATE_FILE}: the gate cannot be latched ({type(exc).__name__})") from None
+
+
+def _gate_table(root: Path, ref: Any) -> tuple[Table, bytes]:
     if not isinstance(ref, str) or not ref:
-        raise ConsentError(f"{GATE_FILE}: table is 'default' or a path")
+        raise GateError(f"{GATE_FILE}: table is 'default' or a path")
     if ref == "default":
-        return default_table()
+        return default_table(), b"default"
     try:
         path = Path(ref).expanduser()
         path = path if path.is_absolute() else root / path
-        text = _read_small(path, "its table")
-        return table_from(read_yaml(text), source=path.name, base=default_table())
-    except ConsentError as exc:
-        if str(exc).startswith(GATE_FILE):
-            raise
-        raise ConsentError(f"{GATE_FILE}: its table is invalid") from None
+        raw = _read_small(path, "its table")
+        return table_from(read_yaml(_text(raw, "its table")), source=path.name, base=default_table()), raw
+    except GateError:
+        raise
+    except ConsentError:
+        raise GateError(f"{GATE_FILE}: its table is invalid") from None
     except (ValueError, RuntimeError, RecursionError, yaml.YAMLError) as exc:
-        raise ConsentError(f"{GATE_FILE}: its table cannot be read ({type(exc).__name__})") from None
+        raise GateError(f"{GATE_FILE}: its table cannot be read ({type(exc).__name__})") from None
