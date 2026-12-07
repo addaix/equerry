@@ -55,7 +55,7 @@ from equerry.consent import bound as consent_bound
 from equerry.consent import act_refusal, binding
 from equerry.consent import routed_data as consent_routed_data
 from equerry.contract import errors, validate
-from equerry.events import EventLog, cloudevent, utc_now
+from equerry.events import EventLog, cloudevent, machine_id, utc_now
 from equerry.store import CreateOnceFiles, Desk, KeyConflict, WriteConflict, file_name
 
 PRINCIPAL_SURFACES = frozenset({"tap", "push_action", "voice", "terminal"})
@@ -577,11 +577,13 @@ def attempt(desk: Desk, item_id: str, *, by: str, gate: Gate | None = FROM_DESK,
             now: str | None = None) -> dict[str, Any]:
     """Claim an item's action before performing it: the one place that hands it out.
 
-    Under the writer lock: checks :func:`equerry.consent.act_refusal` (``gate`` judges an
-    item it never routed, and an edit's new args; default: the shipped table), then claims
-    the item's revision for ``by`` (create-once: another actor's claim is refused; the same
-    actor asking again gets the same answer). Perform exactly the returned ``action``,
-    nothing read from the item afterwards. A no is logged as ``equerry.item.refused``.
+    On the desk's writer of record (a gate naming a ``writer`` refuses it anywhere else),
+    under the writer lock: checks :func:`equerry.consent.act_refusal` (``gate``, default
+    the desk's, else the shipped table, judges the item now as well as its stored verdict,
+    and an edit's new args), then claims the action for ``by``: create-once per item,
+    action and args, so it goes out once, whoever asks and at whatever revision; ask again
+    and it is refused. Perform exactly the returned ``action``, nothing read from the
+    item afterwards. A no is logged as ``equerry.item.refused``.
 
     Returns ``{'ok', 'reason', 'action', 'events'}``.
     """
@@ -596,19 +598,25 @@ def attempt(desk: Desk, item_id: str, *, by: str, gate: Gate | None = FROM_DESK,
         except (KeyError, ValueError, OSError):
             item = None
         action = None
-        if not isinstance(item, dict):
+        here = machine_id(machine)
+        if gate is not None and gate.writer and here != gate.writer:
+            refusal = ("not_allowed", f"actions are handed out on the desk's writer of record ({gate.writer}), not {here}")
+        elif not isinstance(item, dict):
             refusal = ("not_allowed", "no such item")
         else:
             refusal = act_refusal(item, gate=gate)
             if refusal is None:
                 action, refusal = _handed_action(desk, item, gate)
         if refusal is None:
-            digest = binding(action)["args_sha256"]
-            claim = {"item": item["id"], "revision": item["revision"], "by": by, "action": action["action"], "args_sha256": digest}
+            bound_to = binding(action)
+            key = f"{item['id']}#" + hashlib.sha256(json.dumps(bound_to, sort_keys=True).encode("utf-8")).hexdigest()[:32]
+            claim = {"item": item["id"], "revision": item["revision"], "by": by, "machine": here, "at": now, **bound_to}
             try:
-                CreateOnceFiles(desk.rootdir / CLAIMS).add(f"{item['id']}@{item['revision']}", claim)
+                created = CreateOnceFiles(desk.rootdir / CLAIMS).add(key, claim)
             except KeyConflict:
-                refusal = ("not_allowed", "another actor has claimed this action")
+                created = False
+            if not created:  # whoever asks, and at whatever revision: this action with these args went out once
+                refusal = ("not_allowed", "this action with these args was already handed out")
         if refusal is None:
             return {"ok": True, "reason": "", "action": action, "events": []}
     reason, detail = refusal
