@@ -52,6 +52,7 @@ from dol.atomic import file_lock
 
 from equerry.consent import ACTING_RESPONSES, GATE_FIELDS, ConsentError, Gate, default_responses
 from equerry.consent import bound as consent_bound
+from equerry.consent import act_refusal
 from equerry.consent import routed_data as consent_routed_data
 from equerry.contract import errors, validate
 from equerry.events import EventLog, cloudevent, utc_now
@@ -534,3 +535,32 @@ def respond(desk: Desk, invocation: Mapping[str, Any], *, machine: str | None = 
 
 
 __all__ = ["submit", "record", "apply", "respond", "reindex", "idempotency_key", "PRINCIPAL_SURFACES"]
+
+
+def attempt(desk: Desk, item_id: str, *, by: str, machine: str | None = None, now: str | None = None,
+            require_routed: bool = False) -> dict[str, Any]:
+    """Ask, before acting, whether ``by`` may perform the item's action now
+    (:func:`equerry.consent.act_refusal`); a no is logged as ``equerry.item.refused``.
+
+    The same refused attempt again is the same event (it is read once). Returns
+    ``{'ok', 'reason', 'events'}``.
+    """
+    try:
+        item = desk.items[item_id]
+    except (KeyError, ValueError, OSError):
+        item = None
+    if not isinstance(item, dict):
+        refusal = ("not_allowed", "no such item")
+    else:
+        refusal = act_refusal(item, require_routed=require_routed)
+    if refusal is None:
+        return {"ok": True, "reason": "", "events": []}
+    reason, detail = refusal
+    log = _log(desk, machine)
+    revision = item.get("revision") if isinstance(item, dict) else 0
+    digest = hashlib.sha256(json.dumps([reason, detail, by]).encode("utf-8")).hexdigest()[:12]
+    event = cloudevent("equerry.item.refused", {"reason": reason, "by": by, "detail": detail},
+                       source=log.source, subject=item_id, id=f"refused-act-{item_id}-{revision}-{digest}",
+                       time=now or utc_now())
+    log.append(event)
+    return {"ok": False, "reason": detail, "events": [event]}
