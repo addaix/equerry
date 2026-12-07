@@ -756,3 +756,56 @@ def bound(consent: Mapping[str, Any], action_request: Any) -> bool:
     if not isinstance(action_request, Mapping) or not action_request.get("action"):
         return False
     return all(consent.get(k) == v for k, v in binding(action_request).items())
+
+
+#: The settings under which an accepted action may be performed.
+_PERFORMABLE = frozenset({"allowed", "ask_first"})
+
+
+def act_refusal(item: Mapping[str, Any], *, gate: Gate | None = None) -> tuple[str, str] | None:
+    """Why an agent may not perform ``item``'s ``action_request`` now, as ``(reason,
+    detail)`` with a refusal reason of the contract, or ``None`` when it may.
+
+    It may when the item is ``working`` because the principal accepted or edited its
+    current revision, and the verdict is performable: the gate's, bound to the current
+    ``action_request``, or, for an item the gate never routed, ``gate``'s verdict now
+    (default: the shipped table), so an ``off`` action is refused whoever routed it or not.
+    (An edit's new args are checked by :func:`equerry.verbs.attempt`, which reads them.)
+    """
+    state = item.get("state")
+    if state != "working":
+        return "not_allowed", f"the item is {state}, not handed to an agent"
+    last = item.get("last_response") if isinstance(item.get("last_response"), Mapping) else {}
+    if last.get("type") not in ACTING_RESPONSES:
+        return "not_allowed", f"the principal answered {last.get('type')}, which hands over no action"
+    if last.get("revision") != item.get("revision"):
+        return "not_allowed", "the answer was to an earlier revision"
+    request = item.get("action_request")
+    if not isinstance(request, Mapping) or not request.get("action"):
+        return "not_allowed", "the item has no action"
+    if "consent" not in item:
+        return _performable((gate or Gate()).verdict(item), item)
+    verdict = item["consent"]
+    if not isinstance(verdict, Mapping) or verdict.get("setting") not in _PERFORMABLE:
+        return "off_by_consent", f"{item.get('action_class', 'its class')} is off or unreadable: no agent performs it"
+    if not bound(verdict, request):
+        return "off_by_consent", "the action changed since the gate routed it"
+    return None
+
+
+def _performable(verdict: Verdict | None, item: Mapping[str, Any]) -> tuple[str, str] | None:
+    if verdict is None or verdict.setting in _PERFORMABLE:
+        return None
+    return "off_by_consent", f"{verdict.action_class} is off: no agent performs it"
+
+
+def may_act(item: Mapping[str, Any], *, gate: Gate | None = None) -> tuple[bool, str]:
+    """Whether an agent may perform ``item``'s action now, and why not
+    (:func:`act_refusal`). Acting sessions call :func:`equerry.verbs.attempt`, which also
+    reads an edit's args, claims the action once and hands out exactly what to perform.
+
+    >>> may_act({"state": "input-required"})
+    (False, 'the item is input-required, not handed to an agent')
+    """
+    refusal = act_refusal(item, gate=gate)
+    return (refusal is None, refusal[1] if refusal else "")

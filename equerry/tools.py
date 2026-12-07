@@ -189,4 +189,11 @@ def team_roster(root: str = ".", *, team: str = "") -> list[dict[str, Any]]:
     return teams.roster(root, team=team)
 
 
-TOOLS = [validate_file, kinds, list_items, get_item, submit, record, apply, respond, decision_stats, team_log, team_roster, consent_decide]
+def attempt(item_id: str, *, by: str, rootdir: str = "", machine: str = "") -> dict[str, Any]:
+    """Claim an item's action before performing it: ``{ok, reason, action}``. Perform
+    exactly ``action`` and only on ``ok``; the command exits nonzero on a refusal, which
+    is logged on the desk. See :func:`equerry.verbs.attempt`."""
+    out = verbs.attempt(mk_desk(rootdir or None), item_id, by=by, machine=machine or None)
+    return {"ok": out["ok"], "reason": out["reason"], "action": out["action"]}
+
+TOOLS = [validate_file, kinds, list_items, get_item, submit, record, apply, respond, attempt, decision_stats, team_log, team_roster, consent_decide]
