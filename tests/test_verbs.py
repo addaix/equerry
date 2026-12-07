@@ -327,3 +327,31 @@ def test_a_resubmission_with_a_new_remind_at_sets_it(desk):
     _raise(desk)
     again = _raise(desk, ask="A different ask.", remind_at="2026-11-12T08:00:00Z")
     assert again["item"]["remind_at"] == "2026-11-12T08:00:00Z"
+
+
+def test_ignore_may_say_why_and_only_with_a_known_reason(desk):
+    item = _raise(desk)["item"]
+    with pytest.raises(ValueError, match="not_for_me"):
+        record(desk, _answer(item, "ignore", args={"reason": "whatever"}))
+    assert not list(desk.responses)  # nothing recorded
+    out = record(desk, _answer(item, "ignore", args={"reason": "not_for_me"}))
+    assert out["created"] and out["invocation"]["args"] == {"reason": "not_for_me"}
+    assert idempotency_key(item["id"], 1, "ignore", {"reason": "not_for_me"}) != idempotency_key(item["id"], 1, "ignore")
+
+
+
+@pytest.mark.parametrize("args", [{"reason": None}, {"reason": "not_for_me", "x": 1}, {"x": 1}])
+def test_ignore_takes_nothing_but_a_known_reason(desk, args):
+    item = _raise(desk)["item"]
+    with pytest.raises(ValueError, match="ignore: args"):
+        record(desk, _answer(item, "ignore", args=args))
+
+
+def test_a_stored_dismissal_with_a_bad_reason_is_refused_when_applied(desk):
+    item = _raise(desk)["item"]
+    inv = _answer(item, "ignore", args={"reason": "spam"})
+    inv["idempotency_key"] = idempotency_key(item["id"], 1, "ignore", {"reason": "spam"})
+    desk.responses.add(inv["idempotency_key"], inv)  # as a sync from a machine on older code would
+    apply(desk, machine="m1")
+    assert desk.items[item["id"]]["state"] == "input-required"
+    assert any(e["type"] == "equerry.item.refused" and e["data"]["reason"] == "not_allowed" for e in _events(desk))

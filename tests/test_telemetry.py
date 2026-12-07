@@ -48,7 +48,7 @@ def test_stats_by_class_and_surface_and_only_the_principals_answers(desk):
     stats = decision_stats(rows)
     assert stats["answered"] == 3 and stats["by_others"] == 0 and stats["latency_unknown"] == 0
     assert decision_stats([*rows, {**rows[0], "by": "session:other"}])["by_others"] == 1
-    assert stats["by_class"]["reversible"] == {"answered": 1, "put_off": 0, "verbs": {"accept": 1}, "accept_rate": 1.0,
+    assert stats["by_class"]["reversible"] == {"answered": 1, "put_off": 0, "verbs": {"accept": 1}, "accept_rate": 1.0, "not_for_me": 0, "precision": None,
                                                "median_latency_s": 3.0, "quick_share": 1.0, "latency_unknown": 0}
     assert stats["by_class"]["publish"]["accept_rate"] == 0.0
     assert stats["by_class"]["unclassified"]["answered"] == 1
@@ -143,3 +143,31 @@ def test_runs_follow_moments_not_text():
     from equerry.telemetry import _moment
     ordered = sorted(rows, key=lambda r: _moment(r["answered_at"]))
     assert longest_accept_run(ordered) == 2
+
+
+def test_a_dismissal_that_says_not_for_me_is_counted_apart_and_gives_the_precision(desk):
+    items = [_item(desk, k, "2026-12-06T09:00:00Z") for k in "abcd"]
+    _answer(desk, items[0], "accept", "2026-12-06T09:00:10Z")
+    _answer(desk, items[1], "ignore", "2026-12-06T09:00:20Z")  # a dismissal: it was for me, I just do not act
+    _answer(desk, items[2], "ignore", "2026-12-06T09:00:30Z", args={"reason": "not_for_me"})
+    _answer(desk, items[3], "later", "2026-12-06T09:00:40Z", until="on_change")
+    assert [r["reason"] for r in decisions(read_log(desk))] == [None, None, "not_for_me", None]
+    stats = decision_stats(decisions(read_log(desk)))
+    assert stats["not_for_me"] == 1 and stats["answered"] == 3 and stats["precision"] == 0.667  # a later decides nothing
+
+
+def test_precision_is_unknown_without_answers(desk):
+    assert decision_stats([])["precision"] is None and decision_stats([])["not_for_me"] == 0
+
+
+def test_precision_is_unknown_until_some_answer_carries_the_label(desk):
+    item = _item(desk, "a", "2026-12-06T09:00:00Z")
+    _answer(desk, item, "accept", "2026-12-06T09:00:10Z")
+    stats = decision_stats(decisions(read_log(desk)))
+    assert stats["answered"] == 1 and stats["precision"] is None  # 1.0 here would measure nothing
+
+
+def test_a_reason_is_read_only_from_a_dismissal(desk):
+    item = _item(desk, "a", "2026-12-06T09:00:00Z")
+    _answer(desk, item, "accept", "2026-12-06T09:00:10Z", args={"reason": "zzz"})
+    assert [r["reason"] for r in decisions(read_log(desk))] == [None]

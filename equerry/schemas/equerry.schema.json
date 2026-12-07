@@ -1375,7 +1375,7 @@
         },
         "args": {
           "type": "object",
-          "description": "edit: the edited action args; accept: optional chosen option {option}."
+          "description": "edit: the edited action args; accept: optional chosen option {option}; ignore: optional {reason: not_for_me} and nothing else, which says the item should never have reached the principal."
         },
         "text": {
           "type": "string",

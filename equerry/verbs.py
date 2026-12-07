@@ -66,6 +66,9 @@ DECISION_FIELDS = ("ask", "decision", "action_request", "action_class")
 UNREADABLE_GRACE_S = 3600  # a response file unreadable for longer than this is refused, not awaited
 STORE_FIELDS = ("id", "revision", "state", "created", "updated", "last_response", "attention")
 PRINCIPAL_FIELDS = ("remind_at",)  # the principal's later sets it; a raiser's value counts on creation and revision
+#: Why a dismissal: ``ignore`` with ``args: {reason}``. ``not_for_me`` says the item should never have been
+#: put before the principal, which is what the brief's needs-you precision counts (a plain dismissal does not).
+IGNORE_REASONS = ("not_for_me",)
 ANSWER_FIELDS = ("item", "revision", "verb", "args", "text", "until")  # what the key is made of
 SUBMIT_STATES = ("submitted", "input-required")
 ASKING_STATES = frozenset({"input-required", "working"})  # a revision asks the principal again
@@ -340,6 +343,16 @@ def _merge(desk, fields, state, current, version, log, now, gate=None):
     return {"item": merged, "created": False, "revised": True, "events": events}
 
 
+def _ignore_problem(inv: Mapping[str, Any]) -> str:
+    """What is wrong with a dismissal's ``args`` (only ``{reason: not_for_me}`` or nothing), else ``""``."""
+    if inv.get("verb") != "ignore":
+        return ""
+    args = inv.get("args") or {}
+    if not isinstance(args, Mapping) or set(args) - {"reason"} or ("reason" in args and args["reason"] not in IGNORE_REASONS):
+        return f"ignore: args is empty or {{reason: one of {', '.join(IGNORE_REASONS)}}}"
+    return ""
+
+
 def record(desk: Desk, invocation: Mapping[str, Any], *, machine: str | None = None, now: str | None = None) -> dict[str, Any]:
     """Record a response from a principal surface, create-once, on any machine.
 
@@ -357,6 +370,8 @@ def record(desk: Desk, invocation: Mapping[str, Any], *, machine: str | None = N
     validate(inv, "VerbInvocation")
     if not inv.get("item"):
         raise ValueError("a response names its item")
+    if problem := _ignore_problem(inv):
+        raise ValueError(problem)
     key = inv["idempotency_key"]
     try:
         return {"key": key, "created": desk.responses.add(key, inv), "refused": None, "invocation": inv}
@@ -425,6 +440,8 @@ def _refusal(item: Mapping[str, Any] | None, inv: Mapping[str, Any], gate: Gate 
         return "off_by_consent", off
     if inv["verb"] not in item.get("allowed_responses", ["accept", "edit", "respond", "ignore", "later"]):
         return "not_allowed", f"{inv['verb']} is not allowed on this item"
+    if problem := _ignore_problem(inv):  # a file that did not come through record (an older machine's sync)
+        return "not_allowed", problem
     if item["state"] not in AWAITING:
         return "not_allowed", f"the item is {item['state']}"
     if inv["revision"] != item["revision"]:
