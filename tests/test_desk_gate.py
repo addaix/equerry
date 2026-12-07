@@ -80,7 +80,8 @@ def test_attempt_judges_with_the_desks_gate(root):
     item = tools.submit(_item("o", "open_pr"), rootdir=str(root), state="input-required")["item"]  # no gate yet: unrouted
     tools.respond({"item": item["id"], "verb": "accept", "revision": 1, "by": "principal", "surface": "tap"},
                   rootdir=str(root))
-    _gate_file(root, {"layers": {"host": {"reversible": "off"}}})
+    from equerry.events import machine_id
+    _gate_file(root, {"layers": {"host": {"reversible": "off"}}, "writer": machine_id(None)})
     out = tools.attempt(item["id"], by="session:dev", rootdir=str(root))
     assert not out["ok"] and "off" in out["reason"]
     _gate_file(root, "{broken")
