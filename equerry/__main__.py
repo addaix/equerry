@@ -1,6 +1,32 @@
-"""Command line: ``python -m equerry validate-file <path> [--kind Item]``, ``python -m equerry kinds``."""
+"""Command line: ``python -m equerry validate-file <path> [--kind Item]``, ``python -m equerry kinds``.
+
+An argument the tool types as an object (``submit``'s item, ``record``'s and
+``respond``'s invocation) is given as JSON text: ``python -m equerry submit '{"title": "x"}'``."""
 
 from __future__ import annotations
+
+
+def json_object(text: str) -> dict:
+    """A command-line argument that must be a JSON object: parsed, or a usage error that
+    never echoes the text (it may hold anything the caller pasted)."""
+    import argparse
+    import json
+
+    try:
+        value = json.loads(text)
+    except (ValueError, RecursionError):
+        raise argparse.ArgumentTypeError("not JSON; give a JSON object") from None
+    if not isinstance(value, dict):
+        raise argparse.ArgumentTypeError(f"a JSON object, not a JSON {type(value).__name__}")
+    return value
+
+
+def decode_hint(param, hint):
+    """cw's decode seam for the tools: a parameter typed ``dict`` takes a JSON object; any
+    other hint infers nothing, so its token reaches the tool as text, as before."""
+    import typing
+
+    return {"type": json_object} if hint is dict or typing.get_origin(hint) is dict else {}
 
 
 #: Subcommands whose ``{"ok": false}`` exits nonzero, so ``attempt ... && act`` never acts on a refusal.
@@ -11,6 +37,8 @@ REFUSED_EXIT = 3
 def main(argv=None) -> int:
     """Dispatch the functions of :mod:`equerry.tools` as subcommands, printing JSON."""
     import sys
+
+    import dataclasses
 
     import cw
     from cw.egress import json_egress
@@ -24,7 +52,8 @@ def main(argv=None) -> int:
         seen.append(result)
         return json_egress(result, *args, **kwargs)
 
-    code = cw.dispatch(TOOLS, argv, egress=egress)
+    convention = dataclasses.replace(cw.dispatch.__kwdefaults__["convention"], resolve_hints=True, decode=decode_hint)
+    code = cw.dispatch(TOOLS, argv, convention=convention, egress=egress)
     refused = argv[:1] and argv[0] in REFUSING and seen and isinstance(seen[-1], dict) and seen[-1].get("ok") is False
     return REFUSED_EXIT if (not code and refused) else code
 
