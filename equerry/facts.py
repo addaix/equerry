@@ -21,6 +21,7 @@ from __future__ import annotations
 import json
 import re
 import subprocess
+import time
 from collections.abc import Callable, Mapping
 from typing import Any
 
@@ -77,7 +78,12 @@ def repo_facts(repo: Any, *, lookup: Lookup | None = None) -> dict[str, str]:
     return {k: v for k, v in facts.items() if isinstance(v, str) and v}
 
 
-def forge_facts(*, targets: Mapping[str, str], lookup: Lookup | None = None) -> Callable[[Mapping[str, Any]], dict[str, str]]:
+#: How long a desk's gate remembers what the forge said about a repository (seconds).
+DFLT_DESK_CACHE_S = 300
+
+
+def forge_facts(*, targets: Mapping[str, str], lookup: Lookup | None = None, cache_s: float = 0,
+                clock: Callable[[], float] = time.monotonic) -> Callable[[Mapping[str, Any]], dict[str, str]]:
     """The ``facts`` seam of :class:`equerry.consent.Gate`: the forge's facts about the repository an
     action targets. ``targets`` maps each action to the one argument that holds its target repository
     (``{"comment": "repo", "publish_page": "source_repo"}``); an action it does not list gets no facts.
@@ -86,13 +92,24 @@ def forge_facts(*, targets: Mapping[str, str], lookup: Lookup | None = None) -> 
     it supplies would let it name an own private repository on an action aimed elsewhere and widen the
     verdict. Naming the argument is the contract that the code which performs the action takes its
     target from that same argument. It runs ``gh`` once per call, so a host resolves facts before it
-    takes the desk's writer lock (or caches them per item revision), never inside it."""
+    takes the desk's writer lock (or caches them), never inside it. ``cache_s`` (default 0: none) remembers
+    an answer that long, an unresolved one included (so a forge that timed out is not asked again inside the
+    lock it was warmed before)."""
+    seen: dict[str, tuple[float, dict[str, str]]] = {}
+
     def facts(item: Mapping[str, Any]) -> dict[str, str]:
         request = item.get("action_request")
         if not isinstance(request, Mapping):
             return {}
         arg = targets.get(request.get("action"))
         args = request.get("args")
-        return repo_facts(args.get(arg) if arg and isinstance(args, Mapping) else None, lookup=lookup)
+        repo = args.get(arg) if arg and isinstance(args, Mapping) else None
+        if cache_s > 0 and isinstance(repo, str) and repo in seen and clock() - seen[repo][0] < cache_s:
+            return dict(seen[repo][1])
+        got = repo_facts(repo, lookup=lookup)
+        if cache_s > 0 and isinstance(repo, str):
+            seen[repo] = (clock(), got)  # a failure too: a slow forge is not asked again within the call it failed in
+        return got
 
+    facts.warmable = cache_s > 0  # safe to call before a lock: the verdict inside it reads the remembered answer
     return facts

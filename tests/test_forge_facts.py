@@ -117,3 +117,32 @@ def test_only_the_argument_an_action_names_as_its_target_is_looked_up():
 def test_the_targets_map_is_required():
     with pytest.raises(TypeError):
         forge_facts(lookup=lookup)
+
+
+def test_a_cache_answers_a_repeat_within_its_time_failures_included():
+    calls, now = [], [100.0]
+
+    def counting(name):
+        calls.append(name)
+        return REPOS.get(name)
+
+    facts = forge_facts(targets=TARGETS, lookup=counting, cache_s=60, clock=lambda: now[0])
+    item = {"action_request": {"action": "comment", "args": {"repo": "acme/site"}}}
+    assert facts(item) == facts(item) and calls == ["acme/site"]
+    now[0] += 61
+    facts(item)
+    assert calls == ["acme/site", "acme/site"]  # expired: asked again
+    missing = {"action_request": {"action": "comment", "args": {"repo": "acme/missing"}}}
+    facts(missing), facts(missing)
+    assert calls.count("acme/missing") == 1  # a failure is remembered too: not asked again inside the same call
+    now[0] += 61
+    facts(missing)
+    assert calls.count("acme/missing") == 2
+
+
+def test_no_cache_by_default():
+    calls = []
+    facts = forge_facts(targets=TARGETS, lookup=lambda n: calls.append(n) or REPOS.get(n))
+    item = {"action_request": {"action": "comment", "args": {"repo": "acme/site"}}}
+    facts(item), facts(item)
+    assert len(calls) == 2
