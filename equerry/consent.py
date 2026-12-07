@@ -129,13 +129,22 @@ class Condition:
         return _evaluate(self.tree, namespace)
 
 
+class ConditionError(ConsentError):
+    """A condition that cannot be parsed. Its message quotes the condition (for a caller
+    parsing its own text); ``reason`` says what is wrong without quoting anything."""
+
+    def __init__(self, message: str, reason: str):
+        super().__init__(message)
+        self.reason = reason
+
+
 def _tokenize(text: str) -> list[tuple[str, str]]:
     out, at = [], 0
     text = text.rstrip()
     while at < len(text):
         found = _TOKENS.match(text, at)
         if not found or found.end() == at:
-            raise ConsentError(f"cannot read the condition {text!r} at {text[at:]!r}")
+            raise ConditionError(f"cannot read the condition {text!r} at {text[at:]!r}", "a character it cannot read")
         kind = found.lastgroup
         out.append((kind, found.group(kind)))
         at = found.end()
@@ -151,7 +160,7 @@ def parse(text: str) -> Condition:
     >>> parse("args.x is 1")
     Traceback (most recent call last):
     ...
-    equerry.consent.ConsentError: the condition 'args.x is 1' needs ==, !=, in or not in after args.x
+    equerry.consent.ConditionError: the condition 'args.x is 1' needs ==, !=, in or not in after args.x
     """
     tokens = _tokenize(str(text))
     at = 0
@@ -162,7 +171,7 @@ def parse(text: str) -> Condition:
     def take() -> tuple[str, str]:
         nonlocal at
         if at >= len(tokens):
-            raise ConsentError(f"the condition {text!r} ends too soon")
+            raise ConditionError(f"the condition {text!r} ends too soon", "it ends too soon")
         at += 1
         return tokens[at - 1]
 
@@ -178,17 +187,20 @@ def parse(text: str) -> Condition:
             while peek() != ("op", "]"):
                 k, v = take()
                 if k not in ("str", "num"):
-                    raise ConsentError(f"the condition {text!r}: a list holds only quoted strings or numbers")
+                    raise ConditionError(f"the condition {text!r}: a list holds only quoted strings or numbers",
+                                         "a list holds only quoted strings or numbers")
                 items.append(literal(k, v))
                 if peek() == ("op", ","):
                     take()
                 elif peek() != ("op", "]"):
-                    raise ConsentError(f"the condition {text!r}: a list needs commas between its items")
+                    raise ConditionError(f"the condition {text!r}: a list needs commas between its items",
+                                         "a list needs commas between its items")
             take()
             return ("lit", tuple(items))
         if kind == "word" and value not in _KEYWORDS:
             return ("name", tuple(value.split(".")))
-        raise ConsentError(f"the condition {text!r}: expected a name, a quoted string, a number or a list, got {value!r}")
+        raise ConditionError(f"the condition {text!r}: expected a name, a quoted string, a number or a list, got {value!r}",
+                             "expected a name, a quoted string, a number or a list")
 
     def comparison() -> tuple[Any, ...]:
         left = operand()
@@ -200,7 +212,8 @@ def parse(text: str) -> Condition:
             op = "not in"
         else:
             name = ".".join(left[1]) if left[0] == "name" else repr(left[1])
-            raise ConsentError(f"the condition {text!r} needs ==, !=, in or not in after {name}")
+            raise ConditionError(f"the condition {text!r} needs ==, !=, in or not in after {name}",
+                                 "a comparison needs ==, !=, in or not in")
         return ("cmp", op, left, operand())
 
     def joined(word: str, part) -> tuple[Any, ...]:
@@ -212,7 +225,8 @@ def parse(text: str) -> Condition:
 
     tree = joined("or", lambda: joined("and", comparison))
     if at != len(tokens):
-        raise ConsentError(f"the condition {text!r} has something left over: {' '.join(v for _, v in tokens[at:])!r}")
+        raise ConditionError(f"the condition {text!r} has something left over: {' '.join(v for _, v in tokens[at:])!r}",
+                             "something is left over after it")
     return Condition(str(text), tree, _count(tree), frozenset(_names(tree)))
 
 
@@ -341,9 +355,9 @@ def _only_facts(condition: Condition, facts: frozenset[str], where: str) -> None
 
 def _unique(entries: Sequence[Mapping[str, Any]], where: str) -> None:
     seen: set[str] = set()
-    for entry in entries:
+    for i, entry in enumerate(entries):
         if entry["id"] in seen:
-            raise ConsentError(f"{where}: the id {entry['id']!r} is used twice")
+            raise ConsentError(f"{where}[{i}]: its id is used twice")  # by position, never the id: #70
         seen.add(entry["id"])
 
 
@@ -361,9 +375,10 @@ def _condition(text: Any, where: str) -> "Condition":
     text = str(text)
     try:
         return parse(text)
-    except ConsentError as e:  # keep the parser's reason, cut what it quotes
-        why = re.split(r"(?:,? got|:| at) '", str(e).replace(f" {text!r}", ""))[0]
-        raise ConsentError(f"{where}: cannot be read as a condition ({why})") from None
+    except ConditionError as e:  # its fixed reason, never its message, which quotes the text
+        raise ConsentError(f"{where}: cannot be read as a condition ({e.reason})") from None
+    except (ConsentError, RecursionError):
+        raise ConsentError(f"{where}: cannot be read as a condition") from None
 
 
 def table_from(data: Mapping[str, Any], *, source: str = "default", base: Table | None = None) -> Table:
@@ -408,10 +423,10 @@ def table_from(data: Mapping[str, Any], *, source: str = "default", base: Table 
     if "classify" in data and not classify:
         raise ConsentError(f"{source} classify: empty; leave the key out to keep the default classification")
     closed: set[str] = set()
-    for entry in classify:
+    for i, entry in enumerate(classify):
         if entry["action"] in closed:
-            raise ConsentError(f"{source} classify: {entry['id']!r} comes after an unconditioned rule for "
-                               f"{entry['action']!r}, so it could never apply")
+            raise ConsentError(f"{source} classify[{i}]: comes after an unconditioned rule for the same action, "
+                               "so it could never apply")
         if "when" not in entry:
             closed.add(entry["action"])
     if "classify" not in data and base is not None:
@@ -447,6 +462,15 @@ def _day(value: Any, where: str) -> date | None:
         raise ConsentError(f"{where}: not a date (YYYY-MM-DD)") from None  # no value: #63
 
 
+_YAML_FAULTS = {
+    "ScannerError": "a token that cannot be read",
+    "ParserError": "a structure that does not parse",
+    "ComposerError": "an alias or anchor that cannot be resolved",
+    "ConstructorError": "a value that cannot be built",
+    "ReaderError": "a character that cannot be read",
+}
+
+
 class _UniqueKeyLoader(yaml.SafeLoader):
     """A safe loader that refuses a key given twice, which YAML would silently keep last."""
 
@@ -469,7 +493,7 @@ def read_yaml(text: str) -> Any:
     except yaml.YAMLError as exc:
         # The reason and the place, never the line itself: a table path may be any file the caller names.
         mark = getattr(exc, "problem_mark", None)
-        why = getattr(exc, "problem", None) or "not valid YAML"
+        why = _YAML_FAULTS.get(type(exc).__name__, "not valid YAML")  # a fixed text: PyYAML's quotes the file (#70)
         raise ConsentError(f"cannot read the table: {why}" + (f" (line {mark.line + 1}, column {mark.column + 1})" if mark else "")) from None
 
 
