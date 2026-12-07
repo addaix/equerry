@@ -149,3 +149,13 @@ def test_the_command_prints_the_verdict(capsys):
     assert main(["consent-decide", "open_pr", "--layers", '{"letter:legal": {"reversible": "ask_first"}}']) == 0
     out = json.loads(capsys.readouterr().out)
     assert out["ok"] and out["setting"] == "ask_first" and out["from"] == "letter:legal"
+
+
+@pytest.mark.parametrize("text", [
+    "version: sk-secretVVV\n", "version: 1\nclasses: {reversible: sk-secret789}\n"])
+def test_a_bad_table_is_refused_without_its_values(tmp_path, text):
+    """The error names the field, never what the file holds there (#63)."""
+    table = tmp_path / "t.yaml"
+    table.write_text(text)
+    out = tools.consent_decide("open_pr", table=str(table))
+    assert out["ok"] is False and "sk-secret" not in out["error"]

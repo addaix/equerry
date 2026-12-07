@@ -229,3 +229,17 @@ def test_a_gate_that_fails_writes_nothing(desk):
     with pytest.raises(RuntimeError):
         _submit(desk, gate=Gate(facts=boom))
     assert list(desk.items) == [] and list(EventLog(desk.rootdir / "events", machine="m1").read()) == []
+
+
+def test_an_item_resubmitted_without_its_action_can_be_accepted(desk):
+    """An ask-only resubmission leaves nothing to perform, so the old verdict no longer
+    binds anything (#63); an off verdict still refuses accept."""
+    _submit(desk, "open_pr", gate=Gate())
+    item = _submit(desk, None)["item"]
+    assert item.get("action_request") is None and "consent" in item
+    events = respond(desk, _answer(item), machine="m1", now=NOW)["events"]
+    assert "refused" not in _types(events)
+    _submit(desk, key="off", gate=Gate())
+    off = _submit(desk, None, key="off")["item"]
+    [event] = respond(desk, _answer(off), machine="m1", now=NOW)["events"]
+    assert event["data"]["reason"] == "off_by_consent"

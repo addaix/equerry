@@ -85,7 +85,7 @@ def setting_of(value: Any, *, where: str) -> str:
     if value is False:
         raise ConsentError(f"{where}: a bare off reads as the boolean false in YAML; write \"off\" in quotes")
     if value not in SETTINGS:
-        raise ConsentError(f"{where}: {value!r} is not a setting; one of {', '.join(SETTINGS)}")
+        raise ConsentError(f"{where}: not a setting; one of {', '.join(SETTINGS)}")  # no value: #63
     return value
 
 
@@ -354,7 +354,7 @@ def table_from(data: Mapping[str, Any], *, source: str = "default", base: Table 
     if not isinstance(data, Mapping):
         raise ConsentError(f"{source}: a consent table is a mapping, not {type(data).__name__}")
     if data.get("version") != 1:
-        raise ConsentError(f"{source}: version {data.get('version')!r} is not one this code reads (1)")
+        raise ConsentError(f"{source}: its version is not one this code reads (1)")  # no value: #63
     for key, kind in (("classes", Mapping), ("classify", list), ("rules", list), ("facts", list)):
         if data.get(key) is not None and not isinstance(data[key], kind):
             raise ConsentError(f"{source} {key}: a {'mapping' if kind is Mapping else 'list'}")

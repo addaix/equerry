@@ -366,6 +366,8 @@ def _consent_refusal(item: Mapping[str, Any], inv: Mapping[str, Any], gate: Gate
         return None
     if verdict.get("setting") == "off":
         return f"{item.get('action_class', 'its class')} is off: no agent performs it"
+    if item.get("action_request") is None:  # resubmitted with an ask only: nothing to perform (#63)
+        return None
     if not consent_bound(verdict, item.get("action_request")):
         return "the action changed since the gate routed it: route it again"
     if inv["verb"] == "edit" and inv.get("args"):
