@@ -1749,6 +1749,14 @@
         "rule": {
           "type": "string",
           "description": "Id of the classification rule that chose the class."
+        },
+        "action": {
+          "type": "string",
+          "description": "On an item: the action the verdict was given for."
+        },
+        "args_sha256": {
+          "type": "string",
+          "description": "On an item: sha256 of the canonical JSON of the action's args, first 32 hex digits (equerry.consent.binding). accept and edit are refused when the item's action_request no longer matches."
         }
       },
       "description": "The consent table's verdict on an action: its setting, where the setting came from, and the classification rule."

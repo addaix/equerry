@@ -50,19 +50,11 @@ def kinds() -> list[str]:
     return list(contract.kinds())
 
 
-def submit(item: dict[str, Any], *, rootdir: str = "", machine: str = "", state: str = "submitted",
-           gate: str = "") -> dict[str, Any]:
+def submit(item: dict[str, Any], *, rootdir: str = "", machine: str = "", state: str = "submitted") -> dict[str, Any]:
     """Put an item on the desk at ``rootdir``, or merge it into the open item with its
-    ``dedupe_key``; on the desk's writer of record. ``gate`` routes its ``action_request``
-    by a consent table: ``default`` (the shipped one) or the path of an instance's table;
-    empty: no routing. See :func:`equerry.verbs.submit`."""
-    chosen = None
-    if gate:
-        table, problem = _load_table(gate) if gate != "default" else (consent.default_table(), "")
-        if problem:
-            raise ValueError(problem)
-        chosen = consent.Gate(table=table)
-    out = verbs.submit(mk_desk(rootdir or None), item, state=state, machine=machine or None, gate=chosen)
+    ``dedupe_key``; on the desk's writer of record. See :func:`equerry.verbs.submit`.
+    Routing is the desk's, never the caller's: no gate is chosen here."""
+    out = verbs.submit(mk_desk(rootdir or None), item, state=state, machine=machine or None)
     return {"item": out["item"], "created": out["created"], "revised": out["revised"]}
 
 

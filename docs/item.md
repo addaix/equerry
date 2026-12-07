@@ -31,7 +31,7 @@ Writers: **raiser** (the producer that submitted it), **store** (the desk's writ
 | `action_class` | consent class | no | gate, by rule | `create_agent_primitive` (see [consent-table.md](consent-table.md)) |
 | `reversibility` | `two_way` `one_way` `unknown` | no | gate, by rule | `two_way` |
 | `route` | `auto` `shown` `logged` | no | gate | `shown` |
-| `consent` | `{setting, from, rule}` | no | gate, with `route` | `{"setting": "off", "from": "default", "rule": "set_secret"}`; `off` refuses `accept` and `edit` with `off_by_consent` |
+| `consent` | `{setting, from, rule, action, args_sha256}` | no | gate, with `route`; never a raiser | `{"setting": "off", "from": "default", "rule": "set_secret"}`; `off` refuses `accept` and `edit` with `off_by_consent` |
 | `predicted_objection` | `{risk, coverage, reason, instead, settle, sources[], by, at}` | no | rep only | `{risk: "low", coverage: "adjacent", …}` |
 | `review` | `[{concern, severity, summary, ref, by}]` | no | reviewer | one entry per manager finding, by reference |
 | `raised_by` | actor id | yes | raiser | `session:release-bot`, `meta-judge`, `tick`, `adapter:openloops` |

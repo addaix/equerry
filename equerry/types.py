@@ -413,6 +413,8 @@ Consent = TypedDict(
         'setting': Literal['allowed', 'ask_first', 'off'],
         'from': str,
         'rule': NotRequired[str],
+        'action': NotRequired[str],
+        'args_sha256': NotRequired[str],
     },
 )
 

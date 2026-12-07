@@ -15,7 +15,7 @@ export type AnnotatedData = z.infer<typeof AnnotatedData>;
 export const Confidence = z.enum(["low","moderate","high"]).describe("Ordinal confidence; combined by the weakest factor. The gate requires high for route auto and never widens a route on it.");
 export type Confidence = z.infer<typeof Confidence>;
 
-export const Consent = z.object({ "setting": z.enum(["allowed","ask_first","off"]), "from": z.string().describe("default, consent.yaml, consent.yaml#rule-id, or letter:<team>"), "rule": z.string().describe("Id of the classification rule that chose the class.").optional() }).strict().describe("The consent table's verdict on an action: its setting, where the setting came from, and the classification rule.");
+export const Consent = z.object({ "setting": z.enum(["allowed","ask_first","off"]), "from": z.string().describe("default, consent.yaml, consent.yaml#rule-id, or letter:<team>"), "rule": z.string().describe("Id of the classification rule that chose the class.").optional(), "action": z.string().describe("On an item: the action the verdict was given for.").optional(), "args_sha256": z.string().describe("On an item: sha256 of the canonical JSON of the action's args, first 32 hex digits (equerry.consent.binding). accept and edit are refused when the item's action_request no longer matches.").optional() }).strict().describe("The consent table's verdict on an action: its setting, where the setting came from, and the classification rule.");
 export type Consent = z.infer<typeof Consent>;
 
 export const TeamVerdict = z.enum(["covered","covered-with-gaps","train","hire","escalate"]).describe("A team lead's coverage verdict on an ask (docs/teams.md, step 3).");

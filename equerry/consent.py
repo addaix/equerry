@@ -31,6 +31,8 @@ per-class spend budgets and time-boxed grants.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 import unicodedata
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -675,7 +677,8 @@ BY_HAND_RESPONSES = ("respond", "ignore")
 _ItemFn = Callable[[Mapping[str, Any]], Any]
 
 
-def _default_responses() -> list[str]:
+def default_responses() -> list[str]:
+    """The contract's default ``allowed_responses``: all five verbs."""
     return list(schema()["$defs"]["Item"]["properties"]["allowed_responses"]["default"])
 
 
@@ -712,21 +715,44 @@ class Gate:
         return decide(request["action"], request.get("args"), table=self.table, facts=facts,
                       layers=list(layers or ()), today=self.today)
 
-    def fields(self, item: Mapping[str, Any], *, allowed: Sequence[str] | None = None) -> dict[str, Any] | None:
-        """The gate's fields for ``item`` (``action_class``, ``reversibility``, ``route``,
-        ``consent``, ``allowed_responses``), or ``None`` when it has no action to route.
+    def route_item(self, item: Mapping[str, Any], *, allowed: Sequence[str] | None = None
+                   ) -> tuple[dict[str, Any] | None, Verdict | None]:
+        """The gate's fields for ``item`` and the verdict they come from (computed once),
+        or ``(None, None)`` when it has no action to route.
 
-        ``allowed`` is the raiser's ``allowed_responses`` (default: the item's, else all
-        five); an ``off`` verdict removes the responses that hand the action to an agent.
-        Every route is ``shown`` until the representative's assessment is wired in.
+        The fields are ``action_class``, ``reversibility``, ``route``, ``consent`` (bound to
+        the action and args it was given for: see :func:`bound`) and ``allowed_responses``.
+        ``allowed`` is the raiser's list (default: the item's, else all five); an ``off``
+        verdict removes the responses that hand the action to an agent. Every route is
+        ``shown`` until the representative's assessment is wired in.
         """
         v = self.verdict(item)
         if v is None:
-            return None
+            return None, None
         decision = item.get("decision") if isinstance(item.get("decision"), Mapping) else {}
-        responses = list(allowed if allowed is not None else item.get("allowed_responses") or _default_responses())
+        responses = list(allowed if allowed is not None else item.get("allowed_responses") or default_responses())
         if v.setting == "off":
             responses = [r for r in responses if r not in ACTING_RESPONSES] or list(BY_HAND_RESPONSES)
-        return {"action_class": v.action_class, "reversibility": v.reversibility,
-                "route": route(v, confidence=decision.get("confidence")), "consent": v.consent(),
-                "allowed_responses": responses}
+        fields = {"action_class": v.action_class, "reversibility": v.reversibility,
+                  "route": route(v, confidence=decision.get("confidence")),
+                  "consent": {**v.consent(), **binding(item["action_request"])}, "allowed_responses": responses}
+        return fields, v
+
+    def fields(self, item: Mapping[str, Any], *, allowed: Sequence[str] | None = None) -> dict[str, Any] | None:
+        """The gate's fields for ``item``, or ``None``: see :meth:`route_item`."""
+        return self.route_item(item, allowed=allowed)[0]
+
+
+def binding(action_request: Mapping[str, Any]) -> dict[str, str]:
+    """What ties a verdict to the action it was given for: the action's name and a digest
+    of its args (canonical JSON, sha256, first 32 hex digits)."""
+    args = json.dumps(action_request.get("args") or {}, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return {"action": str(action_request.get("action")), "args_sha256": hashlib.sha256(args.encode("utf-8")).hexdigest()[:32]}
+
+
+def bound(consent: Mapping[str, Any], action_request: Any) -> bool:
+    """Whether ``consent`` was given for exactly this ``action_request``: an agent must
+    never act on a verdict given for another action or other args."""
+    if not isinstance(action_request, Mapping) or not action_request.get("action"):
+        return False
+    return all(consent.get(k) == v for k, v in binding(action_request).items())

@@ -50,7 +50,8 @@ from collections.abc import Mapping
 
 from dol.atomic import file_lock
 
-from equerry.consent import ACTING_RESPONSES, GATE_FIELDS, Gate
+from equerry.consent import ACTING_RESPONSES, GATE_FIELDS, ConsentError, Gate, default_responses
+from equerry.consent import bound as consent_bound
 from equerry.consent import routed_data as consent_routed_data
 from equerry.contract import errors, validate
 from equerry.events import EventLog, cloudevent, utc_now
@@ -174,8 +175,11 @@ def submit(
     (``action_class``, ``reversibility``, ``route``, ``consent``) over any value the raiser
     gave, takes ``allowed_responses`` from this submission (all five when it has none) and
     removes ``accept`` and ``edit`` from an ``off`` item. A ``shown`` item goes to
-    ``input-required``. Under a gate, ``action_class`` is the gate's, so it is not one of
-    the raiser's decision fields.
+    ``input-required``. ``consent`` is never taken from a raiser; on an item a gate has
+    routed, neither are the other gate fields nor ``allowed_responses`` when no gate runs,
+    and ``action_class`` is not one of the raiser's decision fields. A revision without
+    the gate keeps the old verdict, which is bound to the old action: the store then
+    refuses ``accept`` and ``edit`` until a gate routes the item again.
 
     Returns ``{'item', 'created', 'revised', 'events'}``.
     """
@@ -186,6 +190,7 @@ def submit(
     now = now or utc_now()
     log = _log(desk, machine)
     fields = {k: v for k, v in item.items() if k not in STORE_FIELDS or k == "id"}
+    fields.pop("consent", None)  # only the gate writes it, and the store's refusal reads it
     if gate is not None:
         fields = {k: v for k, v in fields.items() if k not in GATE_FIELDS}
     with _writer(desk):
@@ -201,24 +206,26 @@ def submit(
 
 
 def _gated(item: Mapping[str, Any], gate: Gate | None, allowed: Any, log: EventLog, now: str,
-           *, force: bool = False) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    """``item`` with the gate's fields, and the events routing it: ``routed`` (when the
-    item is new, revised or ``force``, or the verdict changed), then the move to
-    ``input-required`` when the item is shown. No gate: ``item`` unchanged, no events."""
+           *, force: bool = False, before: Mapping[str, Any] | None = None) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """``item`` with the gate's fields, and the events routing it: ``routed`` (when ``force``,
+    for a new or revised item, or when the gate's output differs from ``before``), then the
+    move to ``input-required`` when a ``submitted`` item is shown. ``allowed`` is this
+    submission's ``allowed_responses`` (none: all five). No gate, or no action to route:
+    ``item`` without the gate's fields, no events."""
     if gate is None:
         return dict(item), []
     out = {k: v for k, v in item.items() if k not in GATE_FIELDS}
-    out.pop("allowed_responses", None)
-    if allowed is not None:
-        out["allowed_responses"] = list(allowed)
-    gated = gate.fields(out)
-    if gated is None:  # nothing to route: the raiser's own list, no gate fields
+    gated, verdict = gate.route_item(out, allowed=list(allowed) if allowed is not None else default_responses())
+    if gated is None:
         return out, []
     out.update(gated)
-    if not force and all(out.get(k) == item.get(k) for k in (*GATE_FIELDS, "allowed_responses")):
+    prior = item if before is None else before
+    watched = (*GATE_FIELDS, "allowed_responses")
+    if not force and all(out.get(k) == prior.get(k) for k in watched):
         return out, []
-    data = consent_routed_data(gate.verdict(out), route=out["route"], revision=out["revision"])
-    digest = hashlib.sha256(json.dumps([data, out["allowed_responses"]], sort_keys=True).encode()).hexdigest()[:12]
+    data = consent_routed_data(verdict, route=out["route"], revision=out["revision"])
+    trail = [data, out["allowed_responses"], [prior.get(k) for k in watched]]  # the prior verdict too: a re-route back is a new event
+    digest = hashlib.sha256(json.dumps(trail, sort_keys=True, default=str).encode()).hexdigest()[:12]
     events = [cloudevent("equerry.item.routed", data, source=log.source, subject=out["id"],
                          id=f"routed-{out['id']}-{out['revision']}-{digest}", time=now)]
     if out["route"] == "shown" and out["state"] == "submitted":
@@ -229,7 +236,14 @@ def _gated(item: Mapping[str, Any], gate: Gate | None, allowed: Any, log: EventL
     return out, events
 
 
+def _routable(item: Mapping[str, Any]) -> bool:
+    request = item.get("action_request")
+    return isinstance(request, Mapping) and bool(request.get("action"))
+
+
 def _create(desk, fields, state, log, now, gate=None):
+    if gate is not None and _routable(fields):
+        state = "submitted"  # the gate moves it on, after routed
     raw = {**fields, "id": fields.get("id") or new_item_id(), "revision": 1,
            "state": state, "created": now, "updated": now}
     validate(raw, "Item")
@@ -250,13 +264,16 @@ def _create(desk, fields, state, log, now, gate=None):
 
 def _merge(desk, fields, state, current, version, log, now, gate=None):
     keep = STORE_FIELDS + PRINCIPAL_FIELDS
+    gated = gate is not None or "consent" in current  # a routed item keeps the gate's fields
+    if gated and gate is None:
+        keep += (*GATE_FIELDS, "allowed_responses")
     incoming = {k: v for k, v in fields.items() if k not in keep}
-    decision_fields = DECISION_FIELDS if gate is None else tuple(k for k in DECISION_FIELDS if k not in GATE_FIELDS)
+    decision_fields = tuple(k for k in DECISION_FIELDS if not (gated and k in GATE_FIELDS))
     allowed = fields.get("allowed_responses")
     revised = [k for k in decision_fields if fields.get(k) != current.get(k)]
     if not revised:
         changed = {k: v for k, v in incoming.items() if current.get(k) != v}
-        merged, routing = _gated({**current, **changed}, gate, allowed, log, now)
+        merged, routing = _gated({**current, **changed}, gate, allowed, log, now, before=current)
         if merged == current:
             return {"item": current, "created": False, "revised": False, "events": []}
         merged["updated"] = now
@@ -341,7 +358,29 @@ def _subject(inv: Mapping[str, Any], key: str) -> str:
     return item if isinstance(item, str) and item else f"response:{key}"
 
 
-def _refusal(item: Mapping[str, Any] | None, inv: Mapping[str, Any]) -> tuple[str, str] | None:
+def _consent_refusal(item: Mapping[str, Any], inv: Mapping[str, Any], gate: Gate | None) -> str | None:
+    """Why the gate's verdict on ``item`` forbids ``accept`` or ``edit``, or ``None``."""
+    verdict = item.get("consent")
+    if inv["verb"] not in ACTING_RESPONSES or not isinstance(verdict, Mapping):
+        return None
+    if verdict.get("setting") == "off":
+        return f"{item.get('action_class', 'its class')} is off: no agent performs it"
+    if not consent_bound(verdict, item.get("action_request")):
+        return "the action changed since the gate routed it: route it again"
+    if inv["verb"] == "edit" and inv.get("args"):
+        if gate is None:
+            return "edited args are routed again by the gate: apply with the desk's gate"
+        edited = {**item, "action_request": {**item["action_request"], "args": inv["args"]}}
+        try:
+            again = gate.verdict(edited)
+        except ConsentError:
+            return "the gate cannot decide the edited args"
+        if again is not None and again.setting == "off":
+            return f"the edited args make it {again.action_class}, which is off"
+    return None
+
+
+def _refusal(item: Mapping[str, Any] | None, inv: Mapping[str, Any], gate: Gate | None = None) -> tuple[str, str] | None:
     if item is None:
         return "not_allowed", "no such item"
     if item["state"] in TERMINAL:
@@ -350,8 +389,9 @@ def _refusal(item: Mapping[str, Any] | None, inv: Mapping[str, Any]) -> tuple[st
         return "not_principal_surface", inv["surface"]
     if inv["by"] not in {"principal", item.get("owner", "principal")}:
         return "not_allowed", f"{inv['by']} does not hold the decision"
-    if inv["verb"] in ACTING_RESPONSES and (item.get("consent") or {}).get("setting") == "off":
-        return "off_by_consent", f"{item.get('action_class', 'its class')} is off: no agent performs it"
+    off = _consent_refusal(item, inv, gate)
+    if off:
+        return "off_by_consent", off
     if inv["verb"] not in item.get("allowed_responses", ["accept", "edit", "respond", "ignore", "later"]):
         return "not_allowed", f"{inv['verb']} is not allowed on this item"
     if item["state"] not in AWAITING:
@@ -387,7 +427,7 @@ def _response_events(inv: Mapping[str, Any], item_id: str, before: str, after: M
     return events
 
 
-def _apply_one(desk: Desk, inv: Mapping[str, Any], log: EventLog, now: str) -> list[dict[str, Any]]:
+def _apply_one(desk: Desk, inv: Mapping[str, Any], log: EventLog, now: str, gate: Gate | None = None) -> list[dict[str, Any]]:
     key, subject = inv["idempotency_key"], inv["item"]
     for _ in range(MAX_TRIES):
         try:
@@ -399,7 +439,7 @@ def _apply_one(desk: Desk, inv: Mapping[str, Any], log: EventLog, now: str) -> l
             events = _response_events(inv, subject, last.get("from", item["state"]), item, log, now)
             log.extend(events)
             return events
-        refusal = _refusal(item, inv)
+        refusal = _refusal(item, inv, gate)
         if refusal:
             events = [_refused(inv, *refusal, log, now)]
             log.extend(events)
@@ -458,8 +498,11 @@ def _pending(desk: Desk, log: EventLog, now: str, *, grace_s: float = UNREADABLE
     return sorted(pending, key=lambda inv: (inv.get("at", ""), inv["idempotency_key"])), refusals
 
 
-def apply(desk: Desk, *, machine: str | None = None, now: str | None = None) -> dict[str, Any]:
+def apply(desk: Desk, *, machine: str | None = None, now: str | None = None, gate: Gate | None = None) -> dict[str, Any]:
     """Apply every recorded response not applied yet, oldest first; on the writer of record.
+
+    ``gate`` routes an ``edit``'s new args on an item a gate routed; without it such an
+    edit is refused (``off_by_consent``), never applied unchecked.
 
     Returns ``{'applied': [keys], 'events': [...]}``.
     """
@@ -469,13 +512,14 @@ def apply(desk: Desk, *, machine: str | None = None, now: str | None = None) -> 
     with _writer(desk):
         pending, events = _pending(desk, log, now)
         for inv in pending:
-            events += _apply_one(desk, inv, log, now)
+            events += _apply_one(desk, inv, log, now, gate)
             desk.applied.add(inv["idempotency_key"], {"at": now})
             applied.append(inv["idempotency_key"])
     return {"applied": applied, "events": events}
 
 
-def respond(desk: Desk, invocation: Mapping[str, Any], *, machine: str | None = None, now: str | None = None) -> dict[str, Any]:
+def respond(desk: Desk, invocation: Mapping[str, Any], *, machine: str | None = None, now: str | None = None,
+            gate: Gate | None = None) -> dict[str, Any]:
     """Record a response and apply what is pending: the writer of record's one call.
 
     Returns ``{'key', 'created', 'refused', 'events'}``: the events this response caused
@@ -484,7 +528,7 @@ def respond(desk: Desk, invocation: Mapping[str, Any], *, machine: str | None = 
     rec = record(desk, invocation, machine=machine, now=now)
     if rec["refused"]:
         return {"key": rec["key"], "created": False, "refused": rec["refused"], "events": []}
-    result = apply(desk, machine=machine, now=now)
+    result = apply(desk, machine=machine, now=now, gate=gate)
     mine = [e for e in result["events"] if e["id"].endswith(rec["key"])]
     return {"key": rec["key"], "created": rec["created"], "refused": None, "events": mine}
 
