@@ -75,7 +75,7 @@ def test_apply_and_respond_route_an_edit_with_the_desks_gate(root):
 
 
 def test_attempt_judges_with_the_desks_gate(root):
-    item = tools.submit(_item("o", "open_pr"), rootdir=str(root))["item"]  # before the desk had a gate: unrouted
+    item = tools.submit(_item("o", "open_pr"), rootdir=str(root), state="input-required")["item"]  # no gate yet: unrouted
     tools.respond({"item": item["id"], "verb": "accept", "revision": 1, "by": "principal", "surface": "tap"},
                   rootdir=str(root))
     _gate_file(root, {"layers": {"host": {"reversible": "off"}}})
