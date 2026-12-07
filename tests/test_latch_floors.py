@@ -113,3 +113,12 @@ def test_a_key_that_is_not_text_is_a_gate_error_not_a_traceback(root, key):
     _table(root, f"{key}: note\n")
     with pytest.raises(GateError):
         desk_gate(root)
+
+
+@pytest.mark.parametrize("text", ["", "   \n", '{"loosest": {}, "tables": [{"sha256": [1], "data": {}}]}', "[]", "not json"])
+def test_a_damaged_latch_file_names_the_way_out(root, text):
+    _table(root, "")
+    desk_gate(root)
+    gate_latch_path(root).write_text(text)
+    with pytest.raises(GateError, match="gate_latch_path"):
+        desk_gate(root)
