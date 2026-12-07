@@ -95,3 +95,21 @@ def test_a_full_latch_and_an_unreadable_one_name_the_way_out(root, monkeypatch):
     gate_latch_path(root).write_text(json.dumps(held))
     with pytest.raises(GateError, match="cannot be read.*gate_latch_path"):
         desk_gate(root)
+
+
+def test_a_revocation_written_as_a_date_time_latches_and_reads_back(root):
+    """A YAML date-time (``2099-01-01 10:00:00``) is kept in the latch as text: reading it
+    back must not brick the gate (review of #74)."""
+    rule = "{id: no-prod, class: reversible, match: \"args.title == 'prod'\", setting: 'off'"
+    _table(root, f"rules: [{rule}, revoked: 2099-01-01 10:00:00}}]\n")
+    assert desk_gate(root).verdict(PROD).setting == "off"
+    _table(root, "")
+    assert desk_gate(root).verdict(PROD).setting == "off"
+    assert desk_gate(root).verdict(PR).setting == "allowed"
+
+
+@pytest.mark.parametrize("key", ["2026-12-01", "1"])
+def test_a_key_that_is_not_text_is_a_gate_error_not_a_traceback(root, key):
+    _table(root, f"{key}: note\n")
+    with pytest.raises(GateError):
+        desk_gate(root)

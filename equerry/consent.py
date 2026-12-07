@@ -489,10 +489,14 @@ def _day(value: Any, where: str) -> date | None:
         return value.date()
     if value is None or isinstance(value, date):
         return value
-    try:
-        return date.fromisoformat(str(value))
-    except ValueError:
-        raise ConsentError(f"{where}: not a date (YYYY-MM-DD)") from None  # no value: #63
+    # a date, or a YAML date-time as the latch keeps it, as text (#74 review)
+    for parse in (date.fromisoformat, lambda text: datetime.fromisoformat(text).date()):
+        try:
+            return parse(str(value))
+        except ValueError:
+            continue
+    # raised outside the handlers, so no exception carries the value along (#63, #76)
+    raise ConsentError(f"{where}: not a date (YYYY-MM-DD)")
 
 
 _YAML_FAULTS = {
@@ -1171,5 +1175,5 @@ def _gate_table(root: Path, ref: Any) -> tuple[Table, dict[str, Any] | None]:
         raise
     except ConsentError:
         raise GateError(f"{GATE_FILE}: its table is invalid") from None
-    except (ValueError, RuntimeError, RecursionError, yaml.YAMLError) as exc:
+    except (ValueError, TypeError, RuntimeError, RecursionError, yaml.YAMLError) as exc:  # TypeError: a key that is not text
         raise GateError(f"{GATE_FILE}: its table cannot be read ({type(exc).__name__})") from None
