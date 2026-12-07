@@ -60,6 +60,7 @@ class WriteConflict(Exception):
     """A conditional write found the record at another version (zodal's ``WriteConflict``)."""
 
     def __init__(self, key: str, expected: str | None, actual: str | None):
+        """Keep the ``key``, the version the writer ``expected`` (``None``: that it did not exist) and the ``actual`` one."""
         self.key, self.expected, self.actual = key, expected, actual
         super().__init__(
             f"{key!r} already exists" if expected is None else f"{key!r} is not at version {expected!r}"
@@ -107,6 +108,7 @@ class JsonFiles(MutableMapping):
     """JSON documents in one folder, one file per key; atomic writes under a lock."""
 
     def __init__(self, rootdir: str | os.PathLike[str]):
+        """Keep one JSON file per key under ``rootdir`` (created if missing)."""
         self.rootdir = Path(rootdir)
         self.rootdir.mkdir(parents=True, exist_ok=True)
 
@@ -120,17 +122,20 @@ class JsonFiles(MutableMapping):
             return None
 
     def __getitem__(self, key: str) -> Any:
+        """The document stored under ``key``; ``KeyError`` if there is none."""
         data = self._read(self._path(key))
         if data is None:
             raise KeyError(key)
         return json.loads(data)
 
     def __setitem__(self, key: str, doc: Any) -> None:
+        """Write ``doc`` under ``key`` in canonical form, atomically and under the file's lock."""
         path = self._path(key)
         with file_lock(path):
             atomic_write(path, canonical(doc))
 
     def __delitem__(self, key: str) -> None:
+        """Delete the document at ``key`` under the file's lock; ``KeyError`` if there is none."""
         path = self._path(key)
         with file_lock(path):
             try:
@@ -139,20 +144,24 @@ class JsonFiles(MutableMapping):
                 raise KeyError(key) from None
 
     def __iter__(self) -> Iterator[str]:
+        """The keys, sorted, leaving out hidden files."""
         for name in sorted(os.listdir(self.rootdir)):
             if name.endswith(SUFFIX) and not name.startswith("."):
                 yield key_of(name)
 
     def __len__(self) -> int:
+        """The number of documents."""
         return sum(1 for _ in self)
 
     def __contains__(self, key: object) -> bool:
+        """Whether a document exists for ``key`` (an invalid key is simply absent)."""
         try:
             return self._path(key).exists()
         except KeyError:
             return False
 
     def __repr__(self) -> str:
+        """``ClassName('rootdir')``."""
         return f"{type(self).__name__}({str(self.rootdir)!r})"
 
 
@@ -195,6 +204,7 @@ class CreateOnceFiles(JsonFiles):
     :class:`KeyConflict`. Nothing is ever deleted."""
 
     def __setitem__(self, key: str, doc: Any) -> None:
+        """Write ``doc`` once under ``key``: an identical second write is a no-op, a different one raises :class:`KeyConflict` (see :meth:`add`)."""
         self.add(key, doc)
 
     def add(self, key: str, doc: Any) -> bool:
@@ -211,6 +221,7 @@ class CreateOnceFiles(JsonFiles):
         return True
 
     def __delitem__(self, key: str) -> None:
+        """Never allowed: a create-once store does not delete; raises ``TypeError``."""
         raise TypeError("a create-once store never deletes")
 
 

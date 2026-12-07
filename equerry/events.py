@@ -98,6 +98,7 @@ class EventLog:
     """The events folder of one desk, written as one machine and read across all of them."""
 
     def __init__(self, rootdir: str | os.PathLike[str], *, machine: str | None = None):
+        """Keep this machine's event file under ``rootdir`` (created if missing); ``machine`` names the machine (default: this one) and sets the event ``source``."""
         self.rootdir = Path(rootdir)
         self.rootdir.mkdir(parents=True, exist_ok=True)
         self.machine = machine_id(machine)
@@ -154,6 +155,7 @@ class EventLog:
         return iter(events)
 
     def __iter__(self) -> Iterator[dict[str, Any]]:
+        """Iterate over every event, as :meth:`read` does."""
         return self.read()
 
     def close(self) -> None:
