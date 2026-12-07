@@ -50,11 +50,22 @@ def kinds() -> list[str]:
     return list(contract.kinds())
 
 
+def _desk_and_gate(rootdir: str):
+    """The desk at ``rootdir`` and the gate its ``gate.json`` names (``None``: no file).
+    A broken file is a ``ValueError`` naming the fault: nothing is written unrouted."""
+    desk = mk_desk(rootdir or None)
+    try:
+        return desk, consent.desk_gate(desk.rootdir)
+    except consent.ConsentError as exc:
+        raise ValueError(str(exc)) from None
+
+
 def submit(item: dict[str, Any], *, rootdir: str = "", machine: str = "", state: str = "submitted") -> dict[str, Any]:
     """Put an item on the desk at ``rootdir``, or merge it into the open item with its
     ``dedupe_key``; on the desk's writer of record. See :func:`equerry.verbs.submit`.
-    Routing is the desk's, never the caller's: no gate is chosen here."""
-    out = verbs.submit(mk_desk(rootdir or None), item, state=state, machine=machine or None)
+    Routing is the desk's, never the caller's: the gate is the one its ``gate.json`` names."""
+    desk, gate = _desk_and_gate(rootdir)
+    out = verbs.submit(desk, item, state=state, machine=machine or None, gate=gate)
     return {"item": out["item"], "created": out["created"], "revised": out["revised"]}
 
 
@@ -66,12 +77,14 @@ def record(invocation: dict[str, Any], *, rootdir: str = "", machine: str = "") 
 
 def apply(*, rootdir: str = "", machine: str = "") -> dict[str, Any]:
     """Apply every recorded response not yet applied; on the writer of record."""
-    return verbs.apply(mk_desk(rootdir or None), machine=machine or None)
+    desk, gate = _desk_and_gate(rootdir)
+    return verbs.apply(desk, machine=machine or None, gate=gate)
 
 
 def respond(invocation: dict[str, Any], *, rootdir: str = "", machine: str = "") -> dict[str, Any]:
     """Record a response and apply it at once; on the writer of record."""
-    return verbs.respond(mk_desk(rootdir or None), invocation, machine=machine or None)
+    desk, gate = _desk_and_gate(rootdir)
+    return verbs.respond(desk, invocation, machine=machine or None, gate=gate)
 
 
 _NO_DESK = "no desk at that root"  # reading never creates a desk, and never names the path
@@ -158,7 +171,7 @@ def consent_decide(action: str, *, args: dict[str, Any] | str = "", facts: dict[
     resolved itself from the forge or its own records (``owner``, ``repo``, ``visibility``, ...): a hook
     must never copy the raiser's request into ``facts``, or the verdict is only as honest as that
     request. ``layers`` are the narrowing layers, ``{"letter:legal": {"reversible": "ask_first"}}``
-    (a team's letter, a host's block): they can only tighten. Each of the three is an object or its
+    (a team's letter, a host's block): they can only tighten. It does not read a desk's ``gate.json``: pass the same table and layers. Each of the three is an object or its
     JSON text. ``table`` is the path of an instance's consent file (empty: the shipped default).
 
     Gives the class, the setting, where the setting came from, the rule that classified the action and
@@ -193,7 +206,8 @@ def attempt(item_id: str, *, by: str, rootdir: str = "", machine: str = "") -> d
     """Claim an item's action before performing it: ``{ok, reason, action}``. Perform
     exactly ``action`` and only on ``ok``; the command exits nonzero on a refusal, which
     is logged on the desk. See :func:`equerry.verbs.attempt`."""
-    out = verbs.attempt(mk_desk(rootdir or None), item_id, by=by, machine=machine or None)
+    desk, gate = _desk_and_gate(rootdir)  # the desk's gate judges unrouted items and edits
+    out = verbs.attempt(desk, item_id, by=by, gate=gate, machine=machine or None)
     return {"ok": out["ok"], "reason": out["reason"], "action": out["action"]}
 
 TOOLS = [validate_file, kinds, list_items, get_item, submit, record, apply, respond, attempt, decision_stats, team_log, team_roster, consent_decide]
