@@ -811,53 +811,88 @@ def may_act(item: Mapping[str, Any], *, gate: Gate | None = None) -> tuple[bool,
     return (refusal is None, refusal[1] if refusal else "")
 #: The desk's own gate, in the desk folder: ``{"table": "default" | <path>, "layers": {name: {class: setting}}}``.
 GATE_FILE = "gate.json"
+#: Written beside it once a gate has been read: from then on a missing ``gate.json`` is an
+#: error, not "no gate" (a sync conflict or a checkout must not silently stop routing).
+#: To drop the desk's gate on purpose, remove both files.
+GATE_LATCH = "gate.required"
+MAX_GATE_BYTES = 1 << 20  # the gate file and its table: a megabyte is far more than either needs
 _GATE_KEYS = frozenset({"table", "layers"})
 
 
+def _no_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    keys = [k for k, _ in pairs]
+    if len(keys) != len(set(keys)):
+        raise ConsentError(f"{GATE_FILE}: a key appears twice")  # last-wins would silently drop a narrowing
+    return dict(pairs)
+
+
+def _read_small(path: Path, what: str) -> str:
+    try:
+        if path.stat().st_size > MAX_GATE_BYTES:
+            raise ConsentError(f"{GATE_FILE}: {what} is larger than {MAX_GATE_BYTES} bytes")
+        return path.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ConsentError(f"{GATE_FILE}: {what} cannot be read ({type(exc).__name__})") from None
+
+
 def desk_gate(rootdir: str | Path) -> Gate | None:
-    """The gate the desk at ``rootdir`` names in its ``gate.json``, or ``None`` when it has none.
+    """The gate the desk at ``rootdir`` names in its ``gate.json``, or ``None`` when it has
+    none and never had one (see :data:`GATE_LATCH`, which a successful read writes).
 
     ``table`` is ``default`` (the shipped table) or a path, relative to the desk folder
-    unless absolute; ``layers`` maps a layer's name to its ``{class: setting}`` narrowing.
-    A file that cannot be read or validated raises :class:`ConsentError`, naming the
-    fault, never the file's text: a broken gate never lets items through unrouted.
+    unless absolute (keep it relative on a synced desk); ``layers`` maps a layer's name to
+    its ``{class: setting}`` narrowing, applied in the file's order. Anything that cannot be
+    read or validated raises :class:`ConsentError`, naming the fault, never the file's
+    text: a broken gate never lets items through unrouted.
     """
     root = Path(rootdir).expanduser()
-    path = root / GATE_FILE
-    if not path.exists():
+    path, latch = root / GATE_FILE, root / GATE_LATCH
+    if not path.is_symlink() and not path.exists():  # a dangling link is a broken gate, not none
+        if latch.exists():
+            raise ConsentError(f"{GATE_FILE} is missing, but this desk has had a gate ({GATE_LATCH})")
         return None
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError) as exc:
-        raise ConsentError(f"{GATE_FILE}: cannot read ({type(exc).__name__})") from None
-    except ValueError:
-        raise ConsentError(f"{GATE_FILE}: not JSON") from None
+        data = json.loads(_read_small(path, "the file"), object_pairs_hook=_no_duplicates)
+    except ConsentError:
+        raise
+    except (ValueError, RecursionError):
+        raise ConsentError(f"{GATE_FILE}: not JSON, or nested too deep") from None
     if not isinstance(data, dict):
         raise ConsentError(f"{GATE_FILE}: a JSON object with table and layers")
-    unknown = set(data) - _GATE_KEYS
-    if unknown:
+    if set(data) - _GATE_KEYS:
         raise ConsentError(f"{GATE_FILE}: unknown keys (only table and layers)")
-    table_ref = data.get("table", "default")
-    if not isinstance(table_ref, str) or not table_ref:
-        raise ConsentError(f"{GATE_FILE}: table is 'default' or a path")
-    if table_ref == "default":
-        table = default_table()
-    else:
-        table_path = Path(table_ref).expanduser()
-        try:
-            table = load_table(table_path if table_path.is_absolute() else root / table_path)
-        except (OSError, UnicodeDecodeError) as exc:
-            raise ConsentError(f"{GATE_FILE}: its table cannot be read ({type(exc).__name__})") from None
+    table = _gate_table(root, data.get("table", "default"))
     layers = data.get("layers", {})
     if not isinstance(layers, dict) or not all(isinstance(v, dict) for v in layers.values()):
         raise ConsentError(f"{GATE_FILE}: layers maps a name to {{class: setting}}")
     checked = []
-    for name, mapping in layers.items():
-        try:
-            for cls, value in mapping.items():
-                _class_of(cls, name)
-                setting_of(value, where=f"{name}.{cls}")
-        except ConsentError:
-            raise ConsentError(f"{GATE_FILE}: layer {name!r} names an unknown class or setting") from None
-        checked.append((str(name), dict(mapping)))
+    for n, (name, mapping) in enumerate(layers.items(), 1):
+        normal = {}
+        for cls, value in mapping.items():
+            try:
+                _class_of(cls, "layer")
+                normal[cls] = "off" if value is False else setting_of(value, where="layer")
+            except ConsentError:
+                raise ConsentError(f"{GATE_FILE}: layer {n} names an unknown class or setting") from None
+        checked.append((str(name), normal))
+    if not latch.exists():
+        latch.write_text("This desk routes with gate.json; remove both files to drop the gate.\n", encoding="utf-8")
     return Gate(table=table, layers=tuple(checked))
+
+
+def _gate_table(root: Path, ref: Any) -> Table:
+    if not isinstance(ref, str) or not ref:
+        raise ConsentError(f"{GATE_FILE}: table is 'default' or a path")
+    if ref == "default":
+        return default_table()
+    try:
+        path = Path(ref).expanduser()
+        path = path if path.is_absolute() else root / path
+        text = _read_small(path, "its table")
+        return table_from(read_yaml(text), source=path.name, base=default_table())
+    except ConsentError as exc:
+        if str(exc).startswith(GATE_FILE):
+            raise
+        raise ConsentError(f"{GATE_FILE}: its table is invalid") from None
+    except (ValueError, RuntimeError, RecursionError, yaml.YAMLError) as exc:
+        raise ConsentError(f"{GATE_FILE}: its table cannot be read ({type(exc).__name__})") from None

@@ -5,7 +5,7 @@ import json
 import pytest
 
 from equerry import tools
-from equerry.consent import GATE_FILE, ConsentError, desk_gate
+from equerry.consent import GATE_FILE, GATE_LATCH, MAX_GATE_BYTES, ConsentError, desk_gate
 
 ASK = {"title": "Rotate the CI token", "ask": "Rotate it.", "why_now": "It leaks.", "raised_by": "session:ci"}
 
@@ -44,6 +44,8 @@ def test_layers_and_an_instance_table_relative_to_the_desk(root):
     assert gate.table.source == "consent.yaml" and gate.layers == (("host", {"publish": "off"}),)
     item = tools.submit(_item("p", "open_pr"), rootdir=str(root))["item"]
     assert item["consent"]["setting"] == "ask_first"
+    page = tools.submit(_item("pg", "publish_page"), rootdir=str(root))["item"]
+    assert (page["consent"]["setting"], page["consent"]["from"]) == ("off", "host")
 
 
 @pytest.mark.parametrize("bad", [
@@ -84,3 +86,61 @@ def test_attempt_judges_with_the_desks_gate(root):
     _gate_file(root, "{broken")
     with pytest.raises(ValueError):
         tools.attempt(item["id"], by="session:dev", rootdir=str(root))
+
+
+
+@pytest.mark.parametrize("text", [
+    '{"table": "strict.yaml", "table": "default"}',
+    '{"layers": {"host": {"publish": "off"}, "host": {}}}',
+    '{"layers": {"h": {"reversible": "off", "reversible": "allowed"}}}',
+    "[" * 100000 + "]" * 100000,
+    '{"table": "~nosuchuser-xyz/t.yaml"}',
+    '{"table": "a\\u0000b.yaml"}',
+    '{"layers": {"SECRET-TOKEN": {"nope": "off"}}}',
+])
+def test_duplicates_deep_nesting_and_odd_paths_fail_closed_without_echo(root, text):
+    _gate_file(root, text)
+    with pytest.raises(ConsentError) as err:
+        desk_gate(root)
+    assert str(err.value).startswith(GATE_FILE) and "SECRET" not in str(err.value)
+
+
+def test_a_table_that_does_not_validate_is_not_echoed(root):
+    (root / "t.yaml").write_text("version: 'SECRET'\nclasses: {}\n")
+    _gate_file(root, {"table": "t.yaml"})
+    with pytest.raises(ConsentError) as err:
+        desk_gate(root)
+    assert "SECRET" not in str(err.value) and str(err.value).startswith(GATE_FILE)
+
+
+@pytest.mark.parametrize("make", ["dangling", "loop"])
+def test_a_broken_symlink_is_a_broken_gate_not_no_gate(root, make):
+    target = root / ("nowhere.json" if make == "dangling" else GATE_FILE)
+    (root / GATE_FILE).symlink_to(target)
+    with pytest.raises(ConsentError):
+        desk_gate(root)
+    with pytest.raises(ValueError):
+        tools.submit(_item(), rootdir=str(root))
+
+
+def test_a_huge_file_is_refused_unread(root):
+    _gate_file(root, " " * (MAX_GATE_BYTES + 1) + "{}")
+    with pytest.raises(ConsentError, match="larger"):
+        desk_gate(root)
+
+
+def test_a_bare_false_layer_value_reads_as_off(root):
+    _gate_file(root, {"layers": {"host": {"reversible": False}}})
+    assert desk_gate(root).layers == (("host", {"reversible": "off"}),)
+
+
+def test_once_a_desk_has_had_a_gate_a_missing_file_is_an_error(root):
+    _gate_file(root, {"table": "default"})
+    assert desk_gate(root) is not None and (root / GATE_LATCH).exists()
+    (root / GATE_FILE).rename(root / "gate.json.bak")
+    with pytest.raises(ConsentError, match="missing"):
+        desk_gate(root)
+    with pytest.raises(ValueError):
+        tools.submit(_item(), rootdir=str(root))
+    (root / GATE_LATCH).rename(root / "gate.required.bak")  # dropping the gate on purpose: both files go
+    assert desk_gate(root) is None

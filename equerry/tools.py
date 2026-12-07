@@ -171,7 +171,7 @@ def consent_decide(action: str, *, args: dict[str, Any] | str = "", facts: dict[
     resolved itself from the forge or its own records (``owner``, ``repo``, ``visibility``, ...): a hook
     must never copy the raiser's request into ``facts``, or the verdict is only as honest as that
     request. ``layers`` are the narrowing layers, ``{"letter:legal": {"reversible": "ask_first"}}``
-    (a team's letter, a host's block): they can only tighten. Each of the three is an object or its
+    (a team's letter, a host's block): they can only tighten. It does not read a desk's ``gate.json``: pass the same table and layers. Each of the three is an object or its
     JSON text. ``table`` is the path of an instance's consent file (empty: the shipped default).
 
     Gives the class, the setting, where the setting came from, the rule that classified the action and
