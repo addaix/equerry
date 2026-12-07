@@ -152,7 +152,12 @@ def test_the_command_prints_the_verdict(capsys):
 
 
 @pytest.mark.parametrize("text", [
-    "version: sk-secretVVV\n", "version: 1\nclasses: {reversible: sk-secret789}\n"])
+    "version: sk-secretVVV\n", "version: 1\nclasses: {reversible: sk-secret789}\n",
+    "version: 1\nrules: [{id: r, class: sk-secretA, match: 'x == 1', setting: allowed}]\n",
+    "version: 1\nclassify: [{id: c, action: a, class: sk-secretB}]\n",
+    "version: 1\nrules: [{id: r, class: reversible, match: 'x == 1', setting: allowed, revoked: sk-secretC}]\n",
+    "version: 1\nrules: [{id: r, class: reversible, match: 'sk-secretD', setting: allowed}]\n",
+    "version: 1\nrules: [{id: r, class: reversible, match: 'x == \"sk-secretE', setting: allowed}]\n"])
 def test_a_bad_table_is_refused_without_its_values(tmp_path, text):
     """The error names the field, never what the file holds there (#63)."""
     table = tmp_path / "t.yaml"
