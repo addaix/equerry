@@ -55,9 +55,10 @@ def _desk_and_gate(rootdir: str):
     A broken file is a ``ValueError`` naming the fault: nothing is written unrouted."""
     desk = mk_desk(rootdir or None)
     try:
-        return desk, consent.desk_gate(desk.rootdir)
+        gate = consent.desk_gate(desk.rootdir)
     except consent.ConsentError as exc:
         raise ValueError(str(exc)) from None
+    return desk, gate
 
 
 def submit(item: dict[str, Any], *, rootdir: str = "", machine: str = "", state: str = "submitted") -> dict[str, Any]:
@@ -203,11 +204,12 @@ def team_roster(root: str = ".", *, team: str = "") -> list[dict[str, Any]]:
 
 
 def attempt(item_id: str, *, by: str, rootdir: str = "", machine: str = "") -> dict[str, Any]:
-    """Claim an item's action before performing it: ``{ok, reason, action}``. Perform
+    """Claim an item's action before performing it: ``{ok, reason, action, before}``
+    (``before``: earlier handouts of the same action on this item, to check before acting again). Perform
     exactly ``action`` and only on ``ok``; the command exits nonzero on a refusal, which
     is logged on the desk. See :func:`equerry.verbs.attempt`."""
     desk, gate = _desk_and_gate(rootdir)  # the desk's gate judges unrouted items and edits
     out = verbs.attempt(desk, item_id, by=by, gate=gate, machine=machine or None)
-    return {"ok": out["ok"], "reason": out["reason"], "action": out["action"]}
+    return {"ok": out["ok"], "reason": out["reason"], "action": out["action"], "before": out["before"]}
 
 TOOLS = [validate_file, kinds, list_items, get_item, submit, record, apply, respond, attempt, decision_stats, team_log, team_roster, consent_decide]

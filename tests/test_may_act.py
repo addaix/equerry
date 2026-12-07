@@ -37,9 +37,9 @@ def test_an_accepted_routed_action_is_handed_out_once(desk):
     assert may_act(item) == (True, "")
     out = _attempt(desk, item)
     assert out["ok"] and out["action"] == {"action": "open_pr", "args": {}} and out["events"] == []
-    assert _attempt(desk, item)["ok"]  # the same actor asking again: the same answer
+    assert not _attempt(desk, item)["ok"]  # handed out once: the same actor asking again is refused too
     other = _attempt(desk, item, by="session:other")
-    assert not other["ok"] and "claimed" in other["reason"]
+    assert not other["ok"] and "handed out" in other["reason"]
 
 
 @pytest.mark.parametrize("verb, extra", [("respond", {"text": "do it yourself"}), ("later", {}), ("ignore", {})])
@@ -124,7 +124,7 @@ def test_the_attempt_tool_and_its_exit_code(tmp_path):
     from equerry import tools
     from equerry.__main__ import REFUSED_EXIT, main
     root = str(tmp_path / "desk")
-    assert tools.attempt("itm-none", by="session:dev", rootdir=root) == {"ok": False, "reason": "no such item", "action": None}
+    assert tools.attempt("itm-none", by="session:dev", rootdir=root) == {"ok": False, "reason": "no such item", "action": None, "before": []}
     with pytest.raises(ValueError):
         tools.attempt("itm-none", by="", rootdir=root)
     assert tools.attempt in tools.TOOLS

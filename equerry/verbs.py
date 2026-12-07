@@ -50,12 +50,12 @@ from collections.abc import Mapping
 
 from dol.atomic import file_lock
 
-from equerry.consent import ACTING_RESPONSES, FROM_DESK, GATE_FIELDS, GateArg, ConsentError, Gate, default_responses, desk_gate
+from equerry.consent import ACTING_RESPONSES, FROM_DESK, GATE_FIELDS, GATE_FILE, GateArg, ConsentError, Gate, default_responses, desk_gate
 from equerry.consent import bound as consent_bound
 from equerry.consent import act_refusal, binding
 from equerry.consent import routed_data as consent_routed_data
 from equerry.contract import errors, validate
-from equerry.events import EventLog, cloudevent, utc_now
+from equerry.events import EventLog, cloudevent, machine_id, utc_now
 from equerry.store import CreateOnceFiles, Desk, KeyConflict, WriteConflict, file_name
 
 PRINCIPAL_SURFACES = frozenset({"tap", "push_action", "voice", "terminal"})
@@ -185,6 +185,7 @@ def submit(
 
     Returns ``{'item', 'created', 'revised', 'events'}``.
     """
+    check_writer(desk)
     gate = _resolve_gate(desk, gate)
     if state not in SUBMIT_STATES:
         raise ValueError(f"submit takes state {SUBMIT_STATES}, not {state!r}")
@@ -206,6 +207,25 @@ def submit(
             except WriteConflict:
                 continue
     raise RuntimeError(f"submit of {fields['dedupe_key']!r} kept conflicting")
+
+
+class NotWriterOfRecord(RuntimeError):
+    """A writer-of-record verb was called on a machine the desk does not name as its writer."""
+
+
+def _desk_writer(desk: Desk) -> str | None:
+    gate = desk_gate(desk.rootdir)
+    return gate.writer if gate is not None else None
+
+
+def check_writer(desk: Desk) -> None:
+    """Raise :class:`NotWriterOfRecord` when the desk's ``gate.json`` names a ``writer`` and
+    this machine (:func:`equerry.events.machine_id`, from ``$EQUERRY_MACHINE`` or the host
+    name: give each machine its own) is not it. The desk folder may be synced; its locks
+    protect one machine, so ``submit``, ``apply`` and ``attempt`` run on one."""
+    writer, here = _desk_writer(desk), machine_id(None)
+    if writer is not None and here != writer:
+        raise NotWriterOfRecord(f"this desk's writer of record is {writer}, not {here}")
 
 
 def _resolve_gate(desk: Desk, gate: GateArg) -> Gate | None:
@@ -517,6 +537,7 @@ def apply(desk: Desk, *, machine: str | None = None, now: str | None = None, gat
 
     Returns ``{'applied': [keys], 'events': [...]}``.
     """
+    check_writer(desk)
     gate = _resolve_gate(desk, gate)
     now = now or utc_now()
     log = _log(desk, machine)
@@ -537,6 +558,7 @@ def respond(desk: Desk, invocation: Mapping[str, Any], *, machine: str | None = 
     Returns ``{'key', 'created', 'refused', 'events'}``: the events this response caused
     (none when it was already applied).
     """
+    check_writer(desk)  # off the writer, nothing is recorded either
     gate = _resolve_gate(desk, gate)  # a broken gate stops it before anything is recorded
     rec = record(desk, invocation, machine=machine, now=now)
     if rec["refused"]:
@@ -549,7 +571,7 @@ def respond(desk: Desk, invocation: Mapping[str, Any], *, machine: str | None = 
 __all__ = ["submit", "record", "apply", "respond", "reindex", "idempotency_key", "PRINCIPAL_SURFACES"]
 
 
-CLAIMS = "claims"  # the desk's create-once folder of claimed actions, one per item revision
+CLAIMS = "claims"  # the desk's create-once folder of handed-out actions: one per item, action and accepting answer
 MAX_ACTOR = 200
 
 
@@ -573,18 +595,39 @@ def _handed_action(desk: Desk, item: Mapping[str, Any], gate: Gate | None) -> tu
     return request, None
 
 
+def _handed_out_before(desk: Desk, claim: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The earlier handouts of the same action and args on this item, for other answers:
+    a re-accept (after a reworded resubmit, or to retry) runs again, but never unknowingly."""
+    store, out = CreateOnceFiles(desk.rootdir / CLAIMS), []
+    for key in store:
+        if not str(key).startswith(f"{claim['item']}#"):
+            continue
+        try:
+            other = store[key]
+        except (KeyError, ValueError, OSError):
+            continue
+        if (isinstance(other, dict) and other.get("answer") != claim["answer"]
+                and (other.get("action"), other.get("args_sha256")) == (claim["action"], claim["args_sha256"])):
+            out.append({k: other.get(k) for k in ("at", "by", "revision")})
+    return sorted(out, key=lambda c: str(c["at"]))
+
+
 def attempt(desk: Desk, item_id: str, *, by: str, gate: GateArg = FROM_DESK, machine: str | None = None,
             now: str | None = None) -> dict[str, Any]:
     """Claim an item's action before performing it: the one place that hands it out.
 
-    Under the writer lock: checks :func:`equerry.consent.act_refusal` (``gate``, by default
-    the desk's own, judges an item it never routed and an edit's new args; with no desk
-    gate, or ``None``, the shipped table judges: ``attempt`` never runs without a table), then claims
-    the item's revision for ``by`` (create-once: another actor's claim is refused; the same
-    actor asking again gets the same answer). Perform exactly the returned ``action``,
-    nothing read from the item afterwards. A no is logged as ``equerry.item.refused``.
+    On the desk's writer of record (see :func:`check_writer`), under the writer lock:
+    checks :func:`equerry.consent.act_refusal` (``gate``, by default the desk's own, judges
+    the item now as well as its stored verdict, an item it never routed and an edit's new
+    args; with no desk gate, or ``None``, the shipped table judges: ``attempt`` never runs
+    without a table), then claims the action for ``by``, create-once per item, action and
+    args and the principal's accepting answer: it goes out once per answer, whoever asks;
+    a new accept (after a resubmit, or to retry) can hand it out again. Perform exactly the
+    returned ``action``, nothing read from the item afterwards. A no is logged as
+    ``equerry.item.refused``.
 
-    Returns ``{'ok', 'reason', 'action', 'events'}``.
+    Returns ``{'ok', 'reason', 'action', 'before', 'events'}``: ``before`` lists earlier
+    handouts of the same action and args on this item (``at``, ``by``, ``revision``).
     """
     if not isinstance(by, str) or not by.strip() or len(by) > MAX_ACTOR:
         raise ValueError(f"by: the actor id of the session about to act (1 to {MAX_ACTOR} characters)")
@@ -597,21 +640,32 @@ def attempt(desk: Desk, item_id: str, *, by: str, gate: GateArg = FROM_DESK, mac
         except (KeyError, ValueError, OSError):
             item = None
         action = None
-        if not isinstance(item, dict):
+        here = machine_id(None)  # this machine's own id: ``machine`` only names the log
+        writer = _desk_writer(desk)
+        if writer is None and (desk.rootdir / GATE_FILE).exists():
+            refusal = ("not_allowed", "a gated desk hands actions out only on the writer of record it names in gate.json")
+        elif writer is not None and here != writer:
+            refusal = ("not_allowed", f"actions are handed out on the desk's writer of record ({writer}), not {here}")
+        elif not isinstance(item, dict):
             refusal = ("not_allowed", "no such item")
         else:
             refusal = act_refusal(item, gate=gate)
             if refusal is None:
                 action, refusal = _handed_action(desk, item, gate)
         if refusal is None:
-            digest = binding(action)["args_sha256"]
-            claim = {"item": item["id"], "revision": item["revision"], "by": by, "action": action["action"], "args_sha256": digest}
+            bound_to = binding(action)
+            answer = item["last_response"].get("key", "")
+            key = f"{item['id']}#" + hashlib.sha256(json.dumps([bound_to, answer], sort_keys=True).encode("utf-8")).hexdigest()[:32]
+            claim = {"item": item["id"], "revision": item["revision"], "answer": answer, "by": by, "machine": here,
+                     "at": now, **bound_to}
             try:
-                CreateOnceFiles(desk.rootdir / CLAIMS).add(f"{item['id']}@{item['revision']}", claim)
-            except KeyConflict:
-                refusal = ("not_allowed", "another actor has claimed this action")
+                created = CreateOnceFiles(desk.rootdir / CLAIMS).add(key, claim)
+            except (KeyConflict, OSError, ValueError):  # a conflict, or something odd at the claim's path: never twice
+                created = False
+            if not created:  # whoever asks: this action, for this answer of the principal's, went out once
+                refusal = ("not_allowed", "this action was already handed out for the principal's answer")
         if refusal is None:
-            return {"ok": True, "reason": "", "action": action, "events": []}
+            return {"ok": True, "reason": "", "action": action, "before": _handed_out_before(desk, claim), "events": []}
     reason, detail = refusal
     known = isinstance(item, dict)
     subject = item_id if known else "attempt:" + hashlib.sha256(str(item_id).encode("utf-8")).hexdigest()[:16]
@@ -620,4 +674,4 @@ def attempt(desk: Desk, item_id: str, *, by: str, gate: GateArg = FROM_DESK, mac
     event = cloudevent("equerry.item.refused", {"reason": reason, "by": by, "detail": detail},
                        source=log.source, subject=subject, id=f"refused-act-{subject}-{revision}-{digest}", time=now)
     log.append(event)
-    return {"ok": False, "reason": detail, "action": None, "events": [event]}
+    return {"ok": False, "reason": detail, "action": None, "before": [], "events": [event]}

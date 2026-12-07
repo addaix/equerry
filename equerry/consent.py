@@ -49,6 +49,7 @@ from typing import Any
 import yaml
 
 from equerry.contract import schema
+from equerry.events import machine_id
 
 #: The three settings, least strict first: combining two always keeps the later one.
 SETTINGS = ("allowed", "ask_first", "off")
@@ -721,6 +722,8 @@ class Gate:
     today: date | None = None
     #: A table no verdict may be looser than (a desk's own gate: the shipped table).
     floor: Table | None = None
+    #: The desk's writer of record (a machine id): ``attempt`` hands actions out only there.
+    writer: str | None = None
 
     def verdict(self, item: Mapping[str, Any]) -> Verdict | None:
         """The verdict on the item's ``action_request``; ``None`` when it has none."""
@@ -785,9 +788,10 @@ def act_refusal(item: Mapping[str, Any], *, gate: Gate | None = None) -> tuple[s
     detail)`` with a refusal reason of the contract, or ``None`` when it may.
 
     It may when the item is ``working`` because the principal accepted or edited its
-    current revision, and the verdict is performable: the gate's, bound to the current
-    ``action_request``, or, for an item the gate never routed, ``gate``'s verdict now
-    (default: the shipped table), so an ``off`` action is refused whoever routed it or not.
+    current revision, and the verdict is performable: the stored one (bound to the current
+    ``action_request``) and ``gate``'s verdict now (default: the shipped table), the
+    stricter of the two, so a narrowing made after routing holds, and an ``off`` action is
+    refused whoever routed it or not.
     (An edit's new args are checked by :func:`equerry.verbs.attempt`, which reads them.)
     """
     state = item.get("state")
@@ -801,14 +805,13 @@ def act_refusal(item: Mapping[str, Any], *, gate: Gate | None = None) -> tuple[s
     request = item.get("action_request")
     if not isinstance(request, Mapping) or not request.get("action"):
         return "not_allowed", "the item has no action"
-    if "consent" not in item:
-        return _performable((gate or Gate()).verdict(item), item)
-    verdict = item["consent"]
-    if not isinstance(verdict, Mapping) or verdict.get("setting") not in _PERFORMABLE:
-        return "off_by_consent", f"{item.get('action_class', 'its class')} is off or unreadable: no agent performs it"
-    if not bound(verdict, request):
-        return "off_by_consent", "the action changed since the gate routed it"
-    return None
+    if "consent" in item:
+        verdict = item["consent"]
+        if not isinstance(verdict, Mapping) or verdict.get("setting") not in _PERFORMABLE:
+            return "off_by_consent", f"{item.get('action_class', 'its class')} is off or unreadable: no agent performs it"
+        if not bound(verdict, request):
+            return "off_by_consent", "the action changed since the gate routed it"
+    return _performable((gate or Gate()).verdict(item), item)  # now, too: the stricter of the stored and the current
 
 
 def _performable(verdict: Verdict | None, item: Mapping[str, Any]) -> tuple[str, str] | None:
@@ -834,7 +837,7 @@ GATE_FILE = "gate.json"
 #: To drop the desk's gate on purpose, remove both files (and this machine's latch).
 GATE_LATCH = "gate.required"
 MAX_GATE_BYTES = 1 << 20  # the gate file and its table: a megabyte is far more than either needs
-_GATE_KEYS = frozenset({"table", "layers"})
+_GATE_KEYS = frozenset({"table", "layers", "writer"})
 
 
 class GateError(ConsentError):
@@ -940,7 +943,10 @@ def desk_gate(rootdir: str | Path) -> Gate | None:
     if not isinstance(data, dict):
         raise GateError(f"{GATE_FILE}: a JSON object with table and layers")
     if set(data) - _GATE_KEYS:
-        raise GateError(f"{GATE_FILE}: unknown keys (only table and layers)")
+        raise GateError(f"{GATE_FILE}: unknown keys (only table, layers and writer)")
+    writer = data.get("writer")
+    if writer is not None and (not isinstance(writer, str) or not writer or machine_id(writer) != writer):
+        raise GateError(f"{GATE_FILE}: writer is a machine id ([a-z0-9-]+), as equerry.events.machine_id gives it")
     table = _gate_table(root, data.get("table", "default"))
     layers = data.get("layers", {})
     if not isinstance(layers, dict) or not all(isinstance(v, dict) for v in layers.values()):
@@ -957,7 +963,7 @@ def desk_gate(rootdir: str | Path) -> Gate | None:
         checked.append((str(name), normal))
     floor = default_table()
     _latch(root, loosest(table, floor=floor, layers=checked))
-    return Gate(table=table, layers=tuple(checked), floor=floor)
+    return Gate(table=table, layers=tuple(checked), floor=floor, writer=writer)
 
 
 def _latched(root: Path) -> bool:
