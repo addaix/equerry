@@ -963,7 +963,7 @@ def gate_latch_path(rootdir: str | Path) -> Path:
 
     It is per state folder, not per machine in every sense: a process with another
     ``XDG_STATE_HOME`` or ``HOME`` (a scheduled job, another account), a recreated desk
-    folder (a new inode), and a machine that has never read the gate (a new writer of
+    folder or one whose device or inode changes (a remount, a sync client replacing it), and a machine that has never read the gate (a new writer of
     record) each start without it, held only by the shipped table's floor."""
     env = os.environ.get("XDG_STATE_HOME", "")
     state = Path(env) if env and Path(env).is_absolute() else Path.home() / ".local" / "state"
@@ -1078,17 +1078,25 @@ def desk_gate(rootdir: str | Path) -> Gate | None:
 _RESET = "to start again, remove this machine's latch (equerry.consent.gate_latch_path(<desk folder>) names it)"
 
 
-def _held_latch(path: Path) -> Any:
-    """This machine's latch as JSON; empty, cut short or not JSON is a :class:`GateError`
-    that says how to start again."""
+def _held_latch(path: Path) -> dict[str, Any]:
+    """This machine's latch, checked whole: ``{"loosest": {class: setting}, "tables":
+    [{"sha256": text, "data": {...}, ...}]}``. Anything else (empty, not UTF-8, not JSON, a
+    directory, a dangling link, an unknown setting, a malformed entry) is a
+    :class:`GateError` that says how to start again: it never fails open."""
     try:
-        return json.loads(_text(_read_small(path, "this machine's latch", limit=MAX_LATCH_BYTES), "this machine's latch"))
-    except GateError:  # too large, not a regular file: its own message
-        raise
+        held = json.loads(_text(_read_small(path, "this machine's latch", limit=MAX_LATCH_BYTES), "this machine's latch"))
+    except GateError as exc:
+        raise GateError(f"{exc}; {_RESET}") from None
     except (ValueError, RecursionError):
-        problem = True
-    if problem:
+        raise GateError(f"{GATE_FILE}: this machine's latch is unreadable; {_RESET}") from None
+    loose = held.get("loosest") if isinstance(held, dict) else None
+    tables = held.get("tables", []) if isinstance(held, dict) else None
+    if not (isinstance(loose, dict) and all(isinstance(c, str) and v in SETTINGS for c, v in loose.items())
+            and isinstance(tables, list)
+            and all(isinstance(t, dict) and isinstance(t.get("sha256"), str) and isinstance(t.get("data"), dict)
+                    for t in tables)):
         raise GateError(f"{GATE_FILE}: this machine's latch is unreadable; {_RESET}")
+    return held
 
 
 def _latched_table(entry: Any) -> Table:
@@ -1150,23 +1158,18 @@ def _latch(root: Path, settings: Mapping[str, str], entry: Mapping[str, Any] | N
         tmp = mine.with_name(f".{mine.name}.{os.getpid()}.{threading.get_ident()}.tmp")
         with file_lock(mine):
             try:
-                if not mine.exists():
+                if not mine.exists() and not mine.is_symlink():  # a dangling link is damage, not "none"
                     tmp.write_text(body(settings, tables), encoding="utf-8")
                     os.replace(tmp, mine)
                 else:
                     held = _held_latch(mine)
-                    before = held.get("loosest") if isinstance(held, dict) else None
-                    kept = held.get("tables", []) if isinstance(held, dict) else None
-                    if not isinstance(before, dict) or not isinstance(kept, list):
-                        raise GateError(f"{GATE_FILE}: this machine's latch is unreadable; {_RESET}")
-                    looser = [c for c, v in before.items() if v in SETTINGS and _rank(settings.get(c, "allowed")) < _rank(v)]
+                    before, kept = held["loosest"], held.get("tables", [])
+                    looser = [c for c, v in before.items() if _rank(settings.get(c, "allowed")) < _rank(v)]
                     if looser:
                         raise GateError(f"{GATE_FILE}: the gate is looser than the one this machine latched "
                                         f"({len(looser)} classes); to accept it, remove this machine's latch "
                                         "(equerry.consent.gate_latch_path(<desk folder>) names it)")
-                    known = {t.get("sha256") for t in kept if isinstance(t, dict) and isinstance(t.get("sha256"), str)}
-                    if any(not isinstance(t, dict) or not isinstance(t.get("sha256"), str) for t in kept):
-                        raise GateError(f"{GATE_FILE}: this machine's latch is unreadable; {_RESET}")
+                    known = {t["sha256"] for t in kept}
                     tables = kept + [t for t in tables if t["sha256"] not in known]
                     if before != dict(settings) or len(tables) != len(kept):  # stricter, or a new table
                         tmp.write_text(body(settings, tables), encoding="utf-8")

@@ -122,3 +122,24 @@ def test_a_damaged_latch_file_names_the_way_out(root, text):
     gate_latch_path(root).write_text(text)
     with pytest.raises(GateError, match="gate_latch_path"):
         desk_gate(root)
+
+
+@pytest.mark.parametrize("damage", ["not utf-8", "a directory", "an unknown setting", "a dangling link"])
+def test_any_damaged_latch_names_the_way_out(root, damage, tmp_path):
+    _table(root, "")
+    desk_gate(root)
+    latch = gate_latch_path(root)
+    if damage == "not utf-8":
+        latch.write_bytes(b"\xff\xfe{")
+    elif damage == "an unknown setting":
+        held = json.loads(latch.read_text())
+        held["loosest"]["publish"] = "OFF"
+        latch.write_text(json.dumps(held))
+    else:
+        latch.rename(tmp_path / "moved-latch")
+        if damage == "a directory":
+            latch.mkdir()
+        else:
+            latch.symlink_to(tmp_path / "nowhere")
+    with pytest.raises(GateError, match="gate_latch_path"):
+        desk_gate(root)
