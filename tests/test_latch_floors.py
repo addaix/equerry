@@ -97,15 +97,90 @@ def test_a_full_latch_and_an_unreadable_one_name_the_way_out(root, monkeypatch):
         desk_gate(root)
 
 
-def test_a_revocation_written_as_a_date_time_latches_and_reads_back(root):
-    """A YAML date-time (``2099-01-01 10:00:00``) is kept in the latch as text: reading it
-    back must not brick the gate (review of #74)."""
-    rule = "{id: no-prod, class: reversible, match: \"args.title == 'prod'\", setting: 'off'"
-    _table(root, f"rules: [{rule}, revoked: 2099-01-01 10:00:00}}]\n")
+RULE = "{id: no-prod, class: reversible, match: \"args.title == 'prod'\", setting: 'off'"
+
+
+def test_a_live_table_with_a_revocation_time_is_refused(root):
+    """``revoked`` is a day: a time part would stop a tightening rule up to a day early without a word (#82)."""
+    for written in ("2099-01-01 23:00:00", "'2099-01-01 23:00'", "'2099-01-01T23:00:00Z'"):
+        _table(root, f"rules: [{RULE}, revoked: {written}}}]\n")
+        with pytest.raises(GateError, match="invalid"):
+            desk_gate(root)
+    _table(root, f"rules: [{RULE}, revoked: 2099-01-01}}]\n")
     assert desk_gate(root).verdict(PROD).setting == "off"
+
+
+def test_a_date_time_an_older_latch_kept_still_reads_back(root):
+    """A latch written before time parts were refused holds the date-time as text: reading it
+    back must not brick the gate (review of #74)."""
+    _table(root, f"rules: [{RULE}, revoked: 2099-01-01}}]\n")
+    desk_gate(root)
+    latch = gate_latch_path(root)
+    held = json.loads(latch.read_text())
+    held["tables"][0]["data"]["rules"][0]["revoked"] = "2099-01-01 10:00:00"
+    latch.write_text(json.dumps(held))
     _table(root, "")
     assert desk_gate(root).verdict(PROD).setting == "off"
     assert desk_gate(root).verdict(PR).setting == "allowed"
+
+
+def _gate_json(root, layers):
+    (root / "gate.json").write_text(json.dumps({"table": "t.yaml", "layers": layers}))
+
+
+def test_dropping_a_layer_alone_is_still_refused(root):
+    _table(root, "")
+    _gate_json(root, {"team": {"reversible": "ask_first"}})
+    assert desk_gate(root).verdict(PR).setting == "ask_first"
+    _gate_json(root, {})
+    with pytest.raises(GateError, match="looser"):
+        desk_gate(root)
+
+
+def test_a_layer_narrowing_stays_a_floor_when_a_new_table_moves_the_action_to_another_class(root):
+    """Held by the class-wide latch alone, a layer on ``reversible`` left ``open_pr`` free to be
+    reclassified into a class the layer never named (#82)."""
+    _table(root, "")
+    _gate_json(root, {"team": {"reversible": "ask_first"}})
+    assert desk_gate(root).verdict(PR).setting == "ask_first"
+    _table(root, "classify: [{id: pr-as-publish, action: open_pr, class: publish}]\n"
+                 "classes: {publish: allowed, reversible: ask_first}\n")
+    _gate_json(root, {})  # the layer is gone and the class-wide latch is met, but open_pr now leaves the class
+    assert desk_gate(root).verdict(PR).setting == "ask_first"
+
+
+def test_a_held_layer_is_a_floor_even_when_the_gate_no_longer_lists_it(root):
+    _table(root, "")
+    _gate_json(root, {"team": {"reversible": "ask_first"}})
+    desk_gate(root)
+    gate = desk_gate(root)
+    assert gate.held_layers and gate.held_layers[0][1] == {"reversible": "ask_first"}
+
+
+def test_removing_the_latch_forgets_the_layer_floors(root):
+    _table(root, "")
+    _gate_json(root, {"team": {"reversible": "ask_first"}})
+    desk_gate(root)
+    gate_latch_path(root).rename(gate_latch_path(root).with_suffix(".old"))
+    _gate_json(root, {})
+    assert desk_gate(root).verdict(PR).setting == "allowed"
+    assert desk_gate(root).held_layers == ()
+
+
+def test_the_same_layers_do_not_grow_the_latch_and_a_damaged_layer_entry_names_the_way_out(root):
+    _table(root, "")
+    _gate_json(root, {"team": {"reversible": "ask_first"}})
+    desk_gate(root)
+    first = gate_latch_path(root).read_text()
+    desk_gate(root)
+    assert gate_latch_path(root).read_text() == first
+    latch = gate_latch_path(root)
+    held = json.loads(first)
+    for data in ({"reversible": "nonsense"}, {"no_such_class": "off"}):
+        held["layers"] = [{"name": "team", "data": data}]
+        latch.write_text(json.dumps(held))
+        with pytest.raises(GateError, match="gate_latch_path"):
+            desk_gate(root)
 
 
 @pytest.mark.parametrize("key", ["2026-12-01", "1"])
