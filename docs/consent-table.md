@@ -8,7 +8,7 @@ Design record, 2026-11-09. Half of the gate in [architecture.md](architecture.md
 |---|---|---|
 | `allowed` | an agent may do it without asking, if the representative agrees | `route: auto` when risk is `low` and coverage `direct` or `adjacent`; otherwise `route: shown` (an `input-required` item) |
 | `ask_first` | the principal answers every instance | always `route: shown`; the representative's note is attached, never decisive |
-| `off` | no agent performs it, ever | the item still reaches the desk, as a request for the principal to do it by hand (`tier`, `prompt`, links); `accept` is removed from `allowed_responses`; an agent that tries it anyway is refused and the refusal is logged |
+| `off` | no agent performs it, ever | the item still reaches the desk, as a request for the principal to do it by hand (`tier`, `prompt`, links); `accept` and `edit` (both hand the action to an agent) are removed from `allowed_responses`; either one sent anyway is refused with `off_by_consent` and the refusal is logged |
 
 Severity order: `off` is stricter than `ask_first`, which is stricter than `allowed`. Combining two settings always takes the stricter.
 
@@ -47,8 +47,10 @@ A team's engagement letter ([teams.md](teams.md)) may carry a `consent:` map in 
 2. **Look up.** The class default, then the most specific matching rule from `rules`. Only a rule over facts whose match surely holds can win outright. A rule whose match cannot be decided, or that reads what the raiser says, can only make the setting stricter, and only when it would have outranked the winner: not knowing never loosens a verdict. A rule that widens its class must read only facts.
 3. **Narrow.** Apply the team letter's `consent:` entry for that class, if the item came from a team, and any other narrowing layer; keep the strictest.
 4. **Set reversibility.** `two_way` for `reversible` and for `create_agent_primitive` (a primitive is undone by removing it), `one_way` for the other gated classes, `unknown` for `unknown`. (A rule marking a target's recovery window as `two_way` is not built yet.) This is the one reversibility checklist shared with openloops: its three words map as `reversible` → `two_way`, `costly` → `one_way`, `irreversible` → `one_way`.
-5. **Route.** `off`: shown as a by-hand request, `accept` removed. `ask_first`: shown. `allowed`: ask the representative; `auto` on low risk with direct or adjacent coverage and a `decision.confidence` of `high` when the item carries one, otherwise shown. Confidence can only make a route stricter, never widen it. An item with no action to take and nothing to decide may be `logged` under tolerance.
+5. **Route.** `off`: shown as a by-hand request, `accept` and `edit` removed. `ask_first`: shown. `allowed`: ask the representative; `auto` on low risk with direct or adjacent coverage and a `decision.confidence` of `high` when the item carries one, otherwise shown. Confidence can only make a route stricter, never widen it. An item with no action to take and nothing to decide may be `logged` under tolerance.
 6. **Log.** Write `equerry.item.routed` before anything acts, then the state change.
+
+In code: `equerry.verbs.submit(desk, item, gate=equerry.consent.Gate(table=..., layers=..., facts=...))` runs steps 1 to 6 for an item with an `action_request`, inside the desk's writer lock, and writes the verdict on the item (`action_class`, `reversibility`, `route`, `consent`). `consent` is bound to the action and a digest of its args (`equerry.consent.binding`), and only the gate writes it. The store refuses `accept` and `edit` with `off_by_consent` when `consent.setting` is `off`, whatever `allowed_responses` says; when the item's action or args no longer match the verdict (a revision that skipped the gate); and when an `edit`'s new args route to `off`, or no gate is at hand to route them (`apply(..., gate=...)`). Without a gate, `submit` routes nothing. Until the representative's assessment is wired in, every routed item is `shown`.
 
 An item whose options span classes is routed by its strictest option, and each option carries its own `action_class` so the page can mark which choices are one-way.
 

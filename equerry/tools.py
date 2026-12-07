@@ -52,7 +52,8 @@ def kinds() -> list[str]:
 
 def submit(item: dict[str, Any], *, rootdir: str = "", machine: str = "", state: str = "submitted") -> dict[str, Any]:
     """Put an item on the desk at ``rootdir``, or merge it into the open item with its
-    ``dedupe_key``; on the desk's writer of record. See :func:`equerry.verbs.submit`."""
+    ``dedupe_key``; on the desk's writer of record. See :func:`equerry.verbs.submit`.
+    Routing is the desk's, never the caller's: no gate is chosen here."""
     out = verbs.submit(mk_desk(rootdir or None), item, state=state, machine=machine or None)
     return {"item": out["item"], "created": out["created"], "revised": out["revised"]}
 
