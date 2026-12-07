@@ -809,3 +809,55 @@ def may_act(item: Mapping[str, Any], *, gate: Gate | None = None) -> tuple[bool,
     """
     refusal = act_refusal(item, gate=gate)
     return (refusal is None, refusal[1] if refusal else "")
+#: The desk's own gate, in the desk folder: ``{"table": "default" | <path>, "layers": {name: {class: setting}}}``.
+GATE_FILE = "gate.json"
+_GATE_KEYS = frozenset({"table", "layers"})
+
+
+def desk_gate(rootdir: str | Path) -> Gate | None:
+    """The gate the desk at ``rootdir`` names in its ``gate.json``, or ``None`` when it has none.
+
+    ``table`` is ``default`` (the shipped table) or a path, relative to the desk folder
+    unless absolute; ``layers`` maps a layer's name to its ``{class: setting}`` narrowing.
+    A file that cannot be read or validated raises :class:`ConsentError`, naming the
+    fault, never the file's text: a broken gate never lets items through unrouted.
+    """
+    root = Path(rootdir).expanduser()
+    path = root / GATE_FILE
+    if not path.exists():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ConsentError(f"{GATE_FILE}: cannot read ({type(exc).__name__})") from None
+    except ValueError:
+        raise ConsentError(f"{GATE_FILE}: not JSON") from None
+    if not isinstance(data, dict):
+        raise ConsentError(f"{GATE_FILE}: a JSON object with table and layers")
+    unknown = set(data) - _GATE_KEYS
+    if unknown:
+        raise ConsentError(f"{GATE_FILE}: unknown keys (only table and layers)")
+    table_ref = data.get("table", "default")
+    if not isinstance(table_ref, str) or not table_ref:
+        raise ConsentError(f"{GATE_FILE}: table is 'default' or a path")
+    if table_ref == "default":
+        table = default_table()
+    else:
+        table_path = Path(table_ref).expanduser()
+        try:
+            table = load_table(table_path if table_path.is_absolute() else root / table_path)
+        except (OSError, UnicodeDecodeError) as exc:
+            raise ConsentError(f"{GATE_FILE}: its table cannot be read ({type(exc).__name__})") from None
+    layers = data.get("layers", {})
+    if not isinstance(layers, dict) or not all(isinstance(v, dict) for v in layers.values()):
+        raise ConsentError(f"{GATE_FILE}: layers maps a name to {{class: setting}}")
+    checked = []
+    for name, mapping in layers.items():
+        try:
+            for cls, value in mapping.items():
+                _class_of(cls, name)
+                setting_of(value, where=f"{name}.{cls}")
+        except ConsentError:
+            raise ConsentError(f"{GATE_FILE}: layer {name!r} names an unknown class or setting") from None
+        checked.append((str(name), dict(mapping)))
+    return Gate(table=table, layers=tuple(checked))
