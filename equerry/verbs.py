@@ -52,11 +52,11 @@ from dol.atomic import file_lock
 
 from equerry.consent import ACTING_RESPONSES, GATE_FIELDS, ConsentError, Gate, default_responses
 from equerry.consent import bound as consent_bound
-from equerry.consent import act_refusal
+from equerry.consent import act_refusal, binding
 from equerry.consent import routed_data as consent_routed_data
 from equerry.contract import errors, validate
 from equerry.events import EventLog, cloudevent, utc_now
-from equerry.store import Desk, KeyConflict, WriteConflict, file_name
+from equerry.store import CreateOnceFiles, Desk, KeyConflict, WriteConflict, file_name
 
 PRINCIPAL_SURFACES = frozenset({"tap", "push_action", "voice", "terminal"})
 TERMINAL = frozenset({"completed", "failed", "canceled", "rejected"})
@@ -537,30 +537,73 @@ def respond(desk: Desk, invocation: Mapping[str, Any], *, machine: str | None = 
 __all__ = ["submit", "record", "apply", "respond", "reindex", "idempotency_key", "PRINCIPAL_SURFACES"]
 
 
-def attempt(desk: Desk, item_id: str, *, by: str, machine: str | None = None, now: str | None = None,
-            require_routed: bool = False) -> dict[str, Any]:
-    """Ask, before acting, whether ``by`` may perform the item's action now
-    (:func:`equerry.consent.act_refusal`); a no is logged as ``equerry.item.refused``.
+CLAIMS = "claims"  # the desk's create-once folder of claimed actions, one per item revision
+MAX_ACTOR = 200
 
-    The same refused attempt again is the same event (it is read once). Returns
-    ``{'ok', 'reason', 'events'}``.
-    """
+
+def _handed_action(desk: Desk, item: Mapping[str, Any], gate: Gate | None) -> tuple[dict[str, Any], tuple[str, str] | None]:
+    """The action the principal handed over (an edit's args replace the item's) and,
+    for edited args, the verdict on them."""
+    request = dict(item["action_request"])
+    if item["last_response"]["type"] != "edit":
+        return request, None
     try:
-        item = desk.items[item_id]
+        answer = desk.responses[item["last_response"].get("key", "")]
     except (KeyError, ValueError, OSError):
-        item = None
-    if not isinstance(item, dict):
-        refusal = ("not_allowed", "no such item")
-    else:
-        refusal = act_refusal(item, require_routed=require_routed)
-    if refusal is None:
-        return {"ok": True, "reason": "", "events": []}
-    reason, detail = refusal
+        answer = None
+    if not isinstance(answer, dict):
+        return request, ("not_allowed", "the edit's args cannot be read")
+    if answer.get("args"):
+        request["args"] = answer["args"]
+        verdict = (gate or Gate()).verdict({**item, "action_request": request})
+        if verdict is not None and verdict.setting == "off":
+            return request, ("off_by_consent", f"the edited args make it {verdict.action_class}, which is off")
+    return request, None
+
+
+def attempt(desk: Desk, item_id: str, *, by: str, gate: Gate | None = None, machine: str | None = None,
+            now: str | None = None) -> dict[str, Any]:
+    """Claim an item's action before performing it: the one place that hands it out.
+
+    Under the writer lock: checks :func:`equerry.consent.act_refusal` (``gate`` judges an
+    item it never routed, and an edit's new args; default: the shipped table), then claims
+    the item's revision for ``by`` (create-once: another actor's claim is refused; the same
+    actor asking again gets the same answer). Perform exactly the returned ``action``,
+    nothing read from the item afterwards. A no is logged as ``equerry.item.refused``.
+
+    Returns ``{'ok', 'reason', 'action', 'events'}``.
+    """
+    if not isinstance(by, str) or not by.strip() or len(by) > MAX_ACTOR:
+        raise ValueError(f"by: the actor id of the session about to act (1 to {MAX_ACTOR} characters)")
+    now = now or utc_now()
     log = _log(desk, machine)
-    revision = item.get("revision") if isinstance(item, dict) else 0
-    digest = hashlib.sha256(json.dumps([reason, detail, by]).encode("utf-8")).hexdigest()[:12]
+    with _writer(desk):
+        try:
+            item = desk.items[item_id]
+        except (KeyError, ValueError, OSError):
+            item = None
+        action = None
+        if not isinstance(item, dict):
+            refusal = ("not_allowed", "no such item")
+        else:
+            refusal = act_refusal(item, gate=gate)
+            if refusal is None:
+                action, refusal = _handed_action(desk, item, gate)
+        if refusal is None:
+            digest = binding(action)["args_sha256"]
+            claim = {"item": item["id"], "revision": item["revision"], "by": by, "action": action["action"], "args_sha256": digest}
+            try:
+                CreateOnceFiles(desk.rootdir / CLAIMS).add(f"{item['id']}@{item['revision']}", claim)
+            except KeyConflict:
+                refusal = ("not_allowed", "another actor has claimed this action")
+        if refusal is None:
+            return {"ok": True, "reason": "", "action": action, "events": []}
+    reason, detail = refusal
+    known = isinstance(item, dict)
+    subject = item_id if known else "attempt:" + hashlib.sha256(str(item_id).encode("utf-8")).hexdigest()[:16]
+    revision = item.get("revision") if known else 0
+    digest = hashlib.sha256(json.dumps([reason, detail, by, now]).encode("utf-8")).hexdigest()[:12]
     event = cloudevent("equerry.item.refused", {"reason": reason, "by": by, "detail": detail},
-                       source=log.source, subject=item_id, id=f"refused-act-{item_id}-{revision}-{digest}",
-                       time=now or utc_now())
+                       source=log.source, subject=subject, id=f"refused-act-{subject}-{revision}-{digest}", time=now)
     log.append(event)
-    return {"ok": False, "reason": detail, "events": [event]}
+    return {"ok": False, "reason": detail, "action": None, "events": [event]}
