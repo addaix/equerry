@@ -152,10 +152,13 @@ def test_an_or_counts_its_least_specific_branch():
     assert parse("args.a == 'x' and args.b == 'y' or args.c == 'z'").specificity == 1
 
 
-def test_a_revoked_datetime_is_read_as_its_day():
+def test_a_revoked_datetime_is_refused_in_a_live_table_and_read_as_its_day_in_a_latched_one():
     from datetime import datetime
+    from equerry.consent import table_from
     rule = {**WIDEN, "revoked": datetime(2026, 12, 10, 10, 0)}
-    table = _table(classify=default_table_classify(), rules=[rule])
+    with pytest.raises(ConsentError, match="not a date"):
+        _table(classify=default_table_classify(), rules=[rule])
+    table = table_from({"version": 1, "own_orgs": ["acme"], "rules": [rule]}, base=default_table(), latched=True)
     assert decide("publish_page", facts={"target": "docs-site", "owner": "acme"}, table=table, today=date(2026, 12, 11)).setting == "ask_first"
 
 

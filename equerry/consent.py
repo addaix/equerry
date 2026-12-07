@@ -417,8 +417,10 @@ def _label(value: Any, where: str) -> str:
     return text
 
 
-def table_from(data: Mapping[str, Any], *, source: str = "default", base: Table | None = None) -> Table:
-    """Validate a table read from YAML. Classes it leaves out keep ``base``'s setting, and
+def table_from(data: Mapping[str, Any], *, source: str = "default", base: Table | None = None,
+               latched: bool = False) -> Table:
+    """Validate a table read from YAML. ``latched`` reads a table this machine kept in its latch, where a
+    ``revoked`` written before time parts were refused may still be a date-time (read as its day). Classes it leaves out keep ``base``'s setting, and
     with no ``classify`` key at all it keeps ``base``'s classification rules."""
     if not isinstance(data, Mapping):
         raise ConsentError(f"{source}: a consent table is a mapping, not {type(data).__name__}")
@@ -476,7 +478,7 @@ def table_from(data: Mapping[str, Any], *, source: str = "default", base: Table 
             raise ConsentError(f"{where}: needs id, class, match and setting")
         entry = {**rule, "id": _label(rule["id"], f"{where}.id"), "class": _class_of(rule["class"], where),
                  "setting": setting_of(rule["setting"], where=f"{where}.setting"), "match": _condition(rule["match"], f"{where}.match", facts),
-                 "revoked": _day(rule.get("revoked"), f"{where}.revoked")}
+                 "revoked": _day(rule.get("revoked"), f"{where}.revoked", strict=not latched)}
         if _rank(entry["setting"]) < _rank(classes[entry["class"]]):
             _only_facts(entry["match"], facts, f"{where}.match")
         # A rule over what the raiser says may only ever tighten (see look_up).
@@ -488,13 +490,17 @@ def table_from(data: Mapping[str, Any], *, source: str = "default", base: Table 
                  own_orgs=_owners(data.get("own_orgs") or [], f"{source} own_orgs"), source=source, inherited=inherited)
 
 
-def _day(value: Any, where: str) -> date | None:
-    if isinstance(value, datetime):
-        return value.date()
-    if value is None or isinstance(value, date):
+def _day(value: Any, where: str, *, strict: bool = True) -> date | None:
+    """A ``revoked`` day. ``strict`` (a live table) refuses a time part: it would be cut to its date and compared
+    with the machine's local date, ending a tightening rule up to a day early without a word (#82). A latched
+    table (``strict=False``) may still hold a date-time an older version accepted, as text, and reads its day."""
+    if value is None or (isinstance(value, date) and not isinstance(value, datetime)):
         return value
-    # a date, or a YAML date-time as the latch keeps it, as text (#74 review)
-    for parse in (date.fromisoformat, lambda text: datetime.fromisoformat(text).date()):
+    if isinstance(value, datetime):
+        if strict:
+            raise ConsentError(f"{where}: a day (YYYY-MM-DD), not a date and time")
+        return value.date()
+    for parse in (date.fromisoformat, *(() if strict else (lambda text: datetime.fromisoformat(text).date(),))):
         try:
             return parse(str(value))
         except ValueError:
@@ -821,13 +827,16 @@ class Gate:
     floor: Table | Sequence[Table] | None = None
     #: The desk's writer of record (a machine id): ``attempt`` hands actions out only there.
     writer: str | None = None
+    #: Narrowing layers this machine's latch holds from gate files it read (``latched:<name>``): they apply to
+    #: every table above, so a tightening only a layer made is not forgotten when a later gate drops it (#82).
+    held_layers: Sequence[tuple[str, Mapping[str, Any]]] = ()
 
     def verdict(self, item: Mapping[str, Any]) -> Verdict | None:
         """The verdict on the item's ``action_request``; ``None`` when it has none."""
         request = item.get("action_request")
         if not isinstance(request, Mapping) or not request.get("action"):
             return None
-        layers = list((self.layers(item) if callable(self.layers) else self.layers) or ())
+        layers = list((self.layers(item) if callable(self.layers) else self.layers) or ()) + list(self.held_layers)
         facts = self.facts(item) if callable(self.facts) else self.facts
         floors = [] if self.floor is None else [self.floor] if isinstance(self.floor, Table) else list(self.floor)
         tables = [self.table] + floors
@@ -1029,7 +1038,9 @@ def desk_gate(rootdir: str | Path) -> Gate | None:
     (:func:`gate_latch_path`), the loosest setting each class can reach: a later gate that
     is looser for any class is refused until someone removes that latch by hand; an equal
     or stricter one is accepted. The latch also keeps every desk table it accepted, and
-    each stays a floor: dropping a saved rule or a classification never loosens a verdict. Anything that cannot be read, validated or latched raises
+    each stays a floor: dropping a saved rule or a classification never loosens a verdict. The gate's
+    layers are kept the same way (``Gate.held_layers``): a layer's narrowing is not forgotten when a later
+    gate drops it and moves the action to another class. Anything that cannot be read, validated or latched raises
     :class:`GateError`, naming the fault, never the files' text: a broken or replaced gate
     never lets items through.
     """
@@ -1070,9 +1081,11 @@ def desk_gate(rootdir: str | Path) -> Gate | None:
                 raise GateError(f"{GATE_FILE}: layer {n} names an unknown class or setting") from None
         checked.append((str(name), normal))
     shipped = default_table()
-    latched = _latch(root, loosest(table, floor=shipped, layers=checked), table_entry)
+    layer_entries = [{"name": name, "data": json.loads(_canonical(mapping))} for name, mapping in checked]
+    latched, kept_layers = _latch(root, loosest(table, floor=shipped, layers=checked), table_entry, layer_entries)
     floors = [shipped] + [_latched_table(entry) for entry in latched]
-    return Gate(table=table, layers=tuple(checked), floor=tuple(floors), writer=writer)
+    held = tuple((f"latched:{entry['name']}", entry["data"]) for entry in kept_layers)
+    return Gate(table=table, layers=tuple(checked), floor=tuple(floors), writer=writer, held_layers=held)
 
 
 _RESET = "to start again, remove this machine's latch (equerry.consent.gate_latch_path(<desk folder>) names it)"
@@ -1082,7 +1095,8 @@ def _held_latch(path: Path) -> dict[str, Any]:
     """This machine's latch, checked whole: ``{"loosest": {class: setting}, "tables":
     [{"sha256": text, "data": {...}, ...}]}``. Anything else (empty, not UTF-8, not JSON, a
     directory, a dangling link, an unknown setting, a malformed entry) is a
-    :class:`GateError` that says how to start again: it never fails open."""
+    :class:`GateError` that says how to start again: it never fails open. ``layers`` (optional, as older latches have
+    none) is ``[{"name": text, "data": {class: setting}}]``."""
     try:
         held = json.loads(_text(_read_small(path, "this machine's latch", limit=MAX_LATCH_BYTES), "this machine's latch"))
     except GateError as exc:
@@ -1091,7 +1105,11 @@ def _held_latch(path: Path) -> dict[str, Any]:
         raise GateError(f"{GATE_FILE}: this machine's latch is unreadable; {_RESET}") from None
     loose = held.get("loosest") if isinstance(held, dict) else None
     tables = held.get("tables", []) if isinstance(held, dict) else None
-    if not (isinstance(loose, dict) and all(isinstance(c, str) and v in SETTINGS for c, v in loose.items())
+    layers = held.get("layers", []) if isinstance(held, dict) else None
+    if not (isinstance(layers, list)
+            and all(isinstance(e, dict) and isinstance(e.get("name"), str) and isinstance(e.get("data"), dict)
+                    and all(c in action_classes() and v in SETTINGS for c, v in e["data"].items()) for e in layers)
+            and isinstance(loose, dict) and all(isinstance(c, str) and v in SETTINGS for c, v in loose.items())
             and isinstance(tables, list)
             and all(isinstance(t, dict) and isinstance(t.get("sha256"), str) and isinstance(t.get("data"), dict)
                     for t in tables)):
@@ -1111,7 +1129,7 @@ def _latched_table(entry: Any) -> Table:
 
 @lru_cache(maxsize=64)
 def _parse_latched(canonical: str, source: str) -> Table:
-    return table_from(json.loads(canonical), source=f"latched:{source}", base=default_table())
+    return table_from(json.loads(canonical), source=f"latched:{source}", base=default_table(), latched=True)
 
 
 def _canonical(data: Any) -> str:
@@ -1137,21 +1155,24 @@ def _latched(root: Path) -> bool:
         return False
 
 
-def _latch(root: Path, settings: Mapping[str, str], entry: Mapping[str, Any] | None) -> list[Any]:
+def _latch(root: Path, settings: Mapping[str, str], entry: Mapping[str, Any] | None,
+           layer_entries: Sequence[Mapping[str, Any]] = ()) -> tuple[list[Any], list[Any]]:
     """Hold this machine to the strictest gate it has read for the desk: an equal or
     stricter gate is accepted (and latched), a looser one for any class is refused. Every
     desk table accepted here is kept (parsed, once per content: comments and layout do not
     count) and returned: each stays a floor, so a tightening finer than a class (a saved
-    rule, a classification) is never forgotten by dropping it. Then mark the desk gated
+    rule, a classification) is never forgotten by dropping it. The gate's narrowing layers are kept the same way
+    and returned beside the tables (a layer's tightening is otherwise held only per class). Then mark the desk gated
     (:data:`GATE_LATCH`). The read and the replace hold a lock beside the latch."""
-    def body(loose: Mapping[str, str], tables: list[Any]) -> str:
-        text = json.dumps({"loosest": dict(sorted(loose.items())), "tables": tables}, sort_keys=True,
+    def body(loose: Mapping[str, str], tables: list[Any], layers: list[Any]) -> str:
+        text = json.dumps({"loosest": dict(sorted(loose.items())), "tables": tables, "layers": layers}, sort_keys=True,
                           ensure_ascii=False) + "\n"
         if len(text.encode("utf-8")) > MAX_LATCH_BYTES:
-            raise GateError(f"{GATE_FILE}: this machine's latch is full ({len(tables)} tables); {_RESET}")
+            raise GateError(f"{GATE_FILE}: this machine's latch is full ({len(tables)} tables, {len(layers)} layers); {_RESET}")
         return text
 
     tables = [dict(entry)] if entry else []
+    layers = [dict(e) for e in layer_entries]
     try:
         mine = gate_latch_path(root)
         mine.parent.mkdir(parents=True, exist_ok=True)
@@ -1159,7 +1180,7 @@ def _latch(root: Path, settings: Mapping[str, str], entry: Mapping[str, Any] | N
         with file_lock(mine):
             try:
                 if not mine.exists() and not mine.is_symlink():  # a dangling link is damage, not "none"
-                    tmp.write_text(body(settings, tables), encoding="utf-8")
+                    tmp.write_text(body(settings, tables, layers), encoding="utf-8")
                     os.replace(tmp, mine)
                 else:
                     held = _held_latch(mine)
@@ -1171,8 +1192,11 @@ def _latch(root: Path, settings: Mapping[str, str], entry: Mapping[str, Any] | N
                                         "(equerry.consent.gate_latch_path(<desk folder>) names it)")
                     known = {t["sha256"] for t in kept}
                     tables = kept + [t for t in tables if t["sha256"] not in known]
-                    if before != dict(settings) or len(tables) != len(kept):  # stricter, or a new table
-                        tmp.write_text(body(settings, tables), encoding="utf-8")
+                    kept_layers = held.get("layers", [])
+                    seen = {(e["name"], _canonical(e["data"])) for e in kept_layers}
+                    layers = kept_layers + [e for e in layers if (e["name"], _canonical(e["data"])) not in seen]
+                    if before != dict(settings) or len(tables) != len(kept) or len(layers) != len(kept_layers):  # stricter, or new
+                        tmp.write_text(body(settings, tables, layers), encoding="utf-8")
                         os.replace(tmp, mine)
             finally:
                 tmp.unlink(missing_ok=True)
@@ -1183,7 +1207,7 @@ def _latch(root: Path, settings: Mapping[str, str], entry: Mapping[str, Any] | N
         raise
     except (OSError, ValueError) as exc:
         raise GateError(f"{GATE_FILE}: the gate cannot be latched ({type(exc).__name__})") from None
-    return tables
+    return tables, layers
 
 
 def _gate_table(root: Path, ref: Any) -> tuple[Table, dict[str, Any] | None]:
