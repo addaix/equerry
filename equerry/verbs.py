@@ -50,7 +50,7 @@ from collections.abc import Mapping
 
 from dol.atomic import file_lock
 
-from equerry.consent import ACTING_RESPONSES, FROM_DESK, GATE_FIELDS, ConsentError, Gate, default_responses, desk_gate
+from equerry.consent import ACTING_RESPONSES, FROM_DESK, GATE_FIELDS, GateArg, ConsentError, Gate, default_responses, desk_gate
 from equerry.consent import bound as consent_bound
 from equerry.consent import act_refusal, binding
 from equerry.consent import routed_data as consent_routed_data
@@ -149,7 +149,7 @@ def submit(
     state: str = "submitted",
     machine: str | None = None,
     now: str | None = None,
-    gate: Gate | None = FROM_DESK,
+    gate: GateArg = FROM_DESK,
 ) -> dict[str, Any]:
     """Create ``item`` on the desk, or merge it into the open item with its ``dedupe_key``.
 
@@ -208,7 +208,7 @@ def submit(
     raise RuntimeError(f"submit of {fields['dedupe_key']!r} kept conflicting")
 
 
-def _resolve_gate(desk: Desk, gate: Any) -> Gate | None:
+def _resolve_gate(desk: Desk, gate: GateArg) -> Gate | None:
     """``FROM_DESK`` (the verbs' default): the gate the desk names, or ``None`` when it names
     none; anything else is the caller's own choice (``None``: no gate)."""
     return desk_gate(desk.rootdir) if gate is FROM_DESK else gate
@@ -509,7 +509,7 @@ def _pending(desk: Desk, log: EventLog, now: str, *, grace_s: float = UNREADABLE
     return sorted(pending, key=lambda inv: (inv.get("at", ""), inv["idempotency_key"])), refusals
 
 
-def apply(desk: Desk, *, machine: str | None = None, now: str | None = None, gate: Gate | None = FROM_DESK) -> dict[str, Any]:
+def apply(desk: Desk, *, machine: str | None = None, now: str | None = None, gate: GateArg = FROM_DESK) -> dict[str, Any]:
     """Apply every recorded response not applied yet, oldest first; on the writer of record.
 
     ``gate`` routes an ``edit``'s new args on an item a gate routed; without it such an
@@ -531,7 +531,7 @@ def apply(desk: Desk, *, machine: str | None = None, now: str | None = None, gat
 
 
 def respond(desk: Desk, invocation: Mapping[str, Any], *, machine: str | None = None, now: str | None = None,
-            gate: Gate | None = FROM_DESK) -> dict[str, Any]:
+            gate: GateArg = FROM_DESK) -> dict[str, Any]:
     """Record a response and apply what is pending: the writer of record's one call.
 
     Returns ``{'key', 'created', 'refused', 'events'}``: the events this response caused
@@ -573,12 +573,13 @@ def _handed_action(desk: Desk, item: Mapping[str, Any], gate: Gate | None) -> tu
     return request, None
 
 
-def attempt(desk: Desk, item_id: str, *, by: str, gate: Gate | None = FROM_DESK, machine: str | None = None,
+def attempt(desk: Desk, item_id: str, *, by: str, gate: GateArg = FROM_DESK, machine: str | None = None,
             now: str | None = None) -> dict[str, Any]:
     """Claim an item's action before performing it: the one place that hands it out.
 
-    Under the writer lock: checks :func:`equerry.consent.act_refusal` (``gate`` judges an
-    item it never routed, and an edit's new args; default: the shipped table), then claims
+    Under the writer lock: checks :func:`equerry.consent.act_refusal` (``gate``, by default
+    the desk's own, judges an item it never routed and an edit's new args; with no desk
+    gate, or ``None``, the shipped table judges: ``attempt`` never runs without a table), then claims
     the item's revision for ``by`` (create-once: another actor's claim is refused; the same
     actor asking again gets the same answer). Perform exactly the returned ``action``,
     nothing read from the item afterwards. A no is logged as ``equerry.item.refused``.

@@ -719,16 +719,19 @@ class Gate:
     layers: Sequence[tuple[str, Mapping[str, Any]]] | _ItemFn = ()
     facts: Mapping[str, Any] | _ItemFn | None = None
     today: date | None = None
+    #: A table no verdict may be looser than (a desk's own gate: the shipped table).
+    floor: Table | None = None
 
     def verdict(self, item: Mapping[str, Any]) -> Verdict | None:
         """The verdict on the item's ``action_request``; ``None`` when it has none."""
         request = item.get("action_request")
         if not isinstance(request, Mapping) or not request.get("action"):
             return None
-        layers = self.layers(item) if callable(self.layers) else self.layers
+        layers = list((self.layers(item) if callable(self.layers) else self.layers) or ())
         facts = self.facts(item) if callable(self.facts) else self.facts
-        return decide(request["action"], request.get("args"), table=self.table, facts=facts,
-                      layers=list(layers or ()), today=self.today)
+        tables = [self.table] + ([self.floor] if self.floor is not None else [])
+        return strictest(decide(request["action"], request.get("args"), table=t, facts=facts, layers=layers,
+                                today=self.today) for t in tables)
 
     def route_item(self, item: Mapping[str, Any], *, allowed: Sequence[str] | None = None
                    ) -> tuple[dict[str, Any] | None, Verdict | None]:
@@ -845,14 +848,35 @@ class _FromDesk:
 
 #: The default ``gate`` of the desk's verbs: the gate the desk names (:func:`desk_gate`).
 FROM_DESK = _FromDesk()
+#: What a desk verb's ``gate`` takes: a gate, :data:`FROM_DESK`, or ``None``.
+GateArg = Gate | _FromDesk | None
 
 
 def gate_latch_path(rootdir: str | Path) -> Path:
     """This machine's latch for the desk at ``rootdir``, outside the synced desk folder
-    (``$XDG_STATE_HOME/equerry/gates``): it holds the digest of the gate first read here."""
-    state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state").expanduser()
-    key = hashlib.sha256(str(Path(rootdir).expanduser().resolve()).encode("utf-8")).hexdigest()[:24]
-    return state / "equerry" / "gates" / f"{key}.json"
+    (``$XDG_STATE_HOME/equerry/gates``, an absolute ``XDG_STATE_HOME`` only), keyed by the
+    folder itself (device and inode), so two spellings of one folder share it."""
+    env = os.environ.get("XDG_STATE_HOME", "")
+    state = Path(env) if env and Path(env).is_absolute() else Path.home() / ".local" / "state"
+    st = Path(rootdir).expanduser().stat()
+    return state / "equerry" / "gates" / f"{st.st_dev}-{st.st_ino}.json"
+
+
+def loosest(table: Table, *, floor: Table | None = None,
+            layers: Iterable[tuple[str, Mapping[str, Any]]] = ()) -> dict[str, str]:
+    """For each class, the loosest setting a verdict can reach: its default or any saved
+    rule, never below ``floor``'s own loosest, then narrowed by ``layers``. Comparing two
+    of these says whether a gate is looser than another for some class."""
+    def reach(t: Table, cls: str) -> int:
+        return min([_rank(t.classes[cls])] + [_rank(r["setting"]) for r in t.rules if r["class"] == cls])
+
+    out = {}
+    for cls in table.classes:
+        rank = reach(table, cls)
+        if floor is not None and cls in floor.classes:
+            rank = max(rank, reach(floor, cls))
+        out[cls] = narrow(cls, SETTINGS[rank], "", list(layers))[0]
+    return out
 
 
 def _no_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -889,18 +913,22 @@ def desk_gate(rootdir: str | Path) -> Gate | None:
 
     ``table`` is ``default`` (the shipped table) or a path, relative to the desk folder
     unless absolute (keep it relative on a synced desk); ``layers`` maps a layer's name to
-    its ``{class: setting}`` narrowing, applied in the file's order. The first gate read on
-    a machine is latched there (:func:`gate_latch_path`, outside the synced folder): a
-    gate that differs later, in ``gate.json`` or its table, is refused until someone
-    removes that latch by hand. Anything that cannot be read, validated or latched raises
+    its ``{class: setting}`` narrowing, applied in the file's order. Its verdicts are never
+    looser than the shipped table's (the gate's ``floor``): a file in the synced folder can
+    only tighten. Each machine latches, outside the synced folder
+    (:func:`gate_latch_path`), the loosest setting each class can reach: a later gate that
+    is looser for any class is refused until someone removes that latch by hand; an equal
+    or stricter one is accepted. Anything that cannot be read, validated or latched raises
     :class:`GateError`, naming the fault, never the files' text: a broken or replaced gate
     never lets items through.
     """
     root = Path(rootdir).expanduser()
     path, latch = root / GATE_FILE, root / GATE_LATCH
     if not path.is_symlink() and not path.exists():  # a dangling link is a broken gate, not none
-        if latch.exists() or gate_latch_path(root).exists():
-            raise GateError(f"{GATE_FILE} is missing, but this desk has had a gate ({GATE_LATCH})")
+        held_by = [name for name, there in ((GATE_LATCH, latch.exists()), ("this machine's latch", _latched(root)))
+                   if there]
+        if held_by:
+            raise GateError(f"{GATE_FILE} is missing, but this desk has had a gate ({' and '.join(held_by)})")
         return None
     raw = _read_small(path, "the file")
     try:
@@ -913,7 +941,7 @@ def desk_gate(rootdir: str | Path) -> Gate | None:
         raise GateError(f"{GATE_FILE}: a JSON object with table and layers")
     if set(data) - _GATE_KEYS:
         raise GateError(f"{GATE_FILE}: unknown keys (only table and layers)")
-    table, table_raw = _gate_table(root, data.get("table", "default"))
+    table = _gate_table(root, data.get("table", "default"))
     layers = data.get("layers", {})
     if not isinstance(layers, dict) or not all(isinstance(v, dict) for v in layers.values()):
         raise GateError(f"{GATE_FILE}: layers maps a name to {{class: setting}}")
@@ -927,22 +955,48 @@ def desk_gate(rootdir: str | Path) -> Gate | None:
             except ConsentError:
                 raise GateError(f"{GATE_FILE}: layer {n} names an unknown class or setting") from None
         checked.append((str(name), normal))
-    _latch(root, hashlib.sha256(raw + b"\0" + table_raw).hexdigest())
-    return Gate(table=table, layers=tuple(checked))
+    floor = default_table()
+    _latch(root, loosest(table, floor=floor, layers=checked))
+    return Gate(table=table, layers=tuple(checked), floor=floor)
 
 
-def _latch(root: Path, digest: str) -> None:
-    """Hold this machine to the first gate it read for the desk, and mark the desk gated."""
-    mine = gate_latch_path(root)
+def _latched(root: Path) -> bool:
     try:
-        if mine.exists():
-            held = json.loads(_text(_read_small(mine, "this machine's latch"), "this machine's latch"))
-            if not isinstance(held, dict) or held.get("digest") != digest:
-                raise GateError(f"{GATE_FILE}: the gate changed since this machine latched it; "
-                                "to accept the new gate, remove this machine's latch (equerry.consent.gate_latch_path)")
-        else:
-            mine.parent.mkdir(parents=True, exist_ok=True)
-            mine.write_text(json.dumps({"digest": digest}) + "\n", encoding="utf-8")
+        return gate_latch_path(root).exists()
+    except OSError:
+        return False
+
+
+def _latch(root: Path, settings: Mapping[str, str]) -> None:
+    """Hold this machine to the strictest gate it has read for the desk: an equal or
+    stricter gate is accepted (and latched), a looser one for any class is refused. Then
+    mark the desk gated (:data:`GATE_LATCH`)."""
+    try:
+        mine = gate_latch_path(root)
+        mine.parent.mkdir(parents=True, exist_ok=True)
+        body = json.dumps({"loosest": dict(sorted(settings.items()))}, sort_keys=True) + "\n"
+        tmp = mine.with_name(f".{mine.name}.{os.getpid()}.tmp")
+        tmp.write_text(body, encoding="utf-8")
+        try:
+            try:
+                os.link(tmp, mine)  # the first latch: exclusive, never half-written
+                created = True
+            except FileExistsError:
+                created = False
+            if not created:
+                held = json.loads(_text(_read_small(mine, "this machine's latch"), "this machine's latch"))
+                before = held.get("loosest") if isinstance(held, dict) else None
+                if not isinstance(before, dict):
+                    raise GateError(f"{GATE_FILE}: this machine's latch is unreadable")
+                looser = [c for c, v in before.items() if v in SETTINGS and _rank(settings.get(c, "allowed")) < _rank(v)]
+                if looser:
+                    raise GateError(f"{GATE_FILE}: the gate is looser than the one this machine latched "
+                                    f"({len(looser)} classes); to accept it, remove this machine's latch "
+                                    "(equerry.consent.gate_latch_path(<desk folder>) names it)")
+                if before != dict(settings):
+                    os.replace(tmp, mine)  # stricter: latch it
+        finally:
+            tmp.unlink(missing_ok=True)
         latch = root / GATE_LATCH
         if not latch.exists():
             latch.write_text("This desk routes with gate.json; remove both files to drop the gate.\n", encoding="utf-8")
@@ -952,16 +1006,16 @@ def _latch(root: Path, digest: str) -> None:
         raise GateError(f"{GATE_FILE}: the gate cannot be latched ({type(exc).__name__})") from None
 
 
-def _gate_table(root: Path, ref: Any) -> tuple[Table, bytes]:
+def _gate_table(root: Path, ref: Any) -> Table:
     if not isinstance(ref, str) or not ref:
         raise GateError(f"{GATE_FILE}: table is 'default' or a path")
     if ref == "default":
-        return default_table(), b"default"
+        return default_table()
     try:
         path = Path(ref).expanduser()
         path = path if path.is_absolute() else root / path
         raw = _read_small(path, "its table")
-        return table_from(read_yaml(_text(raw, "its table")), source=path.name, base=default_table()), raw
+        return table_from(read_yaml(_text(raw, "its table")), source=path.name, base=default_table())
     except GateError:
         raise
     except ConsentError:
