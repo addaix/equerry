@@ -36,6 +36,7 @@ import json
 import os
 import re
 import stat
+import threading
 import unicodedata
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -47,6 +48,7 @@ from types import MappingProxyType
 from typing import Any
 
 import yaml
+from dol.atomic import file_lock
 
 from equerry.contract import schema
 from equerry.events import machine_id
@@ -838,7 +840,9 @@ GATE_FILE = "gate.json"
 #: error, not "no gate" (a sync conflict or a checkout must not silently stop routing).
 #: To drop the desk's gate on purpose, remove both files (and this machine's latch).
 GATE_LATCH = "gate.required"
-MAX_GATE_BYTES = 1 << 20  # the gate file and its table: a megabyte is far more than either needs
+MAX_GATE_BYTES = 1 << 20
+#: The most a machine's latch may hold (the tables it keeps as floors) before it asks to be reset.
+MAX_LATCH_BYTES = 8 << 20  # the gate file and its table: a megabyte is far more than either needs
 _GATE_KEYS = frozenset({"table", "layers", "writer"})
 
 
@@ -891,17 +895,18 @@ def _no_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return dict(pairs)
 
 
-def _read_small(path: Path, what: str) -> bytes:
+def _read_small(path: Path, what: str, *, limit: int | None = None) -> bytes:
     """A regular file's bytes, read no further than the cap: a FIFO or a device never hangs a verb."""
+    limit = MAX_GATE_BYTES if limit is None else limit
     try:
         if not stat.S_ISREG(path.stat().st_mode):
             raise GateError(f"{GATE_FILE}: {what} is not a regular file")
         with path.open("rb") as f:
-            data = f.read(MAX_GATE_BYTES + 1)
+            data = f.read(limit + 1)
     except OSError as exc:
         raise GateError(f"{GATE_FILE}: {what} cannot be read ({type(exc).__name__})") from None
-    if len(data) > MAX_GATE_BYTES:
-        raise GateError(f"{GATE_FILE}: {what} is larger than {MAX_GATE_BYTES} bytes")
+    if len(data) > limit:
+        raise GateError(f"{GATE_FILE}: {what} is larger than {limit} bytes")
     return data
 
 
@@ -950,7 +955,7 @@ def desk_gate(rootdir: str | Path) -> Gate | None:
     writer = data.get("writer")
     if writer is not None and (not isinstance(writer, str) or not writer or machine_id(writer) != writer):
         raise GateError(f"{GATE_FILE}: writer is a machine id ([a-z0-9-]+), as equerry.events.machine_id gives it")
-    table, table_text = _gate_table(root, data.get("table", "default"))
+    table, table_entry = _gate_table(root, data.get("table", "default"))
     layers = data.get("layers", {})
     if not isinstance(layers, dict) or not all(isinstance(v, dict) for v in layers.values()):
         raise GateError(f"{GATE_FILE}: layers maps a name to {{class: setting}}")
@@ -965,16 +970,43 @@ def desk_gate(rootdir: str | Path) -> Gate | None:
                 raise GateError(f"{GATE_FILE}: layer {n} names an unknown class or setting") from None
         checked.append((str(name), normal))
     shipped = default_table()
-    latched = _latch(root, loosest(table, floor=shipped, layers=checked), table_text)
-    floors = [shipped] + [_latched_table(text) for text in latched]
+    latched = _latch(root, loosest(table, floor=shipped, layers=checked), table_entry)
+    floors = [shipped] + [_latched_table(entry) for entry in latched]
     return Gate(table=table, layers=tuple(checked), floor=tuple(floors), writer=writer)
 
 
-def _latched_table(text: str) -> Table:
+_RESET = "to start again, remove this machine's latch (equerry.consent.gate_latch_path(<desk folder>) names it)"
+
+
+def _latched_table(entry: Any) -> Table:
+    """A table kept in this machine's latch, as a floor citing ``latched:<its file>``."""
     try:
-        return table_from(read_yaml(text), source="latched", base=default_table())
-    except (ConsentError, ValueError, RecursionError, yaml.YAMLError):
-        raise GateError(f"{GATE_FILE}: this machine's latch holds a table that cannot be read") from None
+        if not isinstance(entry, dict) or not isinstance(entry.get("data"), dict):
+            raise ValueError("not a latched table")
+        return _parse_latched(_canonical(entry["data"]), str(entry.get("source", "")))
+    except (ConsentError, ValueError, TypeError, RecursionError):
+        raise GateError(f"{GATE_FILE}: this machine's latch holds a table that cannot be read; {_RESET}") from None
+
+
+@lru_cache(maxsize=64)
+def _parse_latched(canonical: str, source: str) -> Table:
+    return table_from(json.loads(canonical), source=f"latched:{source}", base=default_table())
+
+
+def _canonical(data: Any) -> str:
+    """A parsed table as one JSON text: comments, key order and layout do not count."""
+    def plain(value: Any) -> Any:
+        if isinstance(value, (set, frozenset)):
+            return sorted(map(str, value))
+        return str(value)
+
+    return json.dumps(data, sort_keys=True, ensure_ascii=False, separators=(",", ":"), default=plain)
+
+
+def _latch_entry(data: Mapping[str, Any], source: str) -> dict[str, Any]:
+    canonical = _canonical(data)
+    return {"sha256": hashlib.sha256(canonical.encode("utf-8")).hexdigest(), "source": source,
+            "data": json.loads(canonical)}
 
 
 def _latched(root: Path) -> bool:
@@ -984,45 +1016,49 @@ def _latched(root: Path) -> bool:
         return False
 
 
-def _latch(root: Path, settings: Mapping[str, str], table_text: str | None) -> list[str]:
+def _latch(root: Path, settings: Mapping[str, str], entry: Mapping[str, Any] | None) -> list[Any]:
     """Hold this machine to the strictest gate it has read for the desk: an equal or
     stricter gate is accepted (and latched), a looser one for any class is refused. Every
-    desk table accepted here is kept (its text), and returned: each stays a floor, so a
-    tightening finer than a class (a saved rule, a classification) is never forgotten by
-    dropping it. Then mark the desk gated (:data:`GATE_LATCH`)."""
-    tables = [table_text] if table_text else []
+    desk table accepted here is kept (parsed, once per content: comments and layout do not
+    count) and returned: each stays a floor, so a tightening finer than a class (a saved
+    rule, a classification) is never forgotten by dropping it. Then mark the desk gated
+    (:data:`GATE_LATCH`). The read and the replace hold a lock beside the latch."""
+    def body(loose: Mapping[str, str], tables: list[Any]) -> str:
+        text = json.dumps({"loosest": dict(sorted(loose.items())), "tables": tables}, sort_keys=True,
+                          ensure_ascii=False) + "\n"
+        if len(text.encode("utf-8")) > MAX_LATCH_BYTES:
+            raise GateError(f"{GATE_FILE}: this machine's latch is full ({len(tables)} tables); {_RESET}")
+        return text
+
+    tables = [dict(entry)] if entry else []
     try:
         mine = gate_latch_path(root)
         mine.parent.mkdir(parents=True, exist_ok=True)
-        body = json.dumps({"loosest": dict(sorted(settings.items())), "tables": tables}, sort_keys=True) + "\n"
-        tmp = mine.with_name(f".{mine.name}.{os.getpid()}.tmp")
-        tmp.write_text(body, encoding="utf-8")
-        try:
+        tmp = mine.with_name(f".{mine.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+        with file_lock(mine):
             try:
-                os.link(tmp, mine)  # the first latch: exclusive, never half-written
-                created = True
-            except FileExistsError:
-                created = False
-            if not created:
-                held = json.loads(_text(_read_small(mine, "this machine's latch"), "this machine's latch"))
-                before = held.get("loosest") if isinstance(held, dict) else None
-                if not isinstance(before, dict):
-                    raise GateError(f"{GATE_FILE}: this machine's latch is unreadable")
-                looser = [c for c, v in before.items() if v in SETTINGS and _rank(settings.get(c, "allowed")) < _rank(v)]
-                if looser:
-                    raise GateError(f"{GATE_FILE}: the gate is looser than the one this machine latched "
-                                    f"({len(looser)} classes); to accept it, remove this machine's latch "
-                                    "(equerry.consent.gate_latch_path(<desk folder>) names it)")
-                kept = held.get("tables", [])
-                if not isinstance(kept, list) or not all(isinstance(t, str) for t in kept):
-                    raise GateError(f"{GATE_FILE}: this machine's latch is unreadable")
-                tables = kept + [t for t in tables if t not in kept]
-                if before != dict(settings) or tables != kept:  # stricter, or a table not yet kept: latch it
-                    tmp.write_text(json.dumps({"loosest": dict(sorted(settings.items())), "tables": tables},
-                                              sort_keys=True) + "\n", encoding="utf-8")
+                if not mine.exists():
+                    tmp.write_text(body(settings, tables), encoding="utf-8")
                     os.replace(tmp, mine)
-        finally:
-            tmp.unlink(missing_ok=True)
+                else:
+                    held = json.loads(_text(_read_small(mine, "this machine's latch", limit=MAX_LATCH_BYTES),
+                                            "this machine's latch"))
+                    before = held.get("loosest") if isinstance(held, dict) else None
+                    kept = held.get("tables", []) if isinstance(held, dict) else None
+                    if not isinstance(before, dict) or not isinstance(kept, list):
+                        raise GateError(f"{GATE_FILE}: this machine's latch is unreadable; {_RESET}")
+                    looser = [c for c, v in before.items() if v in SETTINGS and _rank(settings.get(c, "allowed")) < _rank(v)]
+                    if looser:
+                        raise GateError(f"{GATE_FILE}: the gate is looser than the one this machine latched "
+                                        f"({len(looser)} classes); to accept it, remove this machine's latch "
+                                        "(equerry.consent.gate_latch_path(<desk folder>) names it)")
+                    known = {t.get("sha256") for t in kept if isinstance(t, dict)}
+                    tables = kept + [t for t in tables if t["sha256"] not in known]
+                    if before != dict(settings) or len(tables) != len(kept):  # stricter, or a new table
+                        tmp.write_text(body(settings, tables), encoding="utf-8")
+                        os.replace(tmp, mine)
+            finally:
+                tmp.unlink(missing_ok=True)
         latch = root / GATE_LATCH
         if not latch.exists():
             latch.write_text("This desk routes with gate.json; remove both files to drop the gate.\n", encoding="utf-8")
@@ -1033,8 +1069,8 @@ def _latch(root: Path, settings: Mapping[str, str], table_text: str | None) -> l
     return tables
 
 
-def _gate_table(root: Path, ref: Any) -> tuple[Table, str | None]:
-    """The table ``gate.json`` names, and its text (``None`` for the shipped table)."""
+def _gate_table(root: Path, ref: Any) -> tuple[Table, dict[str, Any] | None]:
+    """The table ``gate.json`` names, and its latch entry (``None`` for the shipped table)."""
     if not isinstance(ref, str) or not ref:
         raise GateError(f"{GATE_FILE}: table is 'default' or a path")
     if ref == "default":
@@ -1043,8 +1079,8 @@ def _gate_table(root: Path, ref: Any) -> tuple[Table, str | None]:
         path = Path(ref).expanduser()
         path = path if path.is_absolute() else root / path
         raw = _read_small(path, "its table")
-        text = _text(raw, "its table")
-        return table_from(read_yaml(text), source=path.name, base=default_table()), text
+        data = read_yaml(_text(raw, "its table"))
+        return table_from(data, source=path.name, base=default_table()), _latch_entry(data, path.name)
     except GateError:
         raise
     except ConsentError:

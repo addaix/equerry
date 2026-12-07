@@ -58,6 +58,40 @@ def test_a_class_wide_loosening_is_still_refused(root):
 def test_a_damaged_latch_is_a_gate_error(root):
     _table(root, "")
     desk_gate(root)
-    gate_latch_path(root).write_text('{"loosest": {}, "tables": ["version: [unclosed"]}')
+    gate_latch_path(root).write_text('{"loosest": {}, "tables": ["version: [unclosed"]}')  # not an entry
     with pytest.raises(GateError):
+        desk_gate(root)
+
+
+def _kept(root):
+    return json.loads(gate_latch_path(root).read_text())["tables"]
+
+
+def test_a_comment_or_a_reformat_does_not_grow_the_latch(root):
+    for n in range(5):
+        _table(root, f"# edit {n}\n" + ("classes: {publish: 'off'}\n" if n % 2 else "classes:\n  publish: 'off'\n"))
+        desk_gate(root)
+    assert len(_kept(root)) == 1
+
+
+def test_a_verdict_held_by_an_old_table_names_it(root):
+    _table(root, "rules: [{id: no-prod, class: reversible, match: \"args.title == 'prod'\", setting: 'off'}]\n")
+    desk_gate(root)
+    _table(root, "")
+    assert desk_gate(root).verdict(PROD).source == "latched:t.yaml#no-prod"
+
+
+def test_a_full_latch_and_an_unreadable_one_name_the_way_out(root, monkeypatch):
+    import equerry.consent as consent
+    _table(root, "classes: {publish: 'off'}\n")
+    desk_gate(root)
+    with monkeypatch.context() as patched:  # only the cap: the state folder stays the test's own
+        patched.setattr(consent, "MAX_LATCH_BYTES", len(gate_latch_path(root).read_bytes()) + 10)
+        _table(root, "classes: {publish: 'off', schedule: 'off'}\n")
+        with pytest.raises(GateError, match="full.*gate_latch_path"):
+            desk_gate(root)
+    held = json.loads(gate_latch_path(root).read_text())
+    held["tables"][0]["data"]["classes"] = {"no_such_class": "allowed"}
+    gate_latch_path(root).write_text(json.dumps(held))
+    with pytest.raises(GateError, match="cannot be read.*gate_latch_path"):
         desk_gate(root)
