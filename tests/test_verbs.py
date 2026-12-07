@@ -99,6 +99,24 @@ def test_later_keeps_the_state_and_sets_remind_at(desk):
     assert [e["type"] for e in out["events"]] == ["equerry.item.responded", "equerry.item.annotated"]
 
 
+@pytest.mark.parametrize("until", ["tomorrow", "2026-11-11", "", "later", "2026-11-11T08:00:00z", "2026-11-11t08:00:00Z"])
+def test_later_with_an_unreadable_until_is_refused(desk, until):
+    item = _raise(desk)["item"]
+    inv = _answer(item, "later", until=until)
+    inv["idempotency_key"] = idempotency_key(item["id"], item["revision"], "later", None, None, until)
+    assert any("until" in e or "$.until" in e for e in equerry.errors(inv, "VerbInvocation")), equerry.errors(inv, "VerbInvocation")
+    with pytest.raises(Exception, match="until"):
+        respond(desk, inv, machine="m1", now=NOW)
+    assert "remind_at" not in desk.items[item["id"]]
+
+
+@pytest.mark.parametrize("until", ["on_change", "2026-11-11T08:00:00Z", "2026-11-11T08:00:00+01:00"])
+def test_later_accepts_a_date_time_or_on_change(until):
+    assert not equerry.errors({"item": "x", "verb": "later", "revision": 1, "by": "principal",
+                               "surface": "tap", "until": until,
+                               "idempotency_key": "0" * 32}, "VerbInvocation")
+
+
 def test_a_stale_revision_is_refused_and_changes_nothing(desk):
     item = _raise(desk)["item"]
     _raise(desk, ask="A new ask.")
