@@ -1399,8 +1399,11 @@
           "description": "respond: the text for the producer."
         },
         "until": {
-          "type": "string",
-          "description": "later: a date-time, or on_change."
+          "description": "later: an RFC 3339 date-time, or the constant on_change.",
+          "anyOf": [
+            {"type": "string", "format": "date-time", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$"},
+            {"type": "string", "const": "on_change"}
+          ]
         },
         "by": {
           "type": "string"
