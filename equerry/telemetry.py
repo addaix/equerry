@@ -70,7 +70,7 @@ def _revision(value: Any) -> int | None:
 
 def decisions(events: Iterable[Any], *, skew_s: float = DFLT_SKEW_S) -> list[dict[str, Any]]:
     """One row per response, once per idempotency key: ``item``, ``revision``, ``verb``,
-    ``by``, ``surface``, ``action_class``, ``shown_at``, ``answered_at``, ``latency_s``.
+    ``reason`` (a dismissal's, else ``None``), ``by``, ``surface``, ``action_class``, ``shown_at``, ``answered_at``, ``latency_s``.
 
     The clock starts at the latest moment that revision was put before the principal: the
     item entered ``input-required`` (at submission, or by a state change), a revision
@@ -146,6 +146,7 @@ def decisions(events: Iterable[Any], *, skew_s: float = DFLT_SKEW_S) -> list[dic
         latency = max((end - start).total_seconds(), 0.0) if start and end else None
         rows[key] = {"item": item_id, "revision": revision, "verb": _text(data.get("verb")), "by": _text(data.get("by")),
                      "surface": _text(data.get("surface")), "action_class": routed.get(item_id) or classes.get(item_id),
+                     "reason": (_text(data["args"].get("reason")) if _text(data.get("verb")) == "ignore" and isinstance(data.get("args"), Mapping) else None),
                      "shown_at": shown_at, "answered_at": answered_at, "latency_s": latency}
     epoch = datetime.min.replace(tzinfo=timezone.utc)
     return sorted(rows.values(), key=lambda r: _moment(r["answered_at"]) or epoch)  # stable: log order breaks ties
@@ -154,12 +155,17 @@ def decisions(events: Iterable[Any], *, skew_s: float = DFLT_SKEW_S) -> list[dic
 def _summary(rows: list[dict[str, Any]], quick_s: float) -> dict[str, Any]:
     decided = [r for r in rows if r["verb"] != "later"]
     verbs = Counter(r["verb"] for r in decided)
+    not_for_me = sum(1 for r in decided if r["verb"] == "ignore" and r.get("reason") == "not_for_me")
     latencies = [r["latency_s"] for r in decided if r["latency_s"] is not None]
     return {
         "answered": len(decided),
         "put_off": len(rows) - len(decided),
         "verbs": dict(verbs),
         "accept_rate": round(verbs["accept"] / len(decided), 3) if decided else None,
+        "not_for_me": not_for_me,
+        # Of the answers (not the items shown; a later decides nothing), the share that were for the principal.
+        # None until some answer carries the label: before a surface offers it, 1.0 would measure nothing.
+        "precision": round(1 - not_for_me / len(decided), 3) if decided and not_for_me else None,
         "median_latency_s": median(latencies) if latencies else None,
         "quick_share": round(sum(x < quick_s for x in latencies) / len(latencies), 3) if latencies else None,
         "latency_unknown": len(decided) - len(latencies),

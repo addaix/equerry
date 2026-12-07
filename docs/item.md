@@ -79,7 +79,7 @@ A response is a `VerbInvocation` (`equerry.item.responded` data): `item` (the it
 | `accept` | optional `{option}` | `working` if there is an `action_request`, else `completed` | `responded`, `state_changed` | the dispatcher delivers the intent to `session`, or spawns one with the item as its brief |
 | `edit` | the edited `args` of the `action_request` | `working` | `responded`, `state_changed` | as `accept`, with the edited args |
 | `respond` | `text` | `working` | `responded`, `state_changed` | the text goes to the producer, who resolves the item or re-raises it with a new revision |
-| `ignore` | none | `rejected` | `responded`, `state_changed` | no effect; the refusal is labelled data for the representative |
+| `ignore` | none, or `{reason: "not_for_me"}` | `rejected` | `responded`, `state_changed` | no effect; the refusal is labelled data for the representative; `not_for_me` says the item should never have reached the principal, and is what the decision stats' `precision` counts: of the answers, the share not labelled so, unknown until one is (any other reason or key in `args` is refused, at `record` and again at `apply`). It is chosen with the dismissal: a plain dismissal cannot be relabelled |
 | `later` | `until`: a date-time or `on_change` | unchanged | `responded`, `annotated` (`remind_at`) | hidden until `remind_at` (the tick writes `woke`) or until the revision changes |
 
 The interface report's verbs map onto these: `choose(option)` and `approve` are `accept` with `{option}`; `request_changes(text)` and `reply(text)` are `respond`; `dismiss` is `ignore`; `delegate` and `spot_check` wait for v2.
