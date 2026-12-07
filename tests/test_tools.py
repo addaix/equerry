@@ -1,6 +1,7 @@
 """The tools surface: file validation, the read tools on a missing desk, the team tools, the command line."""
 
 import json
+import traceback
 
 import pytest
 
@@ -164,3 +165,56 @@ def test_a_bad_table_is_refused_without_its_values(tmp_path, text):
     table.write_text(text)
     out = tools.consent_decide("open_pr", table=str(table))
     assert out["ok"] is False and "sk-secret" not in out["error"]
+
+
+SECRET = "sk-SECRET-123"
+
+
+@pytest.mark.parametrize("item", [
+    {"title": [SECRET], "ask": "a", "why_now": "w", "raised_by": "session:s"},           # wrong type
+    {"title": "t", "ask": "a", "why_now": "w", "raised_by": "session:s", "state": SECRET},  # not in the enum
+    {"title": "t", "ask": "a", "why_now": "w", "raised_by": "session:s", "revision": SECRET},
+])
+def test_a_schema_failure_never_echoes_the_value(item, tmp_path):
+    from equerry import contract
+
+    with pytest.raises(Exception) as caught:
+        contract.validate(item, "Item")
+    text = "".join(traceback.format_exception(caught.value))
+    assert SECRET not in text and "$" in str(caught.value)
+    assert all(SECRET not in line for line in contract.errors(item, "Item"))
+
+def test_submit_with_a_bad_field_never_echoes_it(tmp_path):
+    item = {"title": [SECRET], "ask": "a", "why_now": "w", "raised_by": "session:s", "dedupe_key": "d"}
+    with pytest.raises(Exception) as caught:
+        tools.submit(item, rootdir=str(tmp_path))
+    assert type(caught.value).__name__ == "ValidationError" and SECRET not in "".join(traceback.format_exception(caught.value))
+
+
+def test_the_command_line_refuses_a_repeated_key_in_an_object_argument(capsys):
+    from equerry.__main__ import main
+
+    assert main(["submit", '{"dedupe_key": "x", "dedupe_key": "y"}']) == 2
+    assert "repeated key" in capsys.readouterr().err
+
+
+def test_the_message_still_names_the_path_and_the_rule():
+    from equerry import contract
+
+    lines = contract.errors({"title": [SECRET], "ask": "a", "why_now": "w", "raised_by": "session:s"}, "Item")
+    assert any(line.startswith("$.title: ") and "type" in line for line in lines)
+
+
+def test_a_consent_condition_error_does_not_quote_the_files_names(tmp_path):
+    table = tmp_path / "t.yaml"
+    table.write_text("version: 1\nclassify:\n  - {id: x, action: comment, when: \"args.ZQXw == 'x'\", class: reversible}\n")
+    out = tools.consent_decide("comment", table=str(table))
+    assert out["ok"] is False and "ZQXw" not in out["error"] and "classify" in out["error"]
+
+
+@pytest.mark.parametrize("text", ['{"a": 1, "a": 2}', '{"x": {"b": 1, "b": 2}}'])
+def test_duplicate_keys_in_a_json_argument_are_refused(text, tmp_path):
+    out = tools.consent_decide("open_pr", args=text)
+    assert out["ok"] is False and "duplicate" in out["error"]
+    line = tools.team_log("coverage", text, records=str(tmp_path))
+    assert line["ok"] is False and "duplicate" in line["problems"][0]

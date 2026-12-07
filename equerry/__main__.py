@@ -10,12 +10,14 @@ def json_object(text: str) -> dict:
     """A command-line argument that must be a JSON object: parsed, or a usage error that
     never echoes the text (it may hold anything the caller pasted)."""
     import argparse
-    import json
+
+    from equerry.tools import _loads, _why
 
     try:
-        value = json.loads(text)
-    except (ValueError, RecursionError):
-        raise argparse.ArgumentTypeError("not JSON; give a JSON object") from None
+        value = _loads(text)
+    except (ValueError, RecursionError) as exc:
+        raise argparse.ArgumentTypeError(
+            "a repeated key in the JSON object" if _why(exc).startswith("duplicate key") else "not JSON; give a JSON object") from None
     if not isinstance(value, dict):
         raise argparse.ArgumentTypeError(f"a JSON object, not a JSON {type(value).__name__}")
     return value

@@ -78,10 +78,32 @@ def _deepest(error: ValidationError) -> ValidationError:
     return error
 
 
+def _message(error: ValidationError) -> str:
+    """What a failure says, without the value that failed (a pasted secret must not come back in an error).
+
+    Names the rule and what the schema expects. ``required`` and ``additionalProperties`` keep jsonschema's
+    words: they quote property names, not values.
+    """
+    rule, expected = error.validator, error.validator_value
+    if rule in ("required", "additionalProperties"):
+        return error.message
+    if rule == "type":
+        return f"is not of type {expected!r}"
+    if rule == "enum":
+        return f"is not one of {expected!r}"
+    if rule == "const":
+        return f"must be {expected!r}"
+    if rule == "pattern":
+        return f"does not match {expected!r}"
+    if rule == "format":
+        return f"is not a valid {expected}"
+    return f"fails the {rule} rule ({expected!r})"
+
+
 def errors(doc: Any, kind: str) -> list[str]:
     """Every way ``doc`` breaks the ``kind`` definition, as ``'<path>: <message>'`` lines."""
     found = (_deepest(e) for e in validator(kind).iter_errors(doc))
-    return [f"{_where(e)}: {e.message}" for e in sorted(found, key=lambda e: list(e.absolute_path))]
+    return [f"{_where(e)}: {_message(e)}" for e in sorted(found, key=lambda e: list(e.absolute_path))]
 
 
 def is_valid(doc: Any, kind: str) -> bool:
@@ -98,5 +120,6 @@ def validate(doc: Mapping[str, Any], kind: str) -> Mapping[str, Any]:
     error = best_match(validator(kind).iter_errors(doc))
     if error is not None:
         error = _deepest(error)
-        raise ValidationError(f"{kind} invalid at {_where(error)}: {error.message}") from error
+        # No cause and no instance: jsonschema's own text and its "On instance" dump print the value.
+        raise ValidationError(f"{kind} invalid at {_where(error)}: {_message(error)}") from None
     return doc

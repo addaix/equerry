@@ -171,3 +171,23 @@ def test_a_reason_is_read_only_from_a_dismissal(desk):
     item = _item(desk, "a", "2026-12-06T09:00:00Z")
     _answer(desk, item, "accept", "2026-12-06T09:00:10Z", args={"reason": "zzz"})
     assert [r["reason"] for r in decisions(read_log(desk))] == [None]
+
+
+def test_a_clean_window_shows_a_real_precision_once_the_label_exists_anywhere(desk):
+    old = _item(desk, "old", "2026-11-01T09:00:00Z")
+    _answer(desk, old, "ignore", "2026-11-01T09:00:10Z", args={"reason": "not_for_me"})  # the label exists, before the window
+    new = [_item(desk, k, "2026-12-06T09:00:00Z") for k in "ab"]
+    _answer(desk, new[0], "accept", "2026-12-06T09:00:10Z")
+    _answer(desk, new[1], "ignore", "2026-12-06T09:00:20Z")
+    stats = decision_stats(decisions(read_log(desk)), since="2026-12-01T00:00:00Z")
+    assert stats["answered"] == 2 and stats["not_for_me"] == 0 and stats["precision"] == 1.0  # a real 100%, not unknown
+    assert stats["by_surface"]["tap"]["precision"] == 1.0 and stats["by_class"]["unclassified"]["precision"] == 1.0
+
+
+def test_a_surface_that_never_carried_the_label_has_no_precision(desk):
+    old = _item(desk, "old", "2026-11-01T09:00:00Z")
+    _answer(desk, old, "ignore", "2026-11-01T09:00:10Z", args={"reason": "not_for_me"})  # on the tap surface
+    new = _item(desk, "new", "2026-12-06T09:00:00Z")
+    _answer(desk, new, "accept", "2026-12-06T09:00:10Z", surface="voice")
+    stats = decision_stats(decisions(read_log(desk)), since="2026-12-01T00:00:00Z")
+    assert stats["precision"] == 1.0 and stats["by_surface"]["voice"]["precision"] is None

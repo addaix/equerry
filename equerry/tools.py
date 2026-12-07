@@ -21,6 +21,23 @@ from equerry import consent, contract, items, teams, telemetry, verbs
 from equerry.store import DFLT_ROOTDIR, mk_desk
 
 
+def _no_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    keys = [k for k, _ in pairs]
+    if len(keys) != len(set(keys)):
+        raise ValueError("duplicate key in the JSON object")
+    return dict(pairs)
+
+
+def _loads(text: str) -> Any:
+    """``json.loads`` that refuses an object with a repeated key (last-wins would hide a mistake), as ``gate.json`` does."""
+    return json.loads(text, object_pairs_hook=_no_duplicates)
+
+
+def _why(exc: Exception) -> str:
+    """Why a JSON text was refused, without quoting it: the duplicate-key message is ours, else the error's kind."""
+    return str(exc) if str(exc).startswith("duplicate key") else type(exc).__name__
+
+
 def _documents(path: Path) -> list[Any]:
     text = path.read_text(encoding="utf-8")
     if path.suffix == ".jsonl":
@@ -132,9 +149,9 @@ def team_log(log: str, line: dict[str, Any] | str, *, team: str = "", records: s
     """Append a validated line (an object, or its JSON text) to a team's ``coverage`` or ``growth`` log. See :func:`equerry.teams.log_line`."""
     if isinstance(line, str):
         try:
-            line = json.loads(line)
-        except ValueError as exc:
-            return {"ok": False, "problems": [f"line: not JSON ({exc})"]}
+            line = _loads(line)
+        except (ValueError, RecursionError) as exc:
+            return {"ok": False, "problems": [f"line: not JSON ({_why(exc)})"]}
         if not isinstance(line, dict):
             return {"ok": False, "problems": ["line: a JSON object"]}
     return teams.log_line(log, line, team=team, records=records)
@@ -144,9 +161,9 @@ def _json_object(text: dict[str, Any] | str, name: str) -> tuple[dict[str, Any],
     """An object, or its JSON text (empty means ``{}``), as ``(object, problem)``."""
     if isinstance(text, str):
         try:
-            text = json.loads(text) if text.strip() else {}
+            text = _loads(text) if text.strip() else {}
         except (ValueError, RecursionError) as exc:
-            return {}, f"{name}: not JSON ({type(exc).__name__})"
+            return {}, f"{name}: not JSON ({_why(exc)})"
     if not isinstance(text, dict):
         return {}, f"{name}: a JSON object"
     return text, ""
@@ -161,7 +178,7 @@ def _load_table(path: str):
     except UnicodeDecodeError:
         return None, "table: not UTF-8 text"
     except consent.ConsentError as exc:
-        return None, f"table: {exc}"
+        return None, f"table: {getattr(exc, 'safe', None) or exc}"
 
 
 def consent_decide(action: str, *, args: dict[str, Any] | str = "", facts: dict[str, Any] | str = "",

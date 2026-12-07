@@ -152,7 +152,7 @@ def decisions(events: Iterable[Any], *, skew_s: float = DFLT_SKEW_S) -> list[dic
     return sorted(rows.values(), key=lambda r: _moment(r["answered_at"]) or epoch)  # stable: log order breaks ties
 
 
-def _summary(rows: list[dict[str, Any]], quick_s: float) -> dict[str, Any]:
+def _summary(rows: list[dict[str, Any]], quick_s: float, *, labelled: bool | None = None) -> dict[str, Any]:
     decided = [r for r in rows if r["verb"] != "later"]
     verbs = Counter(r["verb"] for r in decided)
     not_for_me = sum(1 for r in decided if r["verb"] == "ignore" and r.get("reason") == "not_for_me")
@@ -164,8 +164,9 @@ def _summary(rows: list[dict[str, Any]], quick_s: float) -> dict[str, Any]:
         "accept_rate": round(verbs["accept"] / len(decided), 3) if decided else None,
         "not_for_me": not_for_me,
         # Of the answers (not the items shown; a later decides nothing), the share that were for the principal.
-        # None until some answer carries the label: before a surface offers it, 1.0 would measure nothing.
-        "precision": round(1 - not_for_me / len(decided), 3) if decided and not_for_me else None,
+        # None until some answer carries the label anywhere (``labelled``; a window with none in it is then a real
+        # 100%): before a surface offers it, 1.0 would measure nothing.
+        "precision": round(1 - not_for_me / len(decided), 3) if decided and (not_for_me or labelled) else None,
         "median_latency_s": median(latencies) if latencies else None,
         "quick_share": round(sum(x < quick_s for x in latencies) / len(latencies), 3) if latencies else None,
         "latency_unknown": len(decided) - len(latencies),
@@ -192,6 +193,11 @@ def decision_stats(rows: Iterable[Mapping[str, Any]], *, quick_s: float = DFLT_Q
     ``put_off``, apart from the decisions. ``since`` keeps answers given at or after it
     (the log is still read whole, so an answer keeps the start of its clock)."""
     rows = list(rows)
+    # Where the label exists, over all the rows (before ``since``): overall, and per class and surface, so a
+    # surface that never offers it is not given a 100% that measures nothing.
+    tagged = [r for r in rows if r.get("by") == by and r.get("verb") == "ignore" and r.get("reason") == "not_for_me"]
+    labelled = {"all": bool(tagged), "by_class": {r.get("action_class") or "unclassified" for r in tagged},
+                "by_surface": {r.get("surface") or "unknown" for r in tagged}}
     if since is not None:
         start = _moment(since)
         if start is None:
@@ -203,10 +209,10 @@ def decision_stats(rows: Iterable[Mapping[str, Any]], *, quick_s: float = DFLT_Q
         groups["by_class"].setdefault(row.get("action_class") or "unclassified", []).append(row)
         groups["by_surface"].setdefault(row.get("surface") or "unknown", []).append(row)
     return {
-        **_summary(mine, quick_s),
+        **_summary(mine, quick_s, labelled=labelled["all"]),
         "quick_s": quick_s,
         "longest_accept_run": longest_accept_run(mine),
-        "by_class": {k: _summary(v, quick_s) for k, v in sorted(groups["by_class"].items())},
-        "by_surface": {k: _summary(v, quick_s) for k, v in sorted(groups["by_surface"].items())},
+        "by_class": {k: _summary(v, quick_s, labelled=k in labelled["by_class"]) for k, v in sorted(groups["by_class"].items())},
+        "by_surface": {k: _summary(v, quick_s, labelled=k in labelled["by_surface"]) for k, v in sorted(groups["by_surface"].items())},
         "by_others": len(rows) - len(mine),
     }
