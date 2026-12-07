@@ -18,6 +18,19 @@ CASES = {
     "an id used twice": "classify: [{id: SECRETB, action: x, class: reversible, when: \"owner == 'a'\"}, {id: SECRETB, action: y, class: reversible}]\n",
     "a yaml alias": "classes: {reversible: *SECRET5}\n",
     "a yaml scanner fault": "classes: {reversible: \"SECRETC\\q\"}\n",
+    "an unquoted value in a when": "classify: [{id: a, action: x, class: reversible, when: \"repo == SECRETK\"}]\n",
+    "an unquoted value in a widening match": "classes: {reversible: ask_first}\nrules: [{id: r, class: reversible, match: \"args.token == ghp_SECRET2\", setting: allowed}]\n",
+    "an unquoted value in a tightening match": "rules: [{id: r, class: reversible, match: \"args.token == SECRETL\", setting: 'off'}]\n",
+    "a token as a class key": "classes:\n  ghp_SECRET4: allowed\n",
+    "a flow entry with no colon": "classes: {reversible: allowed, ghp_SECRET3}\n",
+    "a duplicate set member": "own_orgs: {ghp_SECRET5, ghp_SECRET5}\n",
+    "an int tag": "classify: [{id: !!int SECRET6, action: x, class: reversible}]\n",
+    "a float tag": "classify: [{id: !!float SECRET7, action: x, class: reversible}]\n",
+    "an impossible date": "rules: [{id: r, class: reversible, match: \"args.a == 'b'\", setting: 'off', revoked: 2026-02-30}]\n",
+    "a long number in a condition": "rules: [{id: r, class: reversible, match: \"args.a == " + "9" * 5000 + "\", setting: 'off'}]\n",
+    "a long hex id": "classify: [{id: 0x" + "f" * 5000 + ", action: x, class: reversible}]\n",
+    "deep nesting": "facts: " + "[" * 5000 + "]" * 5000 + "\n",
+    "a condition that is not text": "rules: [{id: r, class: reversible, match: {SECRETM: 1}, setting: 'off'}]\n",
 }
 
 
@@ -27,7 +40,7 @@ def test_the_error_quotes_nothing_from_the_file(name, tmp_path):
     path.write_text("version: 1\n" + CASES[name])
     out = tools.consent_decide("open_pr", table=str(path))
     assert "error" in out, out
-    assert "SECRET" not in out["error"], out["error"]
+    assert "secret" not in out["error"].lower().replace("secret_or_account_change", ""), out["error"]
 
 
 def test_the_error_still_says_where_and_why():
@@ -37,3 +50,24 @@ def test_the_error_still_says_where_and_why():
         table_from(read_yaml("version: 1\n" + CASES["a classify action"]), source="t", base=default_table())
     with pytest.raises(ConsentError, match=r"line 2, column"):
         read_yaml("version: 1\n" + CASES["a yaml alias"])
+
+
+def test_a_bare_word_in_a_condition_is_refused_as_an_unquoted_literal():
+    for case in ("an unquoted value in a when", "an unquoted value in a tightening match"):
+        with pytest.raises(ConsentError, match="quote"):
+            table_from(read_yaml("version: 1\n" + CASES[case]), source="t", base=default_table())
+
+
+def test_the_refusal_keeps_nothing_of_the_file_attached():
+    for case in ("a bare name", "a yaml alias"):
+        try:
+            table_from(read_yaml("version: 1\n" + CASES[case]), source="t", base=default_table())
+        except ConsentError as exc:
+            assert exc.__context__ is None and exc.__cause__ is None
+        else:
+            raise AssertionError(case)
+
+
+def test_anchors_and_aliases_are_refused():
+    with pytest.raises(ConsentError, match=r"anchor.*line 2"):
+        read_yaml("version: 1\nclasses: &c {reversible: allowed}\n")

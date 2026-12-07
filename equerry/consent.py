@@ -176,7 +176,14 @@ def parse(text: str) -> Condition:
         return tokens[at - 1]
 
     def literal(kind: str, value: str) -> Any:
-        return value[1:-1] if kind == "str" else int(value)
+        if kind == "str":
+            return value[1:-1]
+        try:
+            return int(value)
+        except ValueError:  # longer than Python converts
+            number = None
+        if number is None:
+            raise ConditionError("a number in the condition is too long", "a number too long")
 
     def operand() -> tuple[Any, ...]:
         kind, value = take()
@@ -361,24 +368,49 @@ def _unique(entries: Sequence[Mapping[str, Any]], where: str) -> None:
         seen.add(entry["id"])
 
 
-def _class_of(value: Any, where: str, *, key: bool = False) -> str:
-    """``value`` if it is a class. A key is named in the error (it is the field); a value
-    a table holds is not (#63)."""
+def _class_of(value: Any, where: str, *, key: bool = False, echo: bool = False) -> str:
+    """``value`` if it is a class; the error never names what a table holds (#63, #70), only,
+    with ``echo``, what the caller passed itself (a layer)."""
     if value not in action_classes():
-        what = f"{value!r} is not a class" if key else "not a class"
+        # A table's key can be a value that lost its colon (#70): only the caller's own input is echoed.
+        what = f"{value!r} is not a class" if echo else "a key is not a class" if key else "not a class"
         raise ConsentError(f"{where}: {what}; one of {', '.join(action_classes())}")
     return value
 
 
-def _condition(text: Any, where: str) -> "Condition":
-    """A table's condition, refused without quoting it (#63)."""
-    text = str(text)
+def _condition(text: Any, where: str, facts: frozenset[str]) -> "Condition":
+    """A table's condition, refused without quoting it (#63, #70). The refusal is raised
+    outside the handler, so the parser's message (which quotes the text) is not attached."""
+    if not isinstance(text, str):
+        raise ConsentError(f"{where}: a condition is text")
     try:
-        return parse(text)
-    except ConditionError as e:  # its fixed reason, never its message, which quotes the text
-        raise ConsentError(f"{where}: cannot be read as a condition ({e.reason})") from None
-    except (ConsentError, RecursionError):
-        raise ConsentError(f"{where}: cannot be read as a condition") from None
+        condition = parse(text)
+    except ConditionError as e:  # its fixed reason, never its message
+        reason = e.reason
+    else:
+        _no_bare_words(condition, facts, where)
+        return condition
+    raise ConsentError(f"{where}: cannot be read as a condition ({reason})")
+
+
+def _no_bare_words(condition: "Condition", facts: frozenset[str], where: str) -> None:
+    """A name a condition reads is ``args.*``, ``own_orgs`` or a fact: anything else is a
+    literal that lost its quotes, and is refused without being named."""
+    stray = [n for n in condition.names if n[0] != "args" and n != ("own_orgs",) and not (len(n) == 1 and n[0] in facts)]
+    if stray:
+        raise ConsentError(f"{where}: reads {len(stray)} word(s) that are neither args.*, own_orgs nor a fact; "
+                           "quote a literal ('...')")
+
+
+def _label(value: Any, where: str) -> str:
+    """``str(value)`` for an id or an action, refused (unquoted) when it cannot be."""
+    try:
+        return str(value)
+    except (ValueError, RecursionError):  # an integer longer than Python prints
+        text = None
+    if text is None:
+        raise ConsentError(f"{where}: cannot be read as text")
+    return text
 
 
 def table_from(data: Mapping[str, Any], *, source: str = "default", base: Table | None = None) -> Table:
@@ -414,9 +446,10 @@ def table_from(data: Mapping[str, Any], *, source: str = "default", base: Table 
         where = f"{source} classify[{i}]"
         if not isinstance(rule, Mapping) or not {"id", "action", "class"} <= set(rule):
             raise ConsentError(f"{where}: needs id, action and class")
-        entry = {"id": str(rule["id"]), "action": str(rule["action"]), "class": _class_of(rule["class"], where)}
+        entry = {"id": _label(rule["id"], f"{where}.id"), "action": _label(rule["action"], f"{where}.action"),
+                 "class": _class_of(rule["class"], where)}
         if rule.get("when") is not None:
-            entry["when"] = _condition(rule["when"], f"{where}.when")
+            entry["when"] = _condition(rule["when"], f"{where}.when", facts)
             _only_facts(entry["when"], facts, f"{where}.when")
         classify.append(MappingProxyType(entry))
     _unique(classify, f"{source} classify")
@@ -437,8 +470,8 @@ def table_from(data: Mapping[str, Any], *, source: str = "default", base: Table 
         where = f"{source} rules[{i}]"
         if not isinstance(rule, Mapping) or not {"id", "class", "match", "setting"} <= set(rule):
             raise ConsentError(f"{where}: needs id, class, match and setting")
-        entry = {**rule, "id": str(rule["id"]), "class": _class_of(rule["class"], where),
-                 "setting": setting_of(rule["setting"], where=f"{where}.setting"), "match": _condition(rule["match"], f"{where}.match"),
+        entry = {**rule, "id": _label(rule["id"], f"{where}.id"), "class": _class_of(rule["class"], where),
+                 "setting": setting_of(rule["setting"], where=f"{where}.setting"), "match": _condition(rule["match"], f"{where}.match", facts),
                  "revoked": _day(rule.get("revoked"), f"{where}.revoked")}
         if _rank(entry["setting"]) < _rank(classes[entry["class"]]):
             _only_facts(entry["match"], facts, f"{where}.match")
@@ -472,14 +505,24 @@ _YAML_FAULTS = {
 
 
 class _UniqueKeyLoader(yaml.SafeLoader):
-    """A safe loader that refuses a key given twice, which YAML would silently keep last."""
+    """A safe loader that refuses a key given twice, which YAML would silently keep last,
+    and anchors and aliases, which a table never needs and which can blow up its size."""
+
+    def compose_node(self, parent: Any, index: Any) -> Any:
+        event = self.peek_event()
+        if isinstance(event, yaml.AliasEvent) or getattr(event, "anchor", None):
+            mark = event.start_mark
+            raise ConsentError(f"cannot read the table: an anchor or alias (line {mark.line + 1}, column "
+                               f"{mark.column + 1}); a consent table never needs one")
+        return super().compose_node(parent, index)
 
 
 def _no_duplicates(loader: yaml.SafeLoader, node: yaml.MappingNode, deep: bool = False) -> dict[str, Any]:
     keys = [loader.construct_object(k, deep=deep) for k, _ in node.value]
     twice = sorted({str(k) for k in keys if keys.count(k) > 1})
     if twice:
-        raise ConsentError(f"the key {', '.join(twice)} is given twice (line {node.start_mark.line + 1})")
+        raise ConsentError(f"cannot read the table: a key is given twice (line {node.start_mark.line + 1}, "
+                           f"column {node.start_mark.column + 1})")
     return loader.construct_mapping(node, deep=deep)
 
 
@@ -488,13 +531,20 @@ _UniqueKeyLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG,
 
 def read_yaml(text: str) -> Any:
     """YAML as data, refusing duplicate keys."""
+    # The reason and the place, never the line itself: a table path may be any file the
+    # caller names. The refusal is raised after the handler, so PyYAML's error (which
+    # quotes the file) is not attached to it (#70).
     try:
         return yaml.load(text, Loader=_UniqueKeyLoader)
     except yaml.YAMLError as exc:
-        # The reason and the place, never the line itself: a table path may be any file the caller names.
         mark = getattr(exc, "problem_mark", None)
-        why = _YAML_FAULTS.get(type(exc).__name__, "not valid YAML")  # a fixed text: PyYAML's quotes the file (#70)
-        raise ConsentError(f"cannot read the table: {why}" + (f" (line {mark.line + 1}, column {mark.column + 1})" if mark else "")) from None
+        why = _YAML_FAULTS.get(type(exc).__name__, "not valid YAML")
+        where = f" (line {mark.line + 1}, column {mark.column + 1})" if mark else ""
+    except ConsentError:  # the loader's own refusals (a key twice, an anchor) quote nothing
+        raise
+    except (ValueError, TypeError, RecursionError):  # a tag or a date that cannot be built, nesting too deep
+        why, where = "a value that cannot be built", ""
+    raise ConsentError(f"cannot read the table: {why}{where}")
 
 
 def _default_text() -> str:
@@ -515,7 +565,19 @@ def load_table(path: str | Path | None = None) -> Table:
     if path is None:
         return default_table()
     path = Path(path).expanduser()
-    return table_from(read_yaml(path.read_text(encoding="utf-8")), source=path.name, base=default_table())
+    return table_from_text(path.read_text(encoding="utf-8"), source=path.name)
+
+
+def table_from_text(text: str, *, source: str = "table", base: Table | None = None) -> Table:
+    """A table from its YAML text, over ``base`` (default: the shipped table). Any fault is
+    a :class:`ConsentError` naming the field and the kind of fault, never the file's text."""
+    try:
+        return table_from(read_yaml(text), source=source, base=default_table() if base is None else base)
+    except ConsentError:
+        raise
+    except (ValueError, TypeError, RuntimeError, RecursionError) as exc:
+        fault = type(exc).__name__
+    raise ConsentError(f"{source}: cannot be read ({fault})")
 
 
 # --------------------------------------------------------------------------------------
@@ -606,7 +668,7 @@ def narrow(action_class: str, setting: str, source: str,
         if not isinstance(mapping, Mapping):
             raise ConsentError(f"{name}: a layer is a mapping of class to setting")
         for cls in mapping:
-            _class_of(cls, name, key=True)  # a misspelt class would silently lose the narrowing it meant
+            _class_of(cls, name, key=True, echo=True)  # a misspelt class would silently lose the narrowing it meant
         if action_class not in mapping:
             continue
         value = mapping[action_class]
