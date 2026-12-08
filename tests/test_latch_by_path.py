@@ -1,7 +1,6 @@
-"""The latch holds the desk's path, not only its inode (#75), and one file still resets it."""
+"""A folder made again at a desk's path takes over its latch (#75); one file still resets it."""
 
 import json
-import os
 import shutil
 
 import pytest
@@ -21,50 +20,68 @@ def _desk(root, setting=None):
     return root
 
 
+def _recreate(tmp_path, root):
+    root.rename(tmp_path / "aside")  # kept, so the new folder cannot reuse its inode
+    return _desk(root)
+
+
 def test_a_folder_made_again_at_the_same_path_is_still_held(tmp_path):
     root = _desk(tmp_path / "desk", "off")
     desk_gate(root)
-    root.rename(tmp_path / "aside")
-    _desk(root)  # a new folder, a looser gate, no gate.required
+    _recreate(tmp_path, root)
     with pytest.raises(GateError, match="looser"):
+        desk_gate(root)
+    with pytest.raises(GateError, match="looser"):  # and stays held
         desk_gate(root)
 
 
-def test_a_missing_gate_in_a_recreated_folder_is_an_error(tmp_path):
+def test_removing_the_named_file_resets_even_before_any_accepted_read(tmp_path):
     root = _desk(tmp_path / "desk", "off")
     desk_gate(root)
-    shutil.rmtree(root)
+    _recreate(tmp_path, root)
+    with pytest.raises(GateError):
+        desk_gate(root)
+    gate_latch_path(root).unlink()
+    assert desk_gate(root) is not None
+
+
+def test_a_missing_gate_in_a_recreated_folder_is_an_error_and_can_be_reset(tmp_path):
+    root = _desk(tmp_path / "desk", "off")
+    desk_gate(root)
+    root.rename(tmp_path / "aside")
     root.mkdir()
     with pytest.raises(GateError, match="missing"):
         desk_gate(root)
+    gate_latch_path(root).unlink()
+    assert desk_gate(root) is None
 
 
-def test_a_moved_folder_is_still_held_and_one_file_resets_it(tmp_path):
+def test_a_link_to_a_fresh_folder_in_the_desks_place_is_still_held(tmp_path):
     root = _desk(tmp_path / "desk", "off")
     desk_gate(root)
-    moved = tmp_path / "moved"
-    root.rename(moved)
-    _desk(moved)
-    with pytest.raises(GateError, match="looser"):
-        desk_gate(moved)
-    _desk(moved, "off")
-    desk_gate(moved)
-    gate_latch_path(moved).unlink()
-    _desk(moved)
-    assert desk_gate(moved) is not None
-
-
-def test_a_latch_kept_under_the_inode_by_an_earlier_version_still_holds(tmp_path):
-    root = _desk(tmp_path / "desk", "off")
-    desk_gate(root)
-    latch = gate_latch_path(root)
-    st = os.stat(root)
-    legacy = latch.with_name(f"{st.st_dev}-{st.st_ino}.json")
-    latch.rename(legacy)
-    latch.with_name(f"{st.st_dev}-{st.st_ino}.at").unlink()
-    _desk(root)
+    root.rename(tmp_path / "aside")
+    root.symlink_to(_desk(tmp_path / "fresh"), target_is_directory=True)
     with pytest.raises(GateError, match="looser"):
         desk_gate(root)
-    _desk(root, "off")
+
+
+def test_a_moved_folder_keeps_its_latch_under_the_same_name(tmp_path):
+    root = _desk(tmp_path / "desk", "off")
     desk_gate(root)
-    assert latch.exists() and not legacy.exists()
+    name = gate_latch_path(root)
+    root.rename(tmp_path / "moved")
+    moved = _desk(tmp_path / "moved")
+    assert gate_latch_path(moved) == name  # older versions read the same file
+    with pytest.raises(GateError, match="looser"):
+        desk_gate(moved)
+
+
+def test_a_damaged_latch_of_the_earlier_folder_never_fails_open(tmp_path):
+    root = _desk(tmp_path / "desk", "off")
+    desk_gate(root)
+    old = gate_latch_path(root)
+    _recreate(tmp_path, root)
+    old.write_text("{")
+    with pytest.raises(GateError, match="unreadable"):
+        desk_gate(root)
+    shutil.rmtree(tmp_path / "aside")
