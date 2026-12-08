@@ -968,20 +968,47 @@ FROM_DESK = _FromDesk()
 GateArg = Gate | _FromDesk | None
 
 
+def _latch_folder() -> Path:
+    env = os.environ.get("XDG_STATE_HOME", "")
+    state = Path(env) if env and Path(env).is_absolute() else Path.home() / ".local" / "state"
+    return state / "equerry" / "gates"
+
+
 def gate_latch_path(rootdir: str | Path) -> Path:
     """This machine's latch for the desk at ``rootdir``, outside the synced desk folder
     (``$XDG_STATE_HOME/equerry/gates``, an absolute ``XDG_STATE_HOME`` only, else
-    ``~/.local/state``), keyed by the folder itself (device and inode), so two spellings of
-    one folder share it.
+    ``~/.local/state``), keyed by the folder's resolved path, so a desk folder that is
+    removed and made again (a sync client replacing it, a remount) is still held. A note
+    under the folder's device and inode points to it, so a renamed or moved desk, or another
+    spelling of its path, is held too. Removing this file resets the latch.
 
     It is per state folder, not per machine in every sense: a process with another
-    ``XDG_STATE_HOME`` or ``HOME`` (a scheduled job, another account), a recreated desk
-    folder or one whose device or inode changes (a remount, a sync client replacing it), and a machine that has never read the gate (a new writer of
-    record) each start without it, held only by the shipped table's floor."""
-    env = os.environ.get("XDG_STATE_HOME", "")
-    state = Path(env) if env and Path(env).is_absolute() else Path.home() / ".local" / "state"
+    ``XDG_STATE_HOME`` or ``HOME`` (a scheduled job, another account) and a machine that has
+    never read the gate (a new writer of record) each start without it, held only by the
+    shipped table's floor."""
+    resolved = Path(rootdir).expanduser().resolve(strict=True)
+    digest = hashlib.sha256(os.fsencode(resolved)).hexdigest()[:32]
+    return _latch_folder() / f"path-{digest}.json"
+
+
+def _inode_key(rootdir: str | Path) -> str:
     st = Path(rootdir).expanduser().stat()
-    return state / "equerry" / "gates" / f"{st.st_dev}-{st.st_ino}.json"
+    return f"{st.st_dev}-{st.st_ino}"
+
+
+def _latch_sources(rootdir: str | Path) -> list[Path]:
+    """Every latch that holds the desk at ``rootdir``: its own, the one its inode points to,
+    and one an earlier version kept under the inode. A dangling link counts: it is damage."""
+    folder, key = _latch_folder(), _inode_key(rootdir)
+    found = [gate_latch_path(rootdir)]
+    try:
+        name = (folder / f"{key}.at").read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        name = ""
+    if re.fullmatch(r"path-[0-9a-f]{32}\.json", name) and folder / name != found[0]:
+        found.append(folder / name)
+    found.append(folder / f"{key}.json")
+    return [p for p in found if p.exists() or p.is_symlink()]
 
 
 def loosest(table: Table, *, floor: Table | None = None,
@@ -1171,9 +1198,25 @@ def _latch_entry(data: Mapping[str, Any], source: str) -> dict[str, Any]:
 
 def _latched(root: Path) -> bool:
     try:
-        return gate_latch_path(root).exists()
+        return bool(_latch_sources(root))
     except OSError:
         return False
+
+
+def _together(held: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """Several latches as one: the strictest setting of each class, every table and layer."""
+    loose: dict[str, str] = {}
+    tables: dict[str, Any] = {}
+    layers: dict[tuple[str, str], Any] = {}
+    for one in held:
+        for cls, setting in one["loosest"].items():
+            if cls not in loose or _rank(setting) > _rank(loose[cls]):
+                loose[cls] = setting
+        for table in one.get("tables", []):
+            tables.setdefault(table["sha256"], table)
+        for layer in one.get("layers", []):
+            layers.setdefault((layer["name"], _canonical(layer["data"])), layer)
+    return {"loosest": loose, "tables": list(tables.values()), "layers": list(layers.values())}
 
 
 def _latch(root: Path, settings: Mapping[str, str], entry: Mapping[str, Any] | None,
@@ -1200,12 +1243,10 @@ def _latch(root: Path, settings: Mapping[str, str], entry: Mapping[str, Any] | N
         tmp = mine.with_name(f".{mine.name}.{os.getpid()}.{threading.get_ident()}.tmp")
         with file_lock(mine):
             try:
-                if not mine.exists() and not mine.is_symlink():  # a dangling link is damage, not "none"
-                    tmp.write_text(body(settings, tables, layers), encoding="utf-8")
-                    os.replace(tmp, mine)
-                else:
-                    held = _held_latch(mine)
-                    before, kept = held["loosest"], held.get("tables", [])
+                sources = _latch_sources(root)
+                if sources:
+                    held = _together([_held_latch(path) for path in sources])
+                    before, kept = held["loosest"], held["tables"]
                     looser = [c for c, v in before.items() if _rank(settings.get(c, "allowed")) < _rank(v)]
                     if looser:
                         raise GateError(f"{GATE_FILE}: the gate is looser than the one this machine latched "
@@ -1213,12 +1254,18 @@ def _latch(root: Path, settings: Mapping[str, str], entry: Mapping[str, Any] | N
                                         "(equerry.consent.gate_latch_path(<desk folder>) names it)")
                     known = {t["sha256"] for t in kept}
                     tables = kept + [t for t in tables if t["sha256"] not in known]
-                    kept_layers = held.get("layers", [])
+                    kept_layers = held["layers"]
                     seen = {(e["name"], _canonical(e["data"])) for e in kept_layers}
                     layers = kept_layers + [e for e in layers if (e["name"], _canonical(e["data"])) not in seen]
-                    if before != dict(settings) or len(tables) != len(kept) or len(layers) != len(kept_layers):  # stricter, or new
-                        tmp.write_text(body(settings, tables, layers), encoding="utf-8")
-                        os.replace(tmp, mine)
+                text = body(settings, tables, layers)
+                if not mine.exists() or mine.read_text(encoding="utf-8") != text:
+                    tmp.write_text(text, encoding="utf-8")
+                    os.replace(tmp, mine)
+                key = _inode_key(root)
+                tmp.write_text(mine.name + "\n", encoding="utf-8")
+                os.replace(tmp, mine.with_name(f"{key}.at"))
+                # an earlier version's latch is now inside this one, and must not outlive a reset
+                mine.with_name(f"{key}.json").unlink(missing_ok=True)
             finally:
                 tmp.unlink(missing_ok=True)
         latch = root / GATE_LATCH
