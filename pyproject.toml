@@ -63,7 +63,7 @@ ignore = ["E501"]
 "tests/*" = ["D"]
 
 [tool.pytest.ini_options]
-testpaths = ["tests", "equerry"]
+testpaths = ["tests", "equerry", "hooks"]
 addopts = "--doctest-modules"
 doctest_optionflags = ["NORMALIZE_WHITESPACE", "ELLIPSIS"]
 
