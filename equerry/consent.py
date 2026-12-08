@@ -1143,13 +1143,22 @@ def _forge_facts_of(targets: Any) -> Any:
 _RESET = "to start again, remove this machine's latch (equerry.consent.gate_latch_path(<desk folder>) names it)"
 
 
+def _from_home(path: Path) -> str:
+    """``path`` with the home folder written ``~``."""
+    try:
+        return str(Path("~") / path.relative_to(Path.home()))
+    except ValueError:
+        return str(path)
+
+
 def _held_latch(path: Path) -> dict[str, Any]:
     """This machine's latch, checked whole: ``{"loosest": {class: setting}, "tables":
     [{"sha256": text, "data": {...}, ...}]}``. Anything else (empty, not UTF-8, not JSON, a
     directory, a dangling link, an unknown setting, a malformed entry) is a
     :class:`GateError` that says how to start again: it never fails open. ``layers`` (optional, as older latches have
     none) is ``[{"name": text, "data": {class: setting}}]``."""
-    reset = f"{_RESET}, or the damaged file itself: {path}"  # it may be an earlier folder's latch or a note
+    # it may be an earlier folder's latch or a note; named from ~, so the message carries no user name
+    reset = f"{_RESET}, or the damaged file itself: {_from_home(path)}"
     try:
         held = json.loads(_text(_read_small(path, "this machine's latch", limit=MAX_LATCH_BYTES), "this machine's latch"))
     except GateError as exc:
