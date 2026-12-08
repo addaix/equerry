@@ -972,16 +972,43 @@ def gate_latch_path(rootdir: str | Path) -> Path:
     """This machine's latch for the desk at ``rootdir``, outside the synced desk folder
     (``$XDG_STATE_HOME/equerry/gates``, an absolute ``XDG_STATE_HOME`` only, else
     ``~/.local/state``), keyed by the folder itself (device and inode), so two spellings of
-    one folder share it.
+    one folder, and a renamed or moved one, share it.
+
+    A note beside it, keyed by the desk's path, names it, so a folder removed and made again
+    at a path already used (a sync client replacing it, a remount) takes over what the old
+    one had latched. Removing this file resets the latch.
 
     It is per state folder, not per machine in every sense: a process with another
-    ``XDG_STATE_HOME`` or ``HOME`` (a scheduled job, another account), a recreated desk
-    folder or one whose device or inode changes (a remount, a sync client replacing it), and a machine that has never read the gate (a new writer of
-    record) each start without it, held only by the shipped table's floor."""
+    ``XDG_STATE_HOME`` or ``HOME`` (a scheduled job, another account), a folder made again
+    under a spelling of its path never used here, and a machine that has never read the gate
+    (a new writer of record) each start without it, held only by the shipped table's floor."""
     env = os.environ.get("XDG_STATE_HOME", "")
     state = Path(env) if env and Path(env).is_absolute() else Path.home() / ".local" / "state"
     st = Path(rootdir).expanduser().stat()
     return state / "equerry" / "gates" / f"{st.st_dev}-{st.st_ino}.json"
+
+
+def _path_notes(rootdir: str | Path, latch: Path) -> list[Path]:
+    """The notes that name ``latch`` by the desk's path: as written, and resolved (so that
+    swapping the folder for a link to a fresh one does not shake the latch off)."""
+    root = Path(rootdir).expanduser()
+    spellings = dict.fromkeys((os.path.abspath(root), os.path.realpath(root)))
+    return [latch.with_name(f"path-{hashlib.sha256(os.fsencode(p)).hexdigest()[:32]}.at") for p in spellings]
+
+
+def _latch_sources(rootdir: str | Path) -> list[Path]:
+    """The latches that hold the desk at ``rootdir``: the one of the folder that is there, and
+    those of earlier folders at its path. A dangling link counts: it is damage."""
+    mine = gate_latch_path(rootdir)
+    found = [mine]
+    for note in _path_notes(rootdir, mine):
+        try:
+            name = note.read_text(encoding="utf-8").strip()
+        except FileNotFoundError:
+            continue
+        if re.fullmatch(r"\d+-\d+\.json", name):
+            found.append(mine.with_name(name))
+    return [p for p in dict.fromkeys(found) if p.exists() or p.is_symlink()]
 
 
 def loosest(table: Table, *, floor: Table | None = None,
@@ -1171,9 +1198,70 @@ def _latch_entry(data: Mapping[str, Any], source: str) -> dict[str, Any]:
 
 def _latched(root: Path) -> bool:
     try:
-        return gate_latch_path(root).exists()
+        mine, held = gate_latch_path(root), bool(_latch_sources(root))
     except OSError:
         return False
+    if held:
+        # gather it under this folder's name, so that removing gate_latch_path(root) resets
+        # it; best effort: a state folder that cannot be written still holds the desk
+        try:
+            with file_lock(mine):
+                _take_over(root, mine)
+        except (OSError, ValueError, GateError):
+            pass
+    return held
+
+
+def _together(held: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """Several latches as one: the strictest setting of each class, every table and layer."""
+    loose: dict[str, str] = {}
+    tables: dict[str, Any] = {}
+    layers: dict[tuple[str, str], Any] = {}
+    for one in held:
+        for cls, setting in one["loosest"].items():
+            if cls not in loose or _rank(setting) > _rank(loose[cls]):
+                loose[cls] = setting
+        for table in one.get("tables", []):
+            tables.setdefault(table["sha256"], table)
+        for layer in one.get("layers", []):
+            layers.setdefault((layer["name"], _canonical(layer["data"])), layer)
+    return {"loosest": loose, "tables": list(tables.values()), "layers": list(layers.values())}
+
+
+def _replace(path: Path, text: str) -> None:
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def _latch_text(loose: Mapping[str, str], tables: list[Any], layers: list[Any]) -> str:
+    text = json.dumps({"loosest": dict(sorted(loose.items())), "tables": tables, "layers": layers}, sort_keys=True,
+                      ensure_ascii=False) + "\n"
+    if len(text.encode("utf-8")) > MAX_LATCH_BYTES:
+        raise GateError(f"{GATE_FILE}: this machine's latch is full ({len(tables)} tables, {len(layers)} layers); {_RESET}")
+    return text
+
+
+def _take_over(root: Path, mine: Path) -> dict[str, Any] | None:
+    """What holds the desk, gathered into ``mine`` and noted under its path; ``None`` when
+    nothing does. Call it holding the lock of ``mine``."""
+    sources = _latch_sources(root)
+    if not sources:
+        return None
+    held = _together([_held_latch(path) for path in sources])
+    if sources != [mine]:
+        _replace(mine, _latch_text(held["loosest"], held["tables"], held["layers"]))
+    _note(root, mine)
+    return held
+
+
+def _note(root: Path, mine: Path) -> None:
+    for note in _path_notes(root, mine):
+        if not note.exists() or note.read_text(encoding="utf-8").strip() != mine.name:
+            _replace(note, mine.name + "\n")
 
 
 def _latch(root: Path, settings: Mapping[str, str], entry: Mapping[str, Any] | None,
@@ -1185,42 +1273,30 @@ def _latch(root: Path, settings: Mapping[str, str], entry: Mapping[str, Any] | N
     rule, a classification) is never forgotten by dropping it. The gate's narrowing layers are kept the same way
     and returned beside the tables (a layer's tightening is otherwise held only per class). Then mark the desk gated
     (:data:`GATE_LATCH`). The read and the replace hold a lock beside the latch."""
-    def body(loose: Mapping[str, str], tables: list[Any], layers: list[Any]) -> str:
-        text = json.dumps({"loosest": dict(sorted(loose.items())), "tables": tables, "layers": layers}, sort_keys=True,
-                          ensure_ascii=False) + "\n"
-        if len(text.encode("utf-8")) > MAX_LATCH_BYTES:
-            raise GateError(f"{GATE_FILE}: this machine's latch is full ({len(tables)} tables, {len(layers)} layers); {_RESET}")
-        return text
-
     tables = [dict(entry)] if entry else []
     layers = [dict(e) for e in layer_entries]
     try:
         mine = gate_latch_path(root)
         mine.parent.mkdir(parents=True, exist_ok=True)
-        tmp = mine.with_name(f".{mine.name}.{os.getpid()}.{threading.get_ident()}.tmp")
         with file_lock(mine):
-            try:
-                if not mine.exists() and not mine.is_symlink():  # a dangling link is damage, not "none"
-                    tmp.write_text(body(settings, tables, layers), encoding="utf-8")
-                    os.replace(tmp, mine)
-                else:
-                    held = _held_latch(mine)
-                    before, kept = held["loosest"], held.get("tables", [])
-                    looser = [c for c, v in before.items() if _rank(settings.get(c, "allowed")) < _rank(v)]
-                    if looser:
-                        raise GateError(f"{GATE_FILE}: the gate is looser than the one this machine latched "
-                                        f"({len(looser)} classes); to accept it, remove this machine's latch "
-                                        "(equerry.consent.gate_latch_path(<desk folder>) names it)")
-                    known = {t["sha256"] for t in kept}
-                    tables = kept + [t for t in tables if t["sha256"] not in known]
-                    kept_layers = held.get("layers", [])
-                    seen = {(e["name"], _canonical(e["data"])) for e in kept_layers}
-                    layers = kept_layers + [e for e in layers if (e["name"], _canonical(e["data"])) not in seen]
-                    if before != dict(settings) or len(tables) != len(kept) or len(layers) != len(kept_layers):  # stricter, or new
-                        tmp.write_text(body(settings, tables, layers), encoding="utf-8")
-                        os.replace(tmp, mine)
-            finally:
-                tmp.unlink(missing_ok=True)
+            held = _take_over(root, mine)
+            if held is None:
+                _replace(mine, _latch_text(settings, tables, layers))
+                _note(root, mine)
+            else:
+                before, kept = held["loosest"], held["tables"]
+                looser = [c for c, v in before.items() if _rank(settings.get(c, "allowed")) < _rank(v)]
+                if looser:
+                    raise GateError(f"{GATE_FILE}: the gate is looser than the one this machine latched "
+                                    f"({len(looser)} classes); to accept it, remove this machine's latch "
+                                    "(equerry.consent.gate_latch_path(<desk folder>) names it)")
+                known = {t["sha256"] for t in kept}
+                tables = kept + [t for t in tables if t["sha256"] not in known]
+                kept_layers = held["layers"]
+                seen = {(e["name"], _canonical(e["data"])) for e in kept_layers}
+                layers = kept_layers + [e for e in layers if (e["name"], _canonical(e["data"])) not in seen]
+                if before != dict(settings) or len(tables) != len(kept) or len(layers) != len(kept_layers):  # stricter, or new
+                    _replace(mine, _latch_text(settings, tables, layers))
         latch = root / GATE_LATCH
         if not latch.exists():
             latch.write_text("This desk routes with gate.json; remove both files to drop the gate.\n", encoding="utf-8")

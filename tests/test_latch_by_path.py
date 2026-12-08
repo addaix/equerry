@@ -1,0 +1,103 @@
+"""A folder made again at a desk's path takes over its latch (#75); one file still resets it."""
+
+import json
+import shutil
+
+import pytest
+
+from equerry.consent import GATE_FILE, GateError, desk_gate, gate_latch_path
+
+
+@pytest.fixture(autouse=True)
+def _state(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+
+
+def _desk(root, setting=None):
+    root.mkdir(exist_ok=True)
+    layers = {"host": {"publish": setting}} if setting else {}
+    (root / GATE_FILE).write_text(json.dumps({"table": "default", "layers": layers}))
+    return root
+
+
+def _recreate(tmp_path, root):
+    root.rename(tmp_path / "aside")  # kept, so the new folder cannot reuse its inode
+    return _desk(root)
+
+
+def test_a_folder_made_again_at_the_same_path_is_still_held(tmp_path):
+    root = _desk(tmp_path / "desk", "off")
+    desk_gate(root)
+    _recreate(tmp_path, root)
+    with pytest.raises(GateError, match="looser"):
+        desk_gate(root)
+    with pytest.raises(GateError, match="looser"):  # and stays held
+        desk_gate(root)
+
+
+def test_removing_the_named_file_resets_even_before_any_accepted_read(tmp_path):
+    root = _desk(tmp_path / "desk", "off")
+    desk_gate(root)
+    _recreate(tmp_path, root)
+    with pytest.raises(GateError):
+        desk_gate(root)
+    gate_latch_path(root).unlink()
+    assert desk_gate(root) is not None
+
+
+def test_a_missing_gate_in_a_recreated_folder_is_an_error_and_can_be_reset(tmp_path):
+    root = _desk(tmp_path / "desk", "off")
+    desk_gate(root)
+    root.rename(tmp_path / "aside")
+    root.mkdir()
+    with pytest.raises(GateError, match="missing"):
+        desk_gate(root)
+    gate_latch_path(root).unlink()
+    assert desk_gate(root) is None
+
+
+def test_a_link_to_a_fresh_folder_in_the_desks_place_is_still_held(tmp_path):
+    root = _desk(tmp_path / "desk", "off")
+    desk_gate(root)
+    root.rename(tmp_path / "aside")
+    root.symlink_to(_desk(tmp_path / "fresh"), target_is_directory=True)
+    with pytest.raises(GateError, match="looser"):
+        desk_gate(root)
+
+
+def test_a_moved_folder_keeps_its_latch_under_the_same_name(tmp_path):
+    root = _desk(tmp_path / "desk", "off")
+    desk_gate(root)
+    name = gate_latch_path(root)
+    root.rename(tmp_path / "moved")
+    moved = _desk(tmp_path / "moved")
+    assert gate_latch_path(moved) == name  # older versions read the same file
+    with pytest.raises(GateError, match="looser"):
+        desk_gate(moved)
+
+
+def test_a_damaged_latch_of_the_earlier_folder_never_fails_open(tmp_path):
+    root = _desk(tmp_path / "desk", "off")
+    desk_gate(root)
+    old = gate_latch_path(root)
+    _recreate(tmp_path, root)
+    old.write_text("{")
+    with pytest.raises(GateError, match="unreadable"):
+        desk_gate(root)
+    shutil.rmtree(tmp_path / "aside")
+
+
+def test_a_state_folder_that_cannot_be_written_still_holds_the_desk(tmp_path, monkeypatch):
+    from equerry import consent
+
+    root = _desk(tmp_path / "desk", "off")
+    desk_gate(root)
+    (root / GATE_FILE).unlink()
+    (root / "gate.required").unlink()
+
+    def refuse(*args, **kwargs):
+        raise PermissionError("read-only")
+
+    monkeypatch.setattr(consent, "file_lock", refuse)
+    with pytest.raises(GateError, match="missing"):
+        desk_gate(root)
