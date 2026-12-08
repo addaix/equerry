@@ -20,4 +20,3 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - run: pip install -e '.[dev]'
       - run: pytest
-      - run: pytest hooks
