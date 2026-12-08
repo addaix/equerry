@@ -998,7 +998,9 @@ def _path_notes(rootdir: str | Path, latch: Path) -> list[Path]:
 
 def _latch_sources(rootdir: str | Path) -> list[Path]:
     """The latches that hold the desk at ``rootdir``: the one of the folder that is there, and
-    those of earlier folders at its path. A dangling link counts: it is damage."""
+    those of earlier folders at its path. A dangling link counts: it is damage, and so does a
+    note that cannot be read or does not name a latch (it is returned itself, and reading it
+    as a latch fails closed)."""
     mine = gate_latch_path(rootdir)
     found = [mine]
     for note in _path_notes(rootdir, mine):
@@ -1006,8 +1008,10 @@ def _latch_sources(rootdir: str | Path) -> list[Path]:
             name = note.read_text(encoding="utf-8").strip()
         except FileNotFoundError:
             continue
-        if re.fullmatch(r"\d+-\d+\.json", name):
-            found.append(mine.with_name(name))
+        except (OSError, ValueError):  # unreadable, a directory, not UTF-8: damage
+            found.append(note)
+            continue
+        found.append(mine.with_name(name) if re.fullmatch(r"\d+-\d+\.json", name) else note)
     return [p for p in dict.fromkeys(found) if p.exists() or p.is_symlink()]
 
 
@@ -1145,12 +1149,13 @@ def _held_latch(path: Path) -> dict[str, Any]:
     directory, a dangling link, an unknown setting, a malformed entry) is a
     :class:`GateError` that says how to start again: it never fails open. ``layers`` (optional, as older latches have
     none) is ``[{"name": text, "data": {class: setting}}]``."""
+    reset = f"{_RESET}, or the damaged file itself: {path}"  # it may be an earlier folder's latch or a note
     try:
         held = json.loads(_text(_read_small(path, "this machine's latch", limit=MAX_LATCH_BYTES), "this machine's latch"))
     except GateError as exc:
-        raise GateError(f"{exc}; {_RESET}") from None
+        raise GateError(f"{exc}; {reset}") from None
     except (ValueError, RecursionError):
-        raise GateError(f"{GATE_FILE}: this machine's latch is unreadable; {_RESET}") from None
+        raise GateError(f"{GATE_FILE}: this machine's latch is unreadable; {reset}") from None
     loose = held.get("loosest") if isinstance(held, dict) else None
     tables = held.get("tables", []) if isinstance(held, dict) else None
     layers = held.get("layers", []) if isinstance(held, dict) else None
@@ -1161,7 +1166,7 @@ def _held_latch(path: Path) -> dict[str, Any]:
             and isinstance(tables, list)
             and all(isinstance(t, dict) and isinstance(t.get("sha256"), str) and isinstance(t.get("data"), dict)
                     for t in tables)):
-        raise GateError(f"{GATE_FILE}: this machine's latch is unreadable; {_RESET}")
+        raise GateError(f"{GATE_FILE}: this machine's latch is unreadable; {reset}")
     return held
 
 
@@ -1198,9 +1203,13 @@ def _latch_entry(data: Mapping[str, Any], source: str) -> dict[str, Any]:
 
 def _latched(root: Path) -> bool:
     try:
-        mine, held = gate_latch_path(root), bool(_latch_sources(root))
+        mine = gate_latch_path(root)
     except OSError:
         return False
+    try:
+        held = bool(_latch_sources(root))
+    except OSError:  # an earlier latch that cannot be looked at: held, if ours is there
+        held = mine.exists() or mine.is_symlink()
     if held:
         # gather it under this folder's name, so that removing gate_latch_path(root) resets
         # it; best effort: a state folder that cannot be written still holds the desk
