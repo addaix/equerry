@@ -101,3 +101,36 @@ def test_a_state_folder_that_cannot_be_written_still_holds_the_desk(tmp_path, mo
     monkeypatch.setattr(consent, "file_lock", refuse)
     with pytest.raises(GateError, match="missing"):
         desk_gate(root)
+
+
+def _note_of(root):
+    from equerry.consent import _path_notes
+
+    return _path_notes(root, gate_latch_path(root))[0]
+
+
+def test_an_unreadable_path_note_never_fails_open(tmp_path):
+    root = _desk(tmp_path / "desk", "off")
+    desk_gate(root)
+    note = _note_of(root)
+    note.unlink()
+    note.mkdir()  # a note that cannot be read as text
+    (root / GATE_FILE).unlink()
+    (root / "gate.required").unlink()
+    with pytest.raises(GateError):
+        desk_gate(root)
+    note.rmdir()
+
+
+def test_a_damaged_earlier_latch_names_the_file_to_remove(tmp_path):
+    root = _desk(tmp_path / "desk", "off")
+    desk_gate(root)
+    old = gate_latch_path(root)
+    _recreate(tmp_path, root)
+    old.write_text("{")
+    with pytest.raises(GateError) as caught:
+        desk_gate(root)
+    assert str(old) in str(caught.value)
+    old.unlink()  # the recovery the message gives
+    desk_gate(root)
+    shutil.rmtree(tmp_path / "aside")
