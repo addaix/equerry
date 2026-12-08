@@ -1198,15 +1198,18 @@ def _latch_entry(data: Mapping[str, Any], source: str) -> dict[str, Any]:
 
 def _latched(root: Path) -> bool:
     try:
-        mine = gate_latch_path(root)
-        if not _latch_sources(root):
-            return False
-        mine.parent.mkdir(parents=True, exist_ok=True)
-        with file_lock(mine):
-            _take_over(root, mine)  # so that removing gate_latch_path(root) resets it
-        return True
+        mine, held = gate_latch_path(root), bool(_latch_sources(root))
     except OSError:
         return False
+    if held:
+        # gather it under this folder's name, so that removing gate_latch_path(root) resets
+        # it; best effort: a state folder that cannot be written still holds the desk
+        try:
+            with file_lock(mine):
+                _take_over(root, mine)
+        except (OSError, ValueError, GateError):
+            pass
+    return held
 
 
 def _together(held: Sequence[Mapping[str, Any]]) -> dict[str, Any]:

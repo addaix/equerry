@@ -85,3 +85,19 @@ def test_a_damaged_latch_of_the_earlier_folder_never_fails_open(tmp_path):
     with pytest.raises(GateError, match="unreadable"):
         desk_gate(root)
     shutil.rmtree(tmp_path / "aside")
+
+
+def test_a_state_folder_that_cannot_be_written_still_holds_the_desk(tmp_path, monkeypatch):
+    from equerry import consent
+
+    root = _desk(tmp_path / "desk", "off")
+    desk_gate(root)
+    (root / GATE_FILE).unlink()
+    (root / "gate.required").unlink()
+
+    def refuse(*args, **kwargs):
+        raise PermissionError("read-only")
+
+    monkeypatch.setattr(consent, "file_lock", refuse)
+    with pytest.raises(GateError, match="missing"):
+        desk_gate(root)
