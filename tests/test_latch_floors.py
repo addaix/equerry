@@ -218,3 +218,16 @@ def test_any_damaged_latch_names_the_way_out(root, damage, tmp_path):
             latch.symlink_to(tmp_path / "nowhere")
     with pytest.raises(GateError, match="gate_latch_path"):
         desk_gate(root)
+
+
+def test_a_damaged_latch_is_named_from_home_not_by_its_full_path(tmp_path, monkeypatch):
+    from equerry.consent import _held_latch
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    bad = tmp_path / ".local" / "state" / "latch.json"
+    bad.parent.mkdir(parents=True)
+    bad.write_text("not json")
+    with pytest.raises(GateError) as caught:
+        _held_latch(bad)
+    assert str(tmp_path) not in str(caught.value)
+    assert "~/.local/state/latch.json" in str(caught.value)
