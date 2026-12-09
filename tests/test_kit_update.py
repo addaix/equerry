@@ -10,9 +10,8 @@ import pytest
 from equerry.kit import state as st
 from equerry.kit.adopt import run_adopt
 from equerry.kit.release import write_release
-from equerry.kit.update import accept, decline, rollback, run_update, set_paused, stage_release
-from equerry.kit.place import switch_generation
-from kit_support import copy_install, make_home, make_source
+from equerry.kit.update import accept, decline, mark_verified, rollback, run_update, set_paused, stage_release
+from kit_support import copy_install, make_home, make_source, run_generation_cli
 
 
 @pytest.fixture
@@ -39,8 +38,12 @@ def test_update_happy_path(installed):
     v2 = make_source(tmp / "v2", tag="2", version="1.0.1")
     outcome = run_update(home=home, source=v2, yes=True)
     assert outcome.status == "applied" and outcome.generation == 1, outcome
-    assert _gen(home) == 1 and _gen(home, "last-good") == 1
+    assert _gen(home) == 1 and _gen(home, "last-good") == 0  # not last-good until its own updater has run
     assert "The rule, 2." in _skill_text(home)
+    assert st.load_state(st.layout(home))["kit_code_verified"] == [0]
+    run = run_generation_cli(home, 1, "selfcheck")
+    assert run.returncode == 0, run.stderr
+    assert _gen(home, "last-good") == 1 and st.load_state(st.layout(home))["kit_code_verified"] == [0, 1]
     assert os.path.realpath(home / ".claude/hooks/fix_at_source.py").endswith("generations/1/hooks/fix_at_source.py")
     assert "applied" in [row["action"] for row in st.read_ledger(st.layout(home))]
     assert run_update(home=home, source=v2, yes=True).status == "up-to-date"
@@ -160,18 +163,19 @@ def test_older_generations_move_to_the_trash_keeping_three_and_last_good(install
     home, tmp = installed
     for n in range(2, 7):
         src = make_source(tmp / f"v{n}", tag=str(n), version=f"1.0.{n}")
-        assert run_update(home=home, source=src, yes=True).status == "applied"
+        outcome = run_update(home=home, source=src, yes=True)
+        assert outcome.status == "applied"
+        mark_verified(st.layout(home), outcome.generation)
     lay = st.layout(home)
     assert st.generation_numbers(lay) == [3, 4, 5]  # numbered 1..5 after adopt's 0; last three kept
     assert _gen(home) == 5 and _gen(home, "last-good") == 5
-    assert len(list(lay.trash_dir.iterdir())) == 3 and not (lay.generation(0)).exists()
+    assert len([p for p in lay.trash_dir.iterdir() if "-generation-" in p.name]) == 3
+    assert not lay.generation(0).exists()
 
 
 def test_rollback_and_pause(installed):
     home, tmp = installed
     run_update(home=home, source=make_source(tmp / "v2", tag="2", version="1.0.1"), yes=True)
-    st.edit_state(st.layout(home), lambda s: None)
-    switch_generation(st.layout(home), st.layout(home).last_good, 0)
     assert rollback(home=home).status == "rolled-back" and _gen(home) == 0
     assert "The rule, 1." in _skill_text(home)
     set_paused(True, home=home)

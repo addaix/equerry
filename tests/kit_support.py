@@ -28,7 +28,8 @@ def block_text(tag: str, *, end_marker: bool = True) -> str:
 
 def make_source(root: Path, *, tag: str = "1", version: str = "1.0.0", hook_exit: int = 0,
                 events: tuple = (), end_marker: bool = True, broken_kit: bool = False,
-                allowed_tools: str = "") -> Path:
+                allowed_tools: str = "", command: str | None = None, failing_selfcheck: bool = False,
+                extra_skill: str | None = None) -> Path:
     """Write a shipping repository (not a git repo yet) whose files carry ``tag``."""
     root.mkdir(parents=True, exist_ok=True)
     (root / "pyproject.toml").write_text(f'[project]\nname = "fixture"\nversion = "{version}"\n')
@@ -41,14 +42,36 @@ def make_source(root: Path, *, tag: str = "1", version: str = "1.0.0", hook_exit
     (root / "hooks/fix_at_source.py").write_text(
         f"import json, sys\njson.load(sys.stdin)\nsys.exit({hook_exit})  # {tag}\n")
     registrations = json.loads(json.dumps(REGISTRATIONS))
+    if command:
+        registrations["command"] = command
+    if extra_skill:
+        extra = root / ".claude/skills" / extra_skill
+        extra.mkdir(parents=True, exist_ok=True)
+        (extra / "SKILL.md").write_text(f"---\nname: {extra_skill}\ndescription: another skill, {tag}\n---\nBody.\n")
     registrations["hooks"] += [{"file": "fix_at_source.py", "event": e, "timeout": 10} for e in events]
     (root / "hooks/registrations.json").write_text(json.dumps(registrations, indent=2))
     (root / "templates/claude-md").mkdir(parents=True, exist_ok=True)
     (root / "templates/claude-md/fix-at-source.md").write_text(block_text(tag, end_marker=end_marker))
+    if broken_kit or failing_selfcheck:
+        shutil.copytree(KIT_PACKAGE, root / "equerry/kit", ignore=shutil.ignore_patterns("__pycache__"),
+                        dirs_exist_ok=True)
     if broken_kit:
-        shutil.copytree(KIT_PACKAGE, root / "equerry/kit", ignore=shutil.ignore_patterns("__pycache__"))
         (root / "equerry/kit/update.py").write_text("this is not python (\n")
+    if failing_selfcheck:  # imports fine, passes preflight, but its own first run fails
+        with open(root / "equerry/kit/update.py", "a") as handle:
+            handle.write("\n\ndef run_selfcheck(**_):\n    raise SystemExit(7)\n")
     return root
+
+
+KIT_RUN = ("import sys; sys.path.insert(0, sys.argv[1]); "
+           "from equerry_kit.cli import main; sys.exit(main(sys.argv[2:]))")
+
+
+def run_generation_cli(home: Path, number: int, *args: str, python: str = "python3", env: dict | None = None):
+    """Run a generation's own updater code the way the bootstrap does."""
+    code = home / f".local/share/equerry-kit/sources/equerry/generations/{number}/kit_code"
+    return subprocess.run([python, "-I", "-c", KIT_RUN, str(code), "--home", str(home), *args],
+                          capture_output=True, text=True, env=env, timeout=240)
 
 
 def git(root: Path, *args: str) -> str:

@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -31,6 +32,9 @@ DATA_REL = ".local/share/equerry-kit"
 STATE_SCHEMA = 1
 KEEP_GENERATIONS = 3
 ONE_DAY_S = 24 * 3600
+SAFE_TEXT_LIMIT = 80
+NOTICE_LIMIT = 400
+_UNSAFE_TEXT = re.compile(r"[^A-Za-z0-9 ._:+()/@=-]")
 
 
 @dataclass(frozen=True)
@@ -93,6 +97,10 @@ class Layout:
         return self.data_dir / "notice"
 
     @property
+    def worker_lock(self) -> Path:
+        return self.data_dir / "worker.lock"
+
+    @property
     def settings_file(self) -> Path:
         return self.claude_dir / "settings.json"
 
@@ -121,8 +129,9 @@ def home_relative(lay: Layout, path: str | Path) -> str:
 
 def default_state() -> dict:
     """A fresh state: nothing accepted, nothing held, not paused."""
-    return {"schema": STATE_SCHEMA, "paused": False, "accepted": None, "regions": {}, "held": [],
-            "declined": [], "channel": "stable", "signer": None}
+    return {"schema": STATE_SCHEMA, "paused": False, "accepted": None, "accepted_widenings": [],
+            "regions": {}, "entries": {}, "held": [], "declined": [], "channel": "stable", "signer": None,
+            "block_mode": "import", "kit_code_verified": []}
 
 
 def load_state(lay: Layout) -> dict:
@@ -171,11 +180,26 @@ def read_ledger(lay: Layout) -> list[dict]:
     return [json.loads(row) for row in text.splitlines() if row.strip()]
 
 
+def safe_text(value, *, limit: int = SAFE_TEXT_LIMIT) -> str:
+    """``value`` as text that is safe to show: a strict character set and a length cap.
+
+    Anything that came out of a manifest (versions, capability names) goes through this before it
+    reaches a notice or the terminal.
+
+    >>> safe_text('1.0.1 <b>x</b>')
+    '1.0.1 ?b?x?/b?'
+    """
+    return _UNSAFE_TEXT.sub("?", str(value))[:limit]
+
+
 def notify(lay: Layout, message: str) -> None:
-    """Leave one line for the person; the bootstrap prints it at the next session start."""
+    """Leave one line for the person (the bootstrap shows it at the next session start, to the
+    person only). Callers pass manifest-derived pieces through :func:`safe_text`; the line is capped
+    and stripped of anything but printable ASCII here too."""
     lay.data_dir.mkdir(parents=True, exist_ok=True)
+    line = re.sub(r"[^\x20-\x7e]", "?", message)[:NOTICE_LIMIT]
     with open(lay.notice_file, "a", encoding="utf-8") as handle:
-        handle.write(message.rstrip("\n") + "\n")
+        handle.write(line + "\n")
 
 
 # --- generations ------------------------------------------------------------------------------

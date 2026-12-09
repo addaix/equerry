@@ -1,5 +1,6 @@
 """The bootstrap: quick, daily, runs the last good updater, rolls back by itself, honours pause."""
 
+import json
 import os
 import subprocess
 import sys
@@ -30,7 +31,8 @@ def installed(tmp_path):
 def _sync_runner(source):
     """Run the updater the bootstrap would, offline: the same command with a local source."""
     def runner(cmd, **kw):
-        return subprocess.run(cmd + ["--source", str(source)], **kw)
+        extra = ["--source", str(source)] if cmd[-1] == "update" else []
+        return subprocess.run(cmd + extra, **kw)
     return runner
 
 
@@ -49,8 +51,8 @@ def test_it_spawns_at_most_once_a_day_and_prints_a_pending_notice(installed, cap
     spawned = []
     clock = [1_000_000.0]
     assert bootstrap.main(["--home", str(home)], spawn=spawned.append, now=lambda: clock[0]) == 0
-    assert capsys.readouterr().out.strip() == "equerry kit: updated to 1.0.1." and len(spawned) == 1
-    os.utime(lay.data_dir / "last-run", (clock[0], clock[0]))
+    shown = json.loads(capsys.readouterr().out)
+    assert shown == {"systemMessage": "equerry kit: updated to 1.0.1."} and len(spawned) == 1
     bootstrap.main(["--home", str(home)], spawn=spawned.append, now=lambda: clock[0] + 60)
     assert len(spawned) == 1
     bootstrap.main(["--home", str(home)], spawn=spawned.append, now=lambda: clock[0] + bootstrap.ONE_DAY_S + 1)

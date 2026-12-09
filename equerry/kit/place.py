@@ -31,8 +31,8 @@ class PlacementError(Exception):
 def switch_link(link: Path, target: Path | str, *, relative: bool = True) -> None:
     """Point ``link`` at ``target`` with one atomic rename (a temp link renamed over it)."""
     link = Path(link)
-    if link.exists() and not link.is_symlink():
-        raise PlacementError(f"{link.name} is not a link the kit made")
+    if link.is_dir() and not link.is_symlink():
+        raise PlacementError(f"{link.name} is a real folder, not a link the kit made")
     link.parent.mkdir(parents=True, exist_ok=True)
     value = os.path.relpath(target, link.parent) if relative else str(target)
     tmp = link.with_name(f".{link.name}.{os.getpid()}.tmp")
@@ -43,8 +43,21 @@ def switch_link(link: Path, target: Path | str, *, relative: bool = True) -> Non
 
 
 def link_placer(live: Path, target: Path) -> None:
-    """The default placer: ``live`` becomes a relative symlink to ``target``."""
+    """The default placer: ``live`` becomes a relative symlink to ``target`` (left alone if it already is)."""
+    live = Path(live)
+    if live.is_symlink() and os.readlink(live) == os.path.relpath(target, live.parent):
+        return
     switch_link(live, target)
+
+
+def is_ours(lay: Layout, live: Path) -> bool:
+    """Whether ``live`` is a symlink that resolves inside the kit's data folder: only those are ours.
+    A symlink of the person's own is treated like their edit."""
+    live = Path(live)
+    if not live.is_symlink():
+        return False
+    data = os.path.realpath(lay.data_dir)
+    return os.path.realpath(live).startswith(data + os.sep)
 
 
 def switch_generation(lay: Layout, link: Path, number: int) -> None:
@@ -98,43 +111,76 @@ def bootstrap_entry(lay: Layout) -> dict:
 def hook_entries(release_base: Path, home: Path) -> list[dict]:
     """The settings entries of a release, rendered for ``home`` from its ``registrations.json``."""
     import json
-    registrations = json.loads((Path(release_base) / "hooks" / "registrations.json").read_text())
+    registrations = json.loads((Path(release_base) / "hooks" / "registrations.json").read_text(encoding="utf-8"))
     return settings_entries(registrations, hooks_dir=str(Path(home) / ".claude" / "hooks"))
 
 
-def place_release(lay: Layout, release: dict, *, base: Path, recorded: dict | None = None,
-                  block_mode: str = "import", placer: Placer = link_placer,
-                  skip: frozenset[str] = frozenset(),
-                  before_commit: Callable[[], None] | None = None) -> dict[str, tuple[str, str | None]]:
-    """Place every component of ``release`` into ``lay.home``, files taken from ``base``.
+def place_links(lay: Layout, release: dict, *, base: Path, placer: Placer = link_placer,
+                skip: frozenset[str] = frozenset(),
+                replace_real: frozenset[str] = frozenset()) -> tuple[dict[str, tuple[str, str | None]], list[Path]]:
+    """Link every skill and hook of ``release`` (files taken from ``base``) into ``lay.home``.
 
-    Skills and hooks become links (``placed``; ``held`` if the live path is someone's own file);
-    the block and the settings entries are written under the conffile rule. ``recorded`` is the
-    ``state['regions']`` map; ``skip`` names components to leave alone. Returns
-    ``{component id: (status, hash)}``."""
-    recorded = recorded or {}
+    ``placed`` or ``held`` (the live path is someone's own file, or a symlink that is not the
+    kit's). A component in ``replace_real`` may displace a real file or folder there (adopt, which
+    has already copied it into generation 0): a folder goes to the trash, a file is replaced by the
+    rename. Returns the statuses and the live paths that did not exist before (to undo on rollback)."""
     out: dict[str, tuple[str, str | None]] = {}
+    created: list[Path] = []
     for comp in component(release, "skill") + component(release, "hook"):
         if comp["id"] in skip:
             continue
         live = live_path(lay.home, comp)
-        if live.exists() and not live.is_symlink():
-            out[comp["id"]] = ("held", None)
-            continue
+        present = live.exists() or live.is_symlink()
+        if present and not is_ours(lay, live):
+            if comp["id"] not in replace_real or live.is_symlink():
+                out[comp["id"]] = ("held", None)
+                continue
+            if live.is_dir():
+                move_to_trash(lay, live, reason="adopted")
+        if not present:
+            created.append(live)
         placer(live, Path(base) / comp["placement"]["target"])
         out[comp["id"]] = ("placed", comp["hash"])
+    return out, created
+
+
+def place_regions(lay: Layout, release: dict, *, base: Path, recorded: dict | None = None,
+                  block_mode: str = "import", old: dict | None = None,
+                  skip: frozenset[str] = frozenset(), force: frozenset[str] = frozenset(),
+                  before_commit: Callable[[], None] | None = None) -> dict[str, tuple[str, str | None]]:
+    """Write the block and the settings entries of ``release`` under the conffile rule.
+
+    ``recorded`` is ``state['regions']``, ``old`` the entries earlier releases wrote
+    (``state['entries']``); ``force`` names components the person said yes to replacing."""
+    recorded, old = recorded or {}, old or {}
+    out: dict[str, tuple[str, str | None]] = {}
     for comp in component(release, "instruction"):
         if comp["id"] in skip:
             continue
-        template = (Path(base) / comp["placement"]["target"]).read_text()
+        template = (Path(base) / comp["placement"]["target"]).read_text(encoding="utf-8")
         rid = comp["placement"]["region"]
         block = regions.render_block(template, rid, mode=block_mode, import_path=import_path(lay, comp))
         out[comp["id"]] = regions.write_region(lay.home / comp["placement"]["file"], rid, block,
-                                               recorded=recorded.get(comp["id"]), before_commit=before_commit)
+                                               recorded=recorded.get(comp["id"]), force=comp["id"] in force,
+                                               before_commit=before_commit)
     for comp in component(release, "settings"):
         if comp["id"] in skip:
             continue
-        out[comp["id"]] = regions.write_settings(lay.home / comp["placement"]["file"],
-                                                 hook_entries(base, lay.home),
-                                                 recorded=recorded.get(comp["id"]), before_commit=before_commit)
+        out[comp["id"]] = regions.write_settings(
+            lay.home / comp["placement"]["file"], hook_entries(base, lay.home), old=old.get(comp["id"], ()),
+            recorded=recorded.get(comp["id"]), force=comp["id"] in force, before_commit=before_commit)
+    return out
+
+
+def place_release(lay: Layout, release: dict, *, base: Path, recorded: dict | None = None,
+                  block_mode: str = "import", placer: Placer = link_placer, old: dict | None = None,
+                  skip: frozenset[str] = frozenset(), force: frozenset[str] = frozenset(),
+                  replace_real: frozenset[str] = frozenset(),
+                  before_commit: Callable[[], None] | None = None) -> dict[str, tuple[str, str | None]]:
+    """Links, then regions: every component of ``release`` placed into ``lay.home``.
+
+    Returns ``{component id: (status, hash)}``."""
+    out, _ = place_links(lay, release, base=base, placer=placer, skip=skip, replace_real=replace_real)
+    out.update(place_regions(lay, release, base=base, recorded=recorded, block_mode=block_mode, old=old,
+                             skip=skip, force=force, before_commit=before_commit))
     return out

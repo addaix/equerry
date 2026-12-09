@@ -1,4 +1,4 @@
-"""``equerry kit <command>``: status, check, update, rollback, adopt, accept, decline, pause, resume, uninstall, build-release.
+"""``equerry kit <command>``: status, check, update, rollback, adopt, accept, decline, pause, resume, uninstall, build-release (and selfcheck, which the bootstrap runs).
 
 Plain argparse and the standard library, so the same entry runs from a generation's own copy of
 this package under ``python3 -I``. ``--home`` points every command at another home (tests,
@@ -10,13 +10,15 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from pathlib import Path
 
 from . import state as st
 from .adopt import run_adopt, run_uninstall
 from .checks import run_checks
-from .release import write_release
-from .update import (DEFAULT_REF, DEFAULT_URL, accept, decline, optional_components, rollback, run_update,
-                     set_paused)
+from .release import build_release, write_release
+from .verify import sign_release
+from .update import (DEFAULT_REF, DEFAULT_URL, accept, decline, optional_components, rollback, run_selfcheck,
+                     run_update, set_paused)
 from .regions import BLOCK_MODES
 
 BAD_STATUSES = frozenset({"error", "refused", "rolled-back", "not-installed"})
@@ -51,7 +53,8 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--source", help="a checkout or unpacked tag (default: a clone of the stable ref, with its history)")
         p.add_argument("--url", default=DEFAULT_URL)
         p.add_argument("--ref", default=DEFAULT_REF)
-        p.add_argument("--block-mode", choices=BLOCK_MODES, default="import")
+        p.add_argument("--block-mode", choices=BLOCK_MODES, default=None,
+                       help="how the CLAUDE.md block is written (default: the saved choice, else import)")
         if name == "update":
             p.add_argument("--yes", action="store_true", help="apply an unsigned release (your own command)")
         else:
@@ -61,9 +64,12 @@ def build_parser() -> argparse.ArgumentParser:
     for name, text in (("rollback", "go back to the last good generation"), ("pause", "stop updates"),
                        ("resume", "resume updates"), ("uninstall", "put plain copies back and remove the kit's entries")):
         sub.add_parser(name, help=text)
-    build = sub.add_parser("build-release", help="write release.json for a checkout")
+    sub.add_parser("selfcheck", help="a new generation's first run of its own updater (run by the bootstrap)")
+    build = sub.add_parser("build-release", help="build release.json for a checkout (printed, unless --write or --out)")
     build.add_argument("--source", default=".")
-    build.add_argument("--out")
+    build.add_argument("--write", action="store_true", help="write <source>/release.json (for the release ref)")
+    build.add_argument("--out", help="write the manifest to this file instead")
+    build.add_argument("--key", help="also sign it with this ssh key (release.json.sig, namespace equerry-kit)")
     return parser
 
 
@@ -80,13 +86,20 @@ def main(argv=None) -> int:
         print("\n".join(problems) if problems else "healthy")
         return 1 if problems else 0
     if args.command == "build-release":
-        print(write_release(args.source, out=args.out))
+        if not (args.write or args.out):
+            print(json.dumps(build_release(args.source), indent=2, sort_keys=True))
+            return 0
+        manifest = write_release(args.source, out=args.out)
+        print(manifest)
+        if args.key:
+            print(sign_release(manifest, Path(args.key)))
         return 0
     outcome = {
         "update": lambda: run_update(home=home, source=args.source, url=args.url, ref=args.ref, yes=args.yes,
                                      block_mode=args.block_mode),
         "adopt": lambda: run_adopt(home=home, source=args.source, url=args.url, ref=args.ref,
-                                   block_mode=args.block_mode, allowed_signers=args.allowed_signers),
+                                   block_mode=args.block_mode or "import", allowed_signers=args.allowed_signers),
+        "selfcheck": lambda: run_selfcheck(home=home),
         "rollback": lambda: rollback(home=home),
         "accept": lambda: accept(args.item, home=home),
         "decline": lambda: decline(args.item, home=home),
@@ -103,7 +116,11 @@ def _status_text(report: dict) -> str:
     lines = [f"source {report['source']} ({report['channel']}): generation {report['current']}, "
              f"last good {report['last_good']}, release {release.get('version', 'none')}"
              + (", paused" if report["paused"] else "")]
-    lines += [f"held: {h['item']} ({h['reason']})" for h in report["held"]]
+    lines += [f"held: {st.safe_text(h['item'])} ({st.safe_text(h['reason'], limit=160)})" for h in report["held"]]
+    if any(h["item"].startswith("release:") for h in report["held"]):
+        lines.append("a held release can be allowed with `equerry kit accept <version>`, or refused with `decline`")
+    if (report["last_change"] or {}).get("action") == "available":
+        lines.append("an unsigned release waits: `equerry kit update --yes` applies it")
     if report["last_change"]:
         lines.append(f"last change: {report['last_change']['action']} at {report['last_change']['ts']}")
     return "\n".join(lines)

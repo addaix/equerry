@@ -50,6 +50,16 @@ The last three generations and `last-good` are kept; older ones move to `trash/`
 
 `bin/update` is called by one SessionStart entry. It returns at once, runs the updater at most once a day (detached), and prints one line when something happened. It runs the updater code of the last good generation, never the release being applied; if that run fails or times out, the bootstrap renames `current` back to `last-good` itself. `pause` stops it; `uninstall` puts plain copies of generation 0 back, removes the block and the bootstrap entry only if they still match what the kit wrote, and leaves the data folder.
 
+## What a manifest may and may not do
+
+A manifest is untrusted input. Every path in it must be relative, normalised, without `..` and under its component's prefix; placements are a fixed allowlist (`.claude/skills/<name>`, `.claude/hooks/<file>`, the CLAUDE.md region, the settings entries). The client re-derives the capabilities (hook events and matchers, the command template, the placements, skills, tools, the bootstrap) from the verified files and refuses a manifest whose claims differ. Anything shown to the person that came from a manifest is cut to a strict character set. Notices reach the person as a SessionStart `systemMessage`, never as text the model reads.
+
+## Last good, and the interpreter
+
+A generation becomes `last-good` only after its own updater has completed one run (`equerry kit selfcheck`, run by the bootstrap right after a switch); until then the bootstrap runs the newest verified generation's updater and falls back to the previous verified one. The code that runs on the machine (the bootstrap, the generation's `kit_code`, the probes) uses `python3` from the PATH and works on the 3.9 that a stock Mac has, with or without `dol`.
+
 ## Release manifest
 
 `release.json` is generated from a checkout (`build-release`): the commit, the version, each component with files, placement and sha256, the hashes of every earlier shipped version of each component (from the repository's tags, else from the history of those files) so an old copy can be told from your edit, and the declared capabilities. `equerry/kit/capabilities_extra.json` holds the hand-kept entries (hosts, paths).
+
+`python scripts/build_release.py --write [--key SSH_KEY]` writes `release.json` (and `release.json.sig`, namespace `equerry-kit`) at the source root, for committing on the release ref. If a source has no `release.json`, the client builds one locally from the files, treats the release as unsigned (announce-only, `update --yes` applies it) and skips the file-hash check, since the manifest was computed from those same files.

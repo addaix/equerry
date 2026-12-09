@@ -8,7 +8,9 @@ version is kept and the item is held (status ``"held"``). A region whose markers
 counts as declined and is not added back. Every write re-reads the file just before the rename and
 aborts with :class:`Conflict` if another writer got there first.
 
-Statuses returned by the writers: ``written``, ``unchanged``, ``held``, ``declined``.
+Statuses returned by the writers: ``written``, ``unchanged``, ``held``, ``declined``. A region the kit
+never wrote (``recorded`` is ``None``) that differs from ours is the person's: ``held``, unless the
+person said yes (``force``). A file that is not UTF-8 (or not JSON) is held, never rewritten.
 """
 
 from __future__ import annotations
@@ -120,7 +122,15 @@ def cas_edit(path: Path, transform: Callable[[bytes | None], bytes | None], *,
     return True
 
 
-def write_region(path: Path, rid: str, block: str, *, recorded: str | None,
+def _decode(old: bytes | None) -> str | None:
+    """The text of a file, ``""`` when it does not exist, ``None`` when it is not UTF-8."""
+    try:
+        return old.decode("utf-8") if old else ""
+    except UnicodeDecodeError:
+        return None
+
+
+def write_region(path: Path, rid: str, block: str, *, recorded: str | None, force: bool = False,
                  before_commit: Callable[[], None] | None = None) -> tuple[str, str | None]:
     """Write ``block`` as the ``rid`` region of ``path`` under the conffile rule.
 
@@ -129,16 +139,17 @@ def write_region(path: Path, rid: str, block: str, *, recorded: str | None,
     result: list = []
 
     def transform(old: bytes | None):
-        text = old.decode() if old else ""
-        found = find_region(text, rid)
-        if count_regions(text, rid) > 1:
+        text = _decode(old)
+        if text is None or count_regions(text, rid) > 1:
             result[:] = ["held", None]
-        elif found is None:
+            return None
+        found = find_region(text, rid)
+        if found is None:
             result[:] = ["declined", None] if recorded else ["written", text_hash(block)]
             return None if recorded else _with_region(text, rid, block).encode()
-        elif text_hash(found.text) == text_hash(block):
+        if text_hash(found.text) == text_hash(block):
             result[:] = ["unchanged", text_hash(block)]
-        elif recorded is None or text_hash(found.text) == recorded:
+        elif force or (recorded is not None and text_hash(found.text) == recorded):
             result[:] = ["written", text_hash(block)]
             return _with_region(text, rid, block).encode()
         else:
@@ -155,9 +166,11 @@ def remove_region(path: Path, rid: str, *, recorded: str | None,
     result: list = []
 
     def transform(old: bytes | None):
-        text = old.decode() if old else ""
-        found = find_region(text, rid)
-        if found is None:
+        text = _decode(old)
+        found = find_region(text, rid) if text is not None else None
+        if text is None:
+            result[:] = ["held"]
+        elif found is None:
             result[:] = ["absent"]
         elif recorded is None or text_hash(found.text) != recorded:
             result[:] = ["held"]
@@ -228,12 +241,25 @@ def entries_hash(entries: list[dict]) -> str:
     return json_hash(sorted(entries, key=_entry_key))
 
 
+_INDENT = re.compile(r'^([ \t]+)"', flags=re.M)
+
+
+def dump_settings(settings: dict, raw: bytes | None) -> bytes:
+    """``settings`` as JSON in the style of the file it came from (its indent, its final newline), UTF-8."""
+    text = raw.decode("utf-8") if raw else ""
+    match = _INDENT.search(text)
+    indent = match.group(1) if match else 2
+    body = json.dumps(settings, indent=indent, ensure_ascii=False)
+    return (body + ("\n" if not text or text.endswith("\n") else "")).encode("utf-8")
+
+
 def write_settings(path: Path, new: list[dict], *, old: Iterable[dict] = (), recorded: str | None,
-                   before_commit: Callable[[], None] | None = None) -> tuple[str, str | None]:
+                   force: bool = False, before_commit: Callable[[], None] | None = None) -> tuple[str, str | None]:
     """Make ``new`` (and not ``old``) the kit's entries in ``path`` (settings.json) under the conffile rule.
 
-    ``old`` are entries an earlier release wrote. Returns ``(status, hash of the entries now there)``;
-    a file that is not valid JSON is never touched (``held``)."""
+    ``old`` are entries an earlier release wrote, so a changed command replaces them instead of
+    reading as the person's decline. Returns ``(status, hash of the entries now there)``; a file
+    that is not valid JSON is never touched (``held``)."""
     result: list = []
     new_hash = entries_hash(new)
 
@@ -248,16 +274,37 @@ def write_settings(path: Path, new: list[dict], *, old: Iterable[dict] = (), rec
         if found and entries_hash(found) == new_hash:
             result[:] = ["unchanged", new_hash]
             return None
-        if not found and recorded:
+        if not found and recorded and not force:
             result[:] = ["declined", None]
             return None
-        if found and recorded is not None and entries_hash(found) != recorded:
+        if found and not force and (recorded is None or entries_hash(found) != recorded):
             result[:] = ["held", entries_hash(found)]
             return None
         _drop_entries(settings, commands)
         _add_entries(settings, new)
         result[:] = ["written", new_hash]
-        return (json.dumps(settings, indent=2) + "\n").encode()
+        return dump_settings(settings, raw)
 
     cas_edit(path, transform, before_commit=before_commit)
     return result[0], result[1]
+
+
+def remove_commands(path: Path, commands: Iterable[str], *,
+                    before_commit: Callable[[], None] | None = None) -> list[dict]:
+    """Remove the hook entries whose command is in ``commands`` (the person said yes to replacing them);
+    returns the entries removed, so the caller can keep them in the trash."""
+    removed: list = []
+
+    def transform(raw: bytes | None):
+        try:
+            settings = json.loads(raw) if raw and raw.strip() else {}
+        except ValueError:
+            return None
+        removed[:] = entries_in(settings, commands)
+        if not removed:
+            return None
+        _drop_entries(settings, set(commands))
+        return dump_settings(settings, raw)
+
+    cas_edit(path, transform, before_commit=before_commit)
+    return removed

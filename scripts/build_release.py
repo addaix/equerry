@@ -1,7 +1,7 @@
-"""Write ``release.json`` for a checkout: ``python scripts/build_release.py [--source DIR] [--out FILE]``.
+"""Write ``release.json`` for a checkout: ``python scripts/build_release.py [--source DIR] [--write | --out FILE] [--key SSH_KEY]``.
 
-A thin wrapper over ``python -m equerry kit build-release`` for CI, which generates the manifest
-(it is not committed) and signs it.
+A thin wrapper over ``python -m equerry kit build-release``. ``--write`` writes ``release.json`` at the
+source root, and ``--key`` also signs it (``release.json.sig``), for committing on the release ref.
 """
 
 import sys
