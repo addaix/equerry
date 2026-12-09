@@ -48,7 +48,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("check", help="run the probes on the live paths")
     for name, text in (("update", "apply the release found at the source"), ("adopt", "take over an existing install")):
         p = sub.add_parser(name, help=text)
-        p.add_argument("--source", help="a checkout or unpacked tag (default: a shallow clone of the stable ref)")
+        p.add_argument("--source", help="a checkout or unpacked tag (default: a clone of the stable ref, with its history)")
         p.add_argument("--url", default=DEFAULT_URL)
         p.add_argument("--ref", default=DEFAULT_REF)
         p.add_argument("--block-mode", choices=BLOCK_MODES, default="import")

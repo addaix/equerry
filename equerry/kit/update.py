@@ -90,8 +90,11 @@ def hold(lay: st.Layout, item: str, reason: str, **extra) -> None:
 
 
 def fetch_source(url: str, ref: str, dest: Path) -> Path:
-    """Shallow-clone ``url`` at ``ref`` into ``dest``."""
-    run = subprocess.run(["git", "clone", "--quiet", "--depth", "1", "--branch", ref, url, str(dest)],
+    """Clone ``url`` at ``ref`` into ``dest``, with its history and tags.
+
+    Not shallow on purpose: a release built from the clone hashes every earlier shipped
+    version of each component, which is how ``adopt`` tells an old copy from a person's edit."""
+    run = subprocess.run(["git", "clone", "--quiet", "--branch", ref, url, str(dest)],
                          capture_output=True, text=True, timeout=CLONE_TIMEOUT_S)
     if run.returncode != 0:
         raise RuntimeError("could not fetch the release source")
@@ -207,7 +210,7 @@ def install_bootstrap(lay: st.Layout, source_file: Path) -> None:
 def run_update(*, home: str | Path | None = None, source: str | Path | None = None, url: str = DEFAULT_URL,
                ref: str = DEFAULT_REF, yes: bool = False, block_mode: str = "import",
                health: HealthCheck = run_checks, signers: Path | None = None) -> Outcome:
-    """Apply the release found in ``source`` (default: a shallow clone of ``url`` at ``ref``).
+    """Apply the release found in ``source`` (default: a clone of ``url`` at ``ref``).
 
     ``yes`` is the person's own command: it applies a release that is only verified-unsigned.
     It never overrides a failed signature or a widening that has not been accepted."""

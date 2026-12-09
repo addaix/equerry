@@ -125,6 +125,6 @@ def test_the_installed_bootstrap_runs_end_to_end_with_stdlib_only(installed):
     assert quick.returncode == 0 and (lay.data_dir / "last-run").exists()
     worker = subprocess.run([sys.executable, "-I", str(lay.bootstrap), "--worker", "--home", str(home)],
                             env=env, capture_output=True, text=True, timeout=120)
-    # the updater of last-good ran offline-unfriendly (it would clone), so only its launch is asserted
+    # the updater of last-good ran needs the network (it would clone), so only its launch is asserted
     assert worker.returncode in (0, 1) and st.link_generation(lay.current) == 0
     assert run_update(home=home, source=v1, yes=True).status == "up-to-date"
