@@ -2,7 +2,7 @@
 name: fix-at-source
 description: >-
   When the principal corrects you, states a standing instruction, or a bug gets fixed (frontend, backend, apps, deploys, docs, anything), fix the instance and then the source of the behaviour, so no session needs the same correction twice.
-  Name the origin in one line (this code's own mistake, or something it inherited: a skill, a reference, a template or scaffold, a shared component, a doctrine in CLAUDE.md); write it back to that source at the highest rung that stops it recurring, or file an issue in its repo; send a rule you inferred through review, log it in the digest or hold it; keep skills from bloating; end the reply with the footer (Write-back and Recap lines).
+  Name the origin in one line (this code's own mistake, or something it inherited: a skill, a reference, a template or scaffold, a shared component, a doctrine in CLAUDE.md); write it back to that source at the highest rung that stops it recurring, or file an issue in its repo; send a rule you inferred through review, log it in the digest or hold it; keep skills from bloating; end every reply with the footer (Write-back and Recap lines).
   Use on "remember to", "from now on", "I already told you", "root cause", "fix it at the source", "so it doesn't happen again", "don't make me repeat this", on any bug fix, and whenever the `[fix-at-source]` hook line appears.
 metadata:
   audience: agents
@@ -22,7 +22,7 @@ The cost this removes: the principal repeating the same correction to each new s
 1. **Fix the instance**, as asked. Add a regression test when there is a test suite.
 2. **Name the origin, in one line.** Why did this happen *here*, and where did the cause come from? Use the table in §2. First ask: **would a fresh session, with the same context, make this mistake again?** If yes, it is not "my own mistake": the origin is what the environment did not give that session (a tool that answers the question, a check that stops the action, a line where it would be read), and that is what you write back. "Local mistake, nothing inherited" is valid only for a one-off slip a fresh session would not repeat; say why it would not.
 3. **Write it back to the origin** at the highest rung in §3 that fits, under the authority rules in §4. When you cannot (another live session owns that repo, the change is not small, it is not your repo to land), file an issue in the origin's repo: the incident in general terms, the root cause, the failing case, the proposed rule or fix.
-4. **Declare it, in the footer.** End the reply with the **footer**: a blank line, a rule, a blank line, then the Write-back line and the Recap line as one blockquote, so the principal finds both at a glance:
+4. **Declare it, in the footer.** **Every** reply ends with the **footer**, whether or not anything was corrected: a blank line, a rule, a blank line, then the Write-back line and the Recap line as one blockquote, so the principal finds both at a glance:
 
    ```
    ---
@@ -32,7 +32,7 @@ The cost this removes: the principal repeating the same correction to each new s
    > **Recap:** <one or two sentences; what waits on the principal>
    ```
 
-   `none: <why>` covers a local mistake, a project-specific fact saved to the project's `CLAUDE.md`, or something that was not a correction. The `fix_at_source` Stop hook asks for the footer once when a correction or a fix commit came after your last `Write-back:` line (plain, bold or quoted, outside code fences); the principal reads it to curate what you wrote.
+   Both lines are always there. `none: <why>` is the Write-back line when nothing was written back: no correction in this turn, a local mistake, or a project-specific fact saved to the project's `CLAUDE.md`. The Recap says what was done and what waits on the principal. The `fix_at_source` Stop hook checks only after a correction: it asks for the footer once when a correction or a fix commit came after your last `Write-back:` line (plain, bold or quoted, outside code fences); the principal reads it to curate what you wrote.
 
 ## 2. Where origins live
 
