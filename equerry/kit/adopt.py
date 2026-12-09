@@ -84,9 +84,20 @@ def _settings_conflict(lay: st.Layout, release: dict, gen: Path) -> str | None:
     return "an entry of a different form already calls the hook; it was left alone" if odd else None
 
 
-def run_adopt(*, home: str | Path | None = None, source: str | Path | None = None, url: str = DEFAULT_URL,
-              ref: str = DEFAULT_REF, block_mode: str = "import", allowed_signers: str | Path | None = None) -> Outcome:
-    """Take over an existing install (or install) from the release in ``source``; resumes an interrupted adopt."""
+def run_adopt(*, home: str | Path | None = None, source: str | Path | None = None, url: str | None = None,
+              ref: str | None = None, block_mode: str = "import", allowed_signers: str | Path | None = None) -> Outcome:
+    """Take over an existing install (or install) from the release in ``source``; resumes an interrupted adopt.
+
+    The repository and channel it was given (``url``, ``ref``) are saved, so later updates follow them."""
+    url, ref = url or DEFAULT_URL, ref or DEFAULT_REF
+    outcome = _adopt_release(home=home, source=source, url=url, ref=ref, block_mode=block_mode, allowed_signers=allowed_signers)
+    if outcome.status == "applied":
+        st.edit_state(st.layout(home), lambda state: state.update(channel=ref, source_url=url))
+    return outcome
+
+
+def _adopt_release(*, home, source, url: str, ref: str, block_mode: str, allowed_signers) -> Outcome:
+    """The adoption itself (see :func:`run_adopt`)."""
     lay = st.layout(home)
     if st.link_generation(lay.current) is not None and st.load_state(lay)["accepted"] is not None:
         return Outcome("up-to-date", "already adopted")

@@ -130,7 +130,7 @@ def home_relative(lay: Layout, path: str | Path) -> str:
 def default_state() -> dict:
     """A fresh state: nothing accepted, nothing held, not paused."""
     return {"schema": STATE_SCHEMA, "paused": False, "accepted": None, "accepted_widenings": [],
-            "regions": {}, "entries": {}, "held": [], "declined": [], "channel": "stable", "signer": None,
+            "regions": {}, "entries": {}, "held": [], "declined": [], "channel": "stable", "source_url": None, "signer": None,
             "block_mode": "import", "kit_code_verified": []}
 
 
