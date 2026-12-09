@@ -49,6 +49,10 @@ equerry is glue, not a new framework. It composes tools that exist: [crowsnest](
 
 A private companion book exists in addaix/intention-and-attention (private).
 
+## Installing what equerry ships: `equerry kit`
+
+`equerry.kit` installs the shipped skill, hook, hook entries and `CLAUDE.md` block so that they can be updated, checked and undone on the machine they are on: tool-owned files live in numbered generations behind one `current` link, shared regions follow a conffile rule (your edits are kept, never overwritten), and an update is verified, tried in a throwaway home, health-checked and rolled back on its own. It needs only the standard library and `dol.atomic`. See [docs/kit.md](docs/kit.md).
+
 ## Licence
 
 MIT.
