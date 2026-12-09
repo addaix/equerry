@@ -1,0 +1,228 @@
+"""Adopt an existing copy-install (or install fresh), and uninstall.
+
+``run_adopt`` recognises what an earlier installer copied (the skill folder, the hook file, the
+settings entries, the CLAUDE.md block with or without its end marker) by comparing it with the
+hashes of every version ever shipped (``previous_hashes``). A match becomes tool-owned: the copy is
+*copied* into generation 0 and only then does the live path become a link through ``current``, so
+a crash never leaves a skill missing, and a re-run resumes from generation 0. A mismatch is the
+person's own edit: it is left exactly as it is, the shipped version is staged under
+``generations/0/pending/`` and the item is held, as is a symlink of the person's own at a live path.
+A component that is not installed at all is simply installed. Adopt ends by installing the
+bootstrap and its one SessionStart entry.
+
+``run_uninstall`` is the way back: plain copies of generation 0 (else of ``last-good``) replace the
+links, the block is removed only if it still matches what was written, and the bootstrap entry is
+removed. The data folder stays.
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+import tempfile
+from pathlib import Path
+
+from . import regions, state as st
+from .hashing import text_hash, tree_hash
+from .place import (BOOTSTRAP_ID, bootstrap_entry, hook_entries, is_ours, live_path, place_release,
+                    switch_generation)
+from .release import (BOOTSTRAP_REL, RELEASE_FILE, _kit_root, build_release, component, load_release,
+                      target_prefix)
+from .update import (DEFAULT_REF, DEFAULT_URL, Outcome, copy_component, fetch_source, install_bootstrap,
+                     write_release_file)
+from .verify import VerificationError, check_release
+
+PENDING = "pending"
+STAGING = ".staging-0"
+
+
+def _read_claude_md(lay: st.Layout) -> str | None:
+    """The text of CLAUDE.md, ``""`` if absent, ``None`` if it is not UTF-8."""
+    try:
+        return lay.claude_md.read_text(encoding="utf-8") if lay.claude_md.exists() else ""
+    except UnicodeDecodeError:
+        return None
+
+
+def _classify(lay: st.Layout, comp: dict) -> tuple[str, str | None]:
+    """``(action, hash of what is there)`` for one component: install, adopt, hold or skip."""
+    known = {comp["hash"], *comp["previous_hashes"]}
+    kind = comp["kind"]
+    if kind in ("skill", "hook"):
+        live = live_path(lay.home, comp)
+        if is_ours(lay, live):
+            return "skip", None
+        if live.is_symlink():  # a symlink of the person's own: theirs, like an edit
+            return "hold", None
+        if not live.exists():
+            return "install", None
+        digest = tree_hash(live)
+        return ("adopt" if digest in known else "hold"), digest
+    if kind == "instruction":
+        text = _read_claude_md(lay)
+        if text is None:
+            return "hold", None
+        rid = comp["placement"]["region"]
+        found = regions.find_region(text, rid)
+        if found is None:
+            return "install", None
+        digest = text_hash(found.text)
+        multiple = regions.count_regions(text, rid) > 1
+        return ("adopt" if digest in known and not multiple else "hold"), digest
+    return "install", None  # settings and code are data of ours
+
+
+def _settings_conflict(lay: st.Layout, release: dict, gen: Path) -> str | None:
+    """A reason to hold the settings entries: the file is not JSON, or an entry of another form calls our hook."""
+    try:
+        settings = json.loads(lay.settings_file.read_text(encoding="utf-8")) if lay.settings_file.exists() else {}
+    except ValueError:
+        return "settings.json is not valid JSON; it was not touched"
+    expected = hook_entries(gen, lay.home)
+    names = {c["placement"]["live"].rsplit("/", 1)[-1] for c in component(release, "hook")}
+    odd = [c for n in names for c in regions.foreign_entries(settings, n, [e["hook"]["command"] for e in expected])]
+    return "an entry of a different form already calls the hook; it was left alone" if odd else None
+
+
+def run_adopt(*, home: str | Path | None = None, source: str | Path | None = None, url: str = DEFAULT_URL,
+              ref: str = DEFAULT_REF, block_mode: str = "import", allowed_signers: str | Path | None = None) -> Outcome:
+    """Take over an existing install (or install) from the release in ``source``; resumes an interrupted adopt."""
+    lay = st.layout(home)
+    if st.link_generation(lay.current) is not None and st.load_state(lay)["accepted"] is not None:
+        return Outcome("up-to-date", "already adopted")
+    with tempfile.TemporaryDirectory(prefix="equerry-kit-source-") as tmp:
+        try:
+            src = Path(source) if source else fetch_source(url, ref, Path(tmp) / "src")
+            built_locally = not (src / RELEASE_FILE).is_file()
+            release = build_release(src) if built_locally else load_release(src)
+            caps = check_release(src, release, built_locally=built_locally)
+        except (RuntimeError, VerificationError, OSError, KeyError, ValueError) as exc:
+            return Outcome("error", str(exc))
+        return _adopt(lay, src, release, caps, block_mode=block_mode, allowed_signers=allowed_signers)
+
+
+def _build_gen0(lay: st.Layout, src: Path, release: dict) -> None:
+    """Assemble generation 0 by *copying* (nothing of the person's is moved or changed yet)."""
+    gen = lay.generations_dir / STAGING
+    lay.generations_dir.mkdir(parents=True, exist_ok=True)
+    if gen.exists():
+        from .place import move_to_trash
+        move_to_trash(lay, gen, reason="stale-staging")
+    for comp in release["components"]:
+        action, _ = _classify(lay, comp)
+        if comp["kind"] == "settings" and _settings_conflict(lay, release, src):
+            action = "hold"
+        dest = gen / comp["placement"]["target"] if comp["placement"] else None
+        if action == "hold":
+            copy_component(src, comp, gen if comp["kind"] == "settings" else gen / PENDING)
+        elif action == "adopt" and comp["kind"] in ("skill", "hook"):
+            live = live_path(lay.home, comp)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copytree(live, dest) if live.is_dir() else shutil.copy2(live, dest)
+        elif action == "adopt":  # a block: keep the old text as the generation's file
+            found = regions.find_region(_read_claude_md(lay), comp["placement"]["region"])
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_text(found.text + "\n", encoding="utf-8")
+        else:
+            copy_component(src, comp, gen)
+    write_release_file(gen, {**release, "adopted": True})
+    gen.rename(lay.generation(0))
+
+
+def _adopt(lay: st.Layout, src: Path, release: dict, caps: dict, *, block_mode: str, allowed_signers) -> Outcome:
+    if not lay.generation(0).is_dir():
+        _build_gen0(lay, src, release)
+    gen0 = lay.generation(0)
+    held: dict[str, str] = {}
+    recorded: dict[str, str] = {}
+    adopted: list[str] = []
+    for comp in release["components"]:
+        prefix = target_prefix(comp)
+        if comp["kind"] == "settings":
+            reason = _settings_conflict(lay, release, gen0)
+            if reason:
+                held[comp["id"]] = reason
+        elif (gen0 / PENDING / prefix).exists():
+            held[comp["id"]] = "edited by the person; the shipped version is staged"
+        elif (comp["kind"] == "instruction" and (gen0 / prefix).exists()
+              and regions.find_region(_read_claude_md(lay) or "", comp["placement"]["region"])):
+            recorded[comp["id"]] = text_hash((gen0 / prefix).read_text(encoding="utf-8"))
+        if comp["kind"] in ("skill", "hook") and comp["id"] not in held and (gen0 / prefix).exists():
+            adopted.append(comp["id"])
+    for link in (lay.current, lay.last_good):
+        switch_generation(lay, link, 0)
+    statuses = place_release(lay, release, base=lay.current, recorded=recorded, block_mode=block_mode,
+                             skip=frozenset(held), replace_real=frozenset(adopted))
+    return _finish(lay, src, release, caps, statuses, held, allowed_signers, block_mode)
+
+
+def _finish(lay, src, release, caps, statuses, held, allowed_signers, block_mode) -> Outcome:
+    regions_state = {i: d for i, (s, d) in statuses.items()
+                     if s in ("written", "unchanged") and d and i.split(":")[0] in ("instruction", "settings")}
+    for item, (status, _) in statuses.items():
+        if status == "held":
+            held.setdefault(item, "occupied by the person's own version")
+    install_bootstrap(lay, _kit_root(src) / BOOTSTRAP_REL)
+    boot_status, boot_hash = regions.write_settings(lay.settings_file, [bootstrap_entry(lay)], recorded=None)
+    if boot_status == "held":
+        held[BOOTSTRAP_ID] = "settings.json could not be edited; the bootstrap entry was not added"
+    else:
+        regions_state[BOOTSTRAP_ID] = boot_hash
+    if allowed_signers:
+        shutil.copy2(allowed_signers, lay.signers_file)
+    by_id = {c["id"]: c for c in release["components"]}
+    entries = {c["id"]: hook_entries(lay.generation(0), lay.home) for c in component(release, "settings")
+               if c["id"] in regions_state}
+
+    def change(state):
+        state["accepted"] = caps
+        state["regions"].update(regions_state)
+        state["entries"].update(entries)
+        state["block_mode"] = block_mode
+        state["kit_code_verified"] = [0]
+        state["release"] = {"version": release["version"], "commit": release["commit"], "adopted": True}
+        for item, reason in held.items():
+            state["held"] = [h for h in state["held"] if h["item"] != item]
+            entry = {"item": item, "reason": reason}
+            if item in by_id:
+                entry["generation"] = 0
+                pending = lay.generation(0) / PENDING / target_prefix(by_id[item])
+                if pending.exists():
+                    entry["pending"] = st.home_relative(lay, pending)
+            state["held"].append(entry)
+    st.edit_state(lay, change)
+    adopted = sorted(i for i, (s, _) in statuses.items() if s == "placed")
+    st.log(lay, "adopted", release=release["version"], placed=adopted, held=sorted(held))
+    return Outcome("applied", f"adopted {len(adopted)} item(s); held: {', '.join(sorted(held)) or 'none'}", 0)
+
+
+def run_uninstall(*, home: str | Path | None = None) -> Outcome:
+    """Put plain copies back at the live paths and remove the kit's regions and entry; the data folder stays."""
+    lay = st.layout(home)
+    now = st.link_generation(lay.current)
+    if now is None:
+        return Outcome("not-installed", "nothing is adopted")
+    state = st.load_state(lay)
+    release = load_release(lay.current)
+    sources = [lay.generation(n) for n in (0, st.link_generation(lay.last_good))
+               if n is not None and lay.generation(n).is_dir()]
+    restored, kept = [], []
+    for comp in component(release, "skill") + component(release, "hook"):
+        live = live_path(lay.home, comp)
+        origin = next((g / comp["placement"]["target"] for g in sources
+                       if (g / comp["placement"]["target"]).exists()), None)
+        if is_ours(lay, live) and origin is not None:
+            tmp = live.with_name(f".{live.name}.restoring")
+            shutil.copytree(origin, tmp) if origin.is_dir() else shutil.copy2(origin, tmp)
+            live.unlink()
+            tmp.rename(live)
+            restored.append(comp["id"])
+    for comp in component(release, "instruction"):
+        status = regions.remove_region(lay.home / comp["placement"]["file"], comp["placement"]["region"],
+                                       recorded=state["regions"].get(comp["id"]))
+        (restored if status == "removed" else kept).append(comp["id"])
+    status, _ = regions.write_settings(lay.settings_file, [], old=[bootstrap_entry(lay)],
+                                       recorded=state["regions"].get(BOOTSTRAP_ID))
+    st.edit_state(lay, lambda s: s.update(paused=True))
+    st.log(lay, "uninstalled", restored=restored, kept=kept, bootstrap=status)
+    return Outcome("applied", f"restored {len(restored)} item(s); kept {len(kept)} edited; the data folder stays")
