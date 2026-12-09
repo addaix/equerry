@@ -40,6 +40,12 @@ def main(argv=None) -> int:
     """Dispatch the functions of :mod:`equerry.tools` as subcommands, printing JSON."""
     import sys
 
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv[:1] == ["kit"]:  # the safe-update installer: stdlib argparse, and it must run without the cli extra
+        from equerry.kit.cli import main as kit_main
+
+        return kit_main(argv[1:])
+
     import dataclasses
 
     import cw
@@ -47,11 +53,6 @@ def main(argv=None) -> int:
 
     from equerry.tools import TOOLS
 
-    argv = list(sys.argv[1:] if argv is None else argv)
-    if argv[:1] == ["kit"]:  # the safe-update installer: stdlib argparse, not cw (equerry.kit)
-        from equerry.kit.cli import main as kit_main
-
-        return kit_main(argv[1:])
     seen = []
 
     def egress(result, *args, **kwargs):
