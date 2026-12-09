@@ -134,8 +134,10 @@ def _expand(p):
     return Path(os.path.expanduser(str(p))) if p else None
 
 
-# The declaration: a line that starts with `Write-back:` (bold allowed), outside code fences.
-MARKER = re.compile(r"(?m)^(?:\*\*)?Write-back:")
+# The declaration: a line that starts with `Write-back:`, outside code fences. Bold or
+# italic markers and blockquote prefixes are allowed, so the reply footer's
+# `> **Write-back:** ...` counts as well as a plain `Write-back: ...`.
+MARKER = re.compile(r"(?m)^[ \t]*(?:>[ \t]*)*[*_]{0,3}Write-back[*_]{0,3}:")
 FENCE = re.compile(r"```.*?(?:```|\Z)", re.S)
 STATE_DIR = Path(
     os.environ.get("FIX_AT_SOURCE_STATE_DIR") or Path(tempfile.gettempdir()) / "fix-at-source"
@@ -178,6 +180,13 @@ FIX_SUBJECT = re.compile(r"""(?i)\s*["']?\s*(?:(?:bug|hot)?fix(?:es|ed)?\b(?!-))
 COMMIT_CALL = re.compile(r"\bgit\b(?:\s+-C\s+\S+)?\s+commit\b")
 COMMITTED = re.compile(r"(?m)^\[[^\]\n]+ [0-9a-f]{7,}\]")  # git's "[branch abc1234] subject"
 
+# The reply footer: a rule, then the Write-back and Recap lines as one blockquote.
+FOOTER = (
+    "\n---\n\n> **Write-back:** <what, where, links>   (or: none: <why>)\n>\n"
+    "> **Recap:** <one or two sentences; what waits on the principal>"
+)
+
+
 def messages(skill):
     """The three lines the hook speaks, naming the skill at ``skill``."""
     return {
@@ -185,21 +194,21 @@ def messages(skill):
             "[fix-at-source] This message reads as a correction or a standing instruction. Apply it "
             "here, then name where the behaviour came from (this code's own mistake, or a skill, "
             "template, shared component or doctrine it inherited) and write it back to that source, "
-            "or file an issue in its repo: " + skill + ". End your reply with a `Write-back:` line "
-            "(what you changed or filed, where; or `none: <why>`). This project's auto-memory alone "
-            "is not a write-back: no session outside this directory loads it."
+            "or file an issue in its repo: " + skill + ". End your reply with the footer:\n" + FOOTER + "\n"
+            "This project's auto-memory alone is not a write-back: no session outside this "
+            "directory loads it."
         ),
         "commit": (
             "[fix-at-source] You committed a fix. Name its origin in one line: this repo's own "
             "mistake, or something inherited (a skill, a template, a shared component, a doctrine). "
             "If inherited, fix it there or file an issue in its repo (" + skill + "), and end your "
-            "reply with a `Write-back:` line."
+            "reply with the footer:\n" + FOOTER
         ),
         "stop": (
             "[fix-at-source] This session received a correction or committed a fix after your last "
             "`Write-back:` line. Before stopping, name the origin and write it back (" + skill + "), "
-            "then end with `Write-back: <what changed or was filed, where>`, or `Write-back: none: "
-            "<why>` if it was a local mistake or not a correction."
+            "then end with the footer (`none: <why>` if it was a local mistake or not a "
+            "correction):\n" + FOOTER
         ),
     }
 
@@ -288,7 +297,7 @@ def scan(transcript_path):
                     continue
                 if '"entrypoint":"sdk' in line or '"entrypoint": "sdk' in line:
                     headless = True
-                if not ('"user"' in line or "Write-back:" in line or "commit" in line):
+                if not ('"user"' in line or "Write-back" in line or "commit" in line):
                     continue  # cheap prefilter before json parsing
                 try:
                     entry = json.loads(line)
