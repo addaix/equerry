@@ -217,6 +217,24 @@ class Events(unittest.TestCase):
         t = _transcript([_user(CORRECTIONS[0], "u1"), _assistant_text("**Write-back:** none: local typo", "a1")])
         self.assertIsNone(fas.pending_trigger(t))
 
+    def test_footer_forms_resolve(self):
+        for text in ("Write-back: none: local typo",
+                     "**Write-back:** none: local typo",
+                     "> **Write-back:** skill X, PR #3\n>\n> **Recap:** done",
+                     "Done.\n\n---\n\n> **Write-back:** skill X\n>\n> **Recap:** nothing waits",
+                     "  _Write-back_: none: local"):
+            with self.subTest(text=text[:30]):
+                self.assertTrue(fas.has_marker(text))
+        self.assertTrue(fas.has_marker(fas.FOOTER))
+
+    def test_italic_footer_in_transcript_resolves(self):
+        t = _transcript([_user(CORRECTIONS[0], "u1"), _assistant_text("ok\n_Write-back_: none: local", "a1")])
+        self.assertIsNone(fas.pending_trigger(t))
+
+    def test_footer_inside_a_code_fence_does_not_resolve(self):
+        self.assertFalse(fas.has_marker("Template:\n```\n> **Write-back:** <what>\n```"))
+        self.assertFalse(fas.has_marker("the Write-back: line goes last"))
+
     def test_fix_commit_after_write_back_is_pending(self):
         t = _transcript([
             _user(CORRECTIONS[0], "u1"),
