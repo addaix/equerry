@@ -299,8 +299,8 @@ def run_selfcheck(*, home: str | Path | None = None, health: HealthCheck = run_c
 
 # --- the update ---------------------------------------------------------------------------------
 
-def run_update(*, home: str | Path | None = None, source: str | Path | None = None, url: str = DEFAULT_URL,
-               ref: str = DEFAULT_REF, yes: bool = False, block_mode: str | None = None,
+def run_update(*, home: str | Path | None = None, source: str | Path | None = None, url: str | None = None,
+               ref: str | None = None, yes: bool = False, block_mode: str | None = None,
                health: HealthCheck = run_checks, signers: Path | None = None) -> Outcome:
     """Apply the release found in ``source`` (default: a clone of ``url`` at ``ref``).
 
@@ -314,6 +314,8 @@ def run_update(*, home: str | Path | None = None, source: str | Path | None = No
     if state["paused"] and not yes:
         return Outcome("paused", "updates are paused (`equerry kit resume`)")
     settle(lay, block_mode=block_mode)
+    url = url or state.get("source_url") or DEFAULT_URL
+    ref = ref or state.get("channel") or DEFAULT_REF
     with tempfile.TemporaryDirectory(prefix="equerry-kit-source-") as tmp:
         try:
             src = Path(source) if source else fetch_source(url, ref, Path(tmp) / "src")

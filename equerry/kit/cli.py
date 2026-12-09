@@ -50,9 +50,9 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("check", help="run the probes on the live paths")
     for name, text in (("update", "apply the release found at the source"), ("adopt", "take over an existing install")):
         p = sub.add_parser(name, help=text)
-        p.add_argument("--source", help="a checkout or unpacked tag (default: a clone of the stable ref, with its history)")
-        p.add_argument("--url", default=DEFAULT_URL)
-        p.add_argument("--ref", default=DEFAULT_REF)
+        p.add_argument("--source", help="a checkout or unpacked tag (default: a clone of the channel, with its history)")
+        p.add_argument("--url", default=None, help=f"the release repository (default: the saved one, else {DEFAULT_URL})")
+        p.add_argument("--ref", default=None, help=f"the channel to follow (default: the saved one, else {DEFAULT_REF}); adopt saves it")
         p.add_argument("--block-mode", choices=BLOCK_MODES, default=None,
                        help="how the CLAUDE.md block is written (default: the saved choice, else import)")
         if name == "update":
