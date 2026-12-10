@@ -227,6 +227,27 @@ def _warm_facts(gate: Gate, item: Mapping[str, Any]) -> None:
             pass
 
 
+def _warm_edits(desk: Desk, gate: Gate) -> None:
+    """Before ``apply`` takes the writer lock, resolve the facts the gate will need for each pending ``edit``'s
+    new args (see :func:`_warm_facts`), so a slow forge never holds the lock there either. Best effort and
+    read-only: what cannot be read here is read again, and judged, inside the lock."""
+    if not (callable(gate.facts) and getattr(gate.facts, "warmable", False)):
+        return
+    for key in list(desk.responses):
+        try:
+            if key in desk.applied:
+                continue
+            inv = desk.responses[key]
+            if not isinstance(inv, dict) or inv.get("verb") != "edit" or not inv.get("args"):
+                continue
+            item = desk.items[inv["item"]]
+            request = item.get("action_request")
+            if isinstance(request, Mapping) and isinstance(inv["args"], Mapping):
+                _warm_facts(gate, {**item, "action_request": {**request, "args": inv["args"]}})
+        except Exception:  # a file still arriving, a missing item: judged inside the lock as before
+            continue
+
+
 def _desk_writer(desk: Desk) -> str | None:
     gate = desk_gate(desk.rootdir)
     return gate.writer if gate is not None else None
@@ -593,6 +614,8 @@ def apply(desk: Desk, *, machine: str | None = None, now: str | None = None, gat
     now = now or utc_now()
     log = _log(desk, machine)
     applied = []
+    if gate is not None:
+        _warm_edits(desk, gate)
     with _writer(desk):
         pending, events = _pending(desk, log, now)
         for inv in pending:

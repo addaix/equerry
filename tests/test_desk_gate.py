@@ -226,6 +226,28 @@ def test_the_forge_is_asked_before_the_writer_lock_and_remembered(root, monkeypa
     assert calls == ["acme/site"]  # and the verdict inside the lock reused the answer
 
 
+def test_apply_asks_the_forge_about_an_edits_new_target_before_the_writer_lock(root, monkeypatch):
+    from equerry import verbs
+
+    calls = _forge(monkeypatch, {"acme/site": PRIVATE, "acme/open": PUBLIC})
+    _forge_desk(root, forge_targets={"comment": "repo"})
+    item = tools.submit(_comment("acme/site"), rootdir=str(root))["item"]
+    tools.record({"item": item["id"], "verb": "edit", "revision": item["revision"], "by": "principal",
+                  "surface": "tap", "args": {"repo": "acme/open"}}, rootdir=str(root))
+    calls.clear()
+    order = []
+    real = verbs._writer
+
+    def watching(desk):
+        order.append(("lock", list(calls)))
+        return real(desk)
+
+    monkeypatch.setattr(verbs, "_writer", watching)
+    tools.apply(rootdir=str(root))
+    assert order[0] == ("lock", ["acme/open"])  # already asked when the lock was taken
+    assert calls == ["acme/open"]  # and the verdict inside the lock reused the answer
+
+
 @pytest.mark.parametrize("value", [["comment"], {"comment": ""}, {"comment": 3}, {"": "repo"}, "repo", {"comment": "a b"}])
 def test_a_bad_forge_targets_is_a_gate_error(root, value):
     _forge_desk(root, forge_targets=value)
