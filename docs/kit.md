@@ -1,6 +1,6 @@
 # equerry.kit: safe updates for what is installed on machines nobody operates
 
-`equerry.kit` installs the files equerry ships (the fix-at-source skill, its hook, the hook entries for `settings.json`, and a marked block for `CLAUDE.md`) so that they can be updated, checked and undone on the machine they are on. It uses only the standard library and `dol.atomic`, and imports nothing else from equerry, so it can become its own package.
+`equerry.kit` installs the files equerry ships (the fix-at-source skill, the equerry-project skill (open a project by name, see `docs/projects.md`), the fix-at-source hook, the hook entries for `settings.json`, and a marked block for `CLAUDE.md`) so that they can be updated, checked and undone on the machine they are on. It uses only the standard library and `dol.atomic`, and imports nothing else from equerry, so it can become its own package.
 
 ```
 equerry kit adopt            # take over an existing copy-install, or install

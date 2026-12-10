@@ -51,7 +51,7 @@ def test_adopt_a_pristine_copy_install(world):
     start = json.loads((home / ".claude/settings.json").read_text())["hooks"]["SessionStart"]
     assert len(start) == 1 and str(lay.bootstrap) in start[0]["hooks"][0]["command"]
     state = st.load_state(lay)
-    assert state["held"] == [] and state["accepted"]["skills"] == ["fix-at-source"]
+    assert state["held"] == [] and sorted(state["accepted"]["skills"]) == ["equerry-project", "fix-at-source"]
 
 
 def test_adopt_does_not_rewrite_settings_hooks_when_they_match(world):

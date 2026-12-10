@@ -25,7 +25,7 @@ from .hashing import (IGNORED_NAMES, sha256_bytes, text_hash, tree_files, tree_h
 SCHEMA = 1
 RELEASE_FILE = "release.json"
 SIGNATURE_FILE = "release.json.sig"
-SHIPPED_SKILLS = ("fix-at-source",)
+SHIPPED_SKILLS = ("fix-at-source", "equerry-project")
 SKILLS_SRC = ".claude/skills"
 HOOKS_SRC = "hooks"
 REGISTRATIONS_SRC = "hooks/registrations.json"

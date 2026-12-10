@@ -26,6 +26,12 @@ def block_text(tag: str, *, end_marker: bool = True) -> str:
                       *([MARKER_END] if end_marker else [])]).rstrip("\n") + "\n"
 
 
+def _other_shipped_skills() -> tuple:
+    """The shipped skills besides fix-at-source, read at call time so a test that patches the list is honoured."""
+    from equerry.kit import release
+    return tuple(name for name in release.SHIPPED_SKILLS if name != "fix-at-source")
+
+
 def make_source(root: Path, *, tag: str = "1", version: str = "1.0.0", hook_exit: int = 0,
                 events: tuple = (), end_marker: bool = True, broken_kit: bool = False,
                 allowed_tools: str = "", command: str | None = None, failing_selfcheck: bool = False,
@@ -44,6 +50,10 @@ def make_source(root: Path, *, tag: str = "1", version: str = "1.0.0", hook_exit
     registrations = json.loads(json.dumps(REGISTRATIONS))
     if command:
         registrations["command"] = command
+    for name in _other_shipped_skills():  # every skill the kit ships must exist in a shipping repository
+        other = root / ".claude/skills" / name
+        other.mkdir(parents=True, exist_ok=True)
+        (other / "SKILL.md").write_text(f"---\nname: {name}\ndescription: a shipped skill, {tag}\n---\nBody {tag}.\n")
     if extra_skill:
         extra = root / ".claude/skills" / extra_skill
         extra.mkdir(parents=True, exist_ok=True)
