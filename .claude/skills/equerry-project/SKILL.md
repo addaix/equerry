@@ -9,7 +9,7 @@ A project is one repo of its own, never public, with its own agents, skills and 
 
 ## Resolve
 
-`python -m equerry projects resolve <registry-dir> "<what the person said>"`, or read `projects/*.yaml` and match `name` and `aliases`, case-insensitively. Exactly one match proceeds. None or several: show the candidates and ask. Never guess. The result carries `path` (`$PP`-relative, or derived from the repo name).
+`python -m equerry projects resolve <registry-dir> "<what the person said>"`, or read `projects/*.yaml` and match `name` and `aliases`, case-insensitively. Exactly one match proceeds. None or several: show the candidates and ask. Never guess. The result carries `path` (`$PP`-relative, or derived from the repo name). `$PP` is the environment variable of that name; where it is unset (a principal who keeps no projects folder), it is the folder that holds the principal's equerry repo, so projects sit beside it.
 
 ## Open
 
