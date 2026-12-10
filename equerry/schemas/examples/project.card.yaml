@@ -1,0 +1,17 @@
+schema: equerry/project/v1
+name: garden-plan
+aliases: [the garden, backyard]
+principal: ada-example
+repo: example-org/ada-garden-plan
+plugin: ada-garden-plan@ada-garden-plan
+status: active
+summary: Plan and track the backyard redesign.
+agents: [planner]
+skills: [garden-notes]
+tools:
+  - {id: correspond, why: the supplier inbox}
+channels: ["email:suppliers"]
+schedules:
+  - {what: weekly supplier check, when: "Mon 09:00", how: whenthen}
+privacy: {class: personal, local_only: private/local/}
+acquaint_project: garden-plan

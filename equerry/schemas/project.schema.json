@@ -1,0 +1,81 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/addaix/equerry/equerry/schemas/project.schema.json",
+  "title": "equerry project documents",
+  "description": "Two documents. The project card (project.yaml at a project repo's root, schema equerry/project/v1) and a registry entry (projects/<name>.yaml in the principal's equerry repo, schema equerry/project-entry/v1). A card from a cloned repo is untrusted input: it names tools by catalogue id and carries no shell string.",
+  "oneOf": [{"$ref": "#/$defs/Card"}, {"$ref": "#/$defs/RegistryEntry"}],
+  "$defs": {
+    "Slug": {"type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$", "maxLength": 64},
+    "Alias": {"type": "string", "minLength": 1, "maxLength": 80},
+    "Repo": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9._-]+$", "description": "owner/name"},
+    "Plugin": {"type": ["string", "null"], "pattern": "^[a-z0-9][a-z0-9._-]*@[a-z0-9][a-z0-9._-]*$", "description": "plugin@marketplace, or null when the repo publishes none"},
+    "Status": {"enum": ["active", "paused", "done"]},
+    "Name": {"type": "string", "pattern": "^[a-z0-9][a-z0-9._-]*$", "maxLength": 64},
+    "Tool": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "why"],
+      "properties": {
+        "id": {"$ref": "#/$defs/Name", "description": "an id in equerry's tool catalogue; installing goes through the install_tool action, at ask_first"},
+        "why": {"type": "string", "minLength": 1, "maxLength": 300}
+      }
+    },
+    "Schedule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["what", "when", "how"],
+      "properties": {
+        "what": {"type": "string", "minLength": 1},
+        "when": {"type": "string", "minLength": 1},
+        "how": {"type": "string", "minLength": 1}
+      }
+    },
+    "Privacy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["class"],
+      "properties": {
+        "class": {"enum": ["public", "internal", "personal", "special"]},
+        "local_only": {"type": "string", "pattern": "^(?!/)(?!.*\\.\\.)[^\\s]+$", "description": "a path inside the project repo, relative, that never leaves the machine"}
+      }
+    },
+    "Card": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema", "name", "principal", "repo", "status", "summary"],
+      "properties": {
+        "schema": {"const": "equerry/project/v1"},
+        "name": {"$ref": "#/$defs/Slug"},
+        "aliases": {"type": "array", "items": {"$ref": "#/$defs/Alias"}},
+        "principal": {"$ref": "#/$defs/Slug", "description": "acquaint id of the person whose project it is"},
+        "repo": {"$ref": "#/$defs/Repo"},
+        "plugin": {"$ref": "#/$defs/Plugin"},
+        "status": {"$ref": "#/$defs/Status"},
+        "summary": {"type": "string", "minLength": 1, "maxLength": 400},
+        "agents": {"type": "array", "items": {"$ref": "#/$defs/Name"}},
+        "skills": {"type": "array", "items": {"$ref": "#/$defs/Name"}},
+        "tools": {"type": "array", "items": {"$ref": "#/$defs/Tool"}},
+        "channels": {"type": "array", "items": {"type": "string", "minLength": 1}, "description": "correspond references; an address itself may live in the repo's private tier"},
+        "schedules": {"type": "array", "items": {"$ref": "#/$defs/Schedule"}},
+        "privacy": {"$ref": "#/$defs/Privacy"},
+        "acquaint_project": {"$ref": "#/$defs/Slug"}
+      }
+    },
+    "RegistryEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema", "name", "repo", "status"],
+      "properties": {
+        "schema": {"const": "equerry/project-entry/v1"},
+        "name": {"$ref": "#/$defs/Slug"},
+        "aliases": {"type": "array", "items": {"$ref": "#/$defs/Alias"}},
+        "summary": {"type": "string", "minLength": 1, "maxLength": 400},
+        "repo": {"$ref": "#/$defs/Repo"},
+        "plugin": {"$ref": "#/$defs/Plugin"},
+        "status": {"$ref": "#/$defs/Status"},
+        "path": {"type": "string", "pattern": "^\\$PP/(?!.*\\.\\.)[^\\s]+$", "description": "where it is checked out, always $PP-relative; omitted, it is derived from the repo name"},
+        "acquaint_project": {"$ref": "#/$defs/Slug"}
+      }
+    }
+  }
+}

@@ -1,0 +1,9 @@
+schema: equerry/project-entry/v1
+name: garden-plan
+aliases: [the garden, backyard]
+summary: Plan and track the backyard redesign.
+repo: example-org/ada-garden-plan
+plugin: ada-garden-plan@ada-garden-plan
+status: active
+path: $PP/ada-garden-plan
+acquaint_project: garden-plan
