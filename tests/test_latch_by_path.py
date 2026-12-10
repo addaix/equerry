@@ -134,3 +134,188 @@ def test_a_damaged_earlier_latch_names_the_file_to_remove(tmp_path):
     old.unlink()  # the recovery the message gives
     desk_gate(root)
     shutil.rmtree(tmp_path / "aside")
+
+
+# A reset sticks through every spelling of the path (#88), and only at that path.
+
+
+def _two_spellings(tmp_path):
+    """A desk under a linked parent: read through the link and through the real path."""
+    (tmp_path / "real").mkdir()
+    (tmp_path / "link").symlink_to(tmp_path / "real", target_is_directory=True)
+    return tmp_path / "link" / "desk", tmp_path / "real" / "desk"
+
+
+def _held_then_recreated(tmp_path):
+    linked, real = _two_spellings(tmp_path)
+    _desk(real, "off")
+    desk_gate(linked)  # notes under both spellings
+    desk_gate(real)
+    real.rename(tmp_path / "aside")
+    _desk(real)  # looser: no layer
+    with pytest.raises(GateError, match="looser"):
+        desk_gate(real)  # takes over through the real spelling only
+    return linked, real
+
+
+def test_a_reset_sticks_through_every_spelling_of_the_path(tmp_path):
+    linked, real = _held_then_recreated(tmp_path)
+    gate_latch_path(real).unlink()  # the reset, once
+    assert desk_gate(linked) is not None  # the other spelling's note no longer brings the earlier latch back
+    assert desk_gate(real) is not None
+
+
+def test_before_a_reset_every_spelling_is_still_held(tmp_path):
+    linked, real = _held_then_recreated(tmp_path)
+    with pytest.raises(GateError, match="looser"):
+        desk_gate(linked)
+    with pytest.raises(GateError, match="looser"):
+        desk_gate(real)
+
+
+def test_a_reset_sticks_after_several_recreations(tmp_path):
+    linked, real = _two_spellings(tmp_path)
+    _desk(real, "off")
+    desk_gate(linked)
+    for n in range(2):
+        real.rename(tmp_path / f"aside{n}")
+        _desk(real)
+        with pytest.raises(GateError):
+            desk_gate(real)
+    gate_latch_path(real).unlink()
+    assert desk_gate(linked) is not None and desk_gate(real) is not None
+
+
+def test_a_moved_folder_in_use_keeps_its_own_latch(tmp_path):
+    linked, real = _held_then_recreated(tmp_path)
+    aside = tmp_path / "aside"
+    desk_gate(aside)
+    desk_gate(aside)  # the moved folder stays in use, with notes of its own
+    gate_latch_path(real).unlink()
+    assert desk_gate(linked) is not None and desk_gate(real) is not None
+    (aside / GATE_FILE).write_text(json.dumps({"table": "default", "layers": {}}))
+    with pytest.raises(GateError, match="looser"):
+        desk_gate(aside)
+
+
+def _strict_desk_moved_aside(tmp_path):
+    """A strict desk moved to ``aside`` and read there; a fresh folder at its old path takes its latch over."""
+    p = _desk(tmp_path / "desk", "off")
+    desk_gate(p)
+    aside = tmp_path / "aside"
+    p.rename(aside)
+    desk_gate(aside)
+    _desk(p)
+    with pytest.raises(GateError, match="looser"):
+        desk_gate(p)
+    return p, aside
+
+
+def test_resetting_one_desk_does_not_release_a_moved_one(tmp_path):
+    p, aside = _strict_desk_moved_aside(tmp_path)
+    gate_latch_path(p).unlink()  # a reset of the desk at p only
+    assert desk_gate(p) is not None
+    aside.rename(tmp_path / "aside-old")  # the moved folder replaced at its new path
+    _desk(aside)
+    with pytest.raises(GateError, match="looser"):
+        desk_gate(aside)
+
+
+def test_resetting_one_desk_leaves_a_moved_ones_replacement_gated(tmp_path):
+    p, aside = _strict_desk_moved_aside(tmp_path)
+    gate_latch_path(p).unlink()
+    aside.rename(tmp_path / "aside-old")
+    aside.mkdir()  # replaced before its gate.json synced
+    with pytest.raises(GateError, match="missing"):
+        desk_gate(aside)
+
+
+def test_a_moved_folders_tightening_outlives_its_replacement(tmp_path):
+    p = _desk(tmp_path / "desk")
+    desk_gate(p)
+    aside = tmp_path / "aside"
+    p.rename(aside)
+    desk_gate(aside)
+    _desk(p)
+    desk_gate(p)  # takes over the moved folder's latch
+    _desk(aside, "off")
+    desk_gate(aside)  # tightened at its new path
+    aside.rename(tmp_path / "aside-old")
+    _desk(aside)
+    with pytest.raises(GateError, match="looser"):
+        desk_gate(aside)
+
+
+def test_a_moved_folder_in_use_is_not_tightened_by_its_old_path(tmp_path):
+    p = _desk(tmp_path / "desk")
+    desk_gate(p)
+    aside = tmp_path / "aside"
+    p.rename(aside)
+    _desk(p)
+    desk_gate(p)
+    desk_gate(aside)
+    desk_gate(aside)
+    _desk(p, "off")
+    desk_gate(p)  # tighten the desk at the old path only
+    (aside / GATE_FILE).write_text(json.dumps({"table": "default", "layers": {}}))
+    assert desk_gate(aside) is not None
+
+
+def test_two_desks_that_swap_paths_stay_held(tmp_path):
+    p, q = _desk(tmp_path / "p", "off"), _desk(tmp_path / "q")
+    desk_gate(p), desk_gate(q)
+    p.rename(tmp_path / "tmp")
+    q.rename(p)
+    (tmp_path / "tmp").rename(q)
+    with pytest.raises(GateError):
+        desk_gate(p)  # the loose desk, now at p, takes over the strict one's latch
+    _desk(q, "off")
+    desk_gate(q)
+    _desk(p, "off")
+    desk_gate(p)
+    q.rename(tmp_path / "q-old")
+    _desk(q)
+    with pytest.raises(GateError, match="looser"):
+        desk_gate(q)
+
+
+def test_a_note_says_its_spelling_and_an_older_note_still_holds(tmp_path):
+    root = _desk(tmp_path / "desk", "off")
+    desk_gate(root)
+    note = _note_of(root)
+    assert note.read_text().split("\n")[:2] == [gate_latch_path(root).name, str(root)]
+    note.write_text(gate_latch_path(root).name + "\n")  # as older versions wrote it
+    _recreate(tmp_path, root)
+    with pytest.raises(GateError, match="looser"):
+        desk_gate(root)
+
+
+def _link_retargeted(tmp_path, *, gate=True):
+    """After a take-over at the real path, the link is pointed at another folder, and only the real path is reset."""
+    linked, real = _held_then_recreated(tmp_path)
+    (tmp_path / "other").mkdir()
+    (tmp_path / "link").unlink()
+    (tmp_path / "link").symlink_to(tmp_path / "other", target_is_directory=True)
+    _desk(tmp_path / "other" / "desk") if gate else (tmp_path / "other" / "desk").mkdir()
+    gate_latch_path(real).unlink()
+    return linked
+
+
+def test_a_reset_at_the_real_path_never_releases_what_a_retargeted_link_now_holds(tmp_path):
+    with pytest.raises(GateError, match="looser"):
+        desk_gate(_link_retargeted(tmp_path))
+
+
+def test_a_retargeted_links_new_folder_without_its_gate_is_still_an_error(tmp_path):
+    with pytest.raises(GateError, match="missing"):
+        desk_gate(_link_retargeted(tmp_path, gate=False))
+
+
+def test_a_link_replaced_by_a_real_folder_is_still_held(tmp_path):
+    linked, real = _held_then_recreated(tmp_path)
+    (tmp_path / "link").unlink()
+    (tmp_path / "link").mkdir()
+    _desk(linked)
+    gate_latch_path(real).unlink()
+    with pytest.raises(GateError, match="looser"):
+        desk_gate(linked)
