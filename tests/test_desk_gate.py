@@ -289,7 +289,7 @@ def test_apply_never_asks_the_forge_for_an_answer_from_outside_the_principals_su
     assert calls == []
 
 
-@pytest.mark.parametrize("damage", [{"idempotency_key": "another"}, {"extra": 1}, {"revision": "1"}, {"item": ""}])
+@pytest.mark.parametrize("damage", [{"idempotency_key": "another"}, {"extra": 1}, {"revision": "1"}, {"verb": "nope"}])
 def test_apply_never_asks_the_forge_for_a_response_file_it_will_not_apply(root, monkeypatch, damage):
     from equerry.store import file_name, mk_desk
 
