@@ -236,7 +236,7 @@ def _warm_facts(gate: Gate, item: Mapping[str, Any], *, args: Any = None) -> Non
         pass
 
 
-def _warm_edits(desk: Desk, gate: Gate) -> None:
+def _warm_edits(desk: Desk, gate: Gate | None) -> None:
     """Before ``apply`` takes the writer lock, resolve the facts the gate will need for each pending ``edit``'s
     new args (see :func:`_warm_facts`), so a slow forge never holds the lock there either. Best effort and
     read-only: what cannot be read here is read again, and judged, inside the lock."""
@@ -251,14 +251,29 @@ def _warm_edits(desk: Desk, gate: Gate) -> None:
                 continue
             item = desk.items[inv["item"]]
             consent = item.get("consent")
-            if (inv.get("surface") not in PRINCIPAL_SURFACES  # refused inside the lock before any verdict:
-                    or inv.get("by") not in {"principal", item.get("owner", "principal")}  # never warm for those
-                    or item["state"] in TERMINAL or not isinstance(consent, Mapping) or consent.get("setting") == "off"
-                    or not isinstance(item.get("action_request"), Mapping)):
+            if (_unjudged_refusal(item, inv) or not isinstance(consent, Mapping) or consent.get("setting") == "off"
+                    or not consent_bound(consent, item.get("action_request"))):  # refused before the edit is judged
                 continue
             _warm_facts(gate, item, args=inv["args"])
         except Exception:  # a file still arriving, a missing item: judged inside the lock as before
             continue
+
+
+def _warm_attempt(desk: Desk, gate: Gate | None, item_id: str) -> None:
+    """Before ``attempt`` takes the writer lock, resolve the facts for the item's action and, when the principal
+    edited it, for the edit's args (both are judged inside). Best effort: anything odd is judged inside the lock."""
+    if not _warmable(gate):
+        return
+    try:
+        stored = desk.items[item_id]
+        _warm_facts(gate, stored)
+        last = stored.get("last_response") or {}
+        if last.get("type") == "edit":  # the edit's args are judged too (_handed_action)
+            answer = desk.responses[last.get("key", "")]
+            if isinstance(answer, dict) and answer.get("args"):
+                _warm_facts(gate, stored, args=answer["args"])
+    except Exception:  # a corrupt item or answer: refused and logged inside the lock, as before
+        pass
 
 
 def _desk_writer(desk: Desk) -> str | None:
@@ -494,7 +509,8 @@ def _consent_refusal(item: Mapping[str, Any], inv: Mapping[str, Any], gate: Gate
     return None
 
 
-def _refusal(item: Mapping[str, Any] | None, inv: Mapping[str, Any], gate: Gate | None = None) -> tuple[str, str] | None:
+def _unjudged_refusal(item: Mapping[str, Any] | None, inv: Mapping[str, Any]) -> tuple[str, str] | None:
+    """The refusals made before the gate judges anything (so warming the gate's facts for them is wasted)."""
     if item is None:
         return "not_allowed", "no such item"
     if item["state"] in TERMINAL:
@@ -503,6 +519,12 @@ def _refusal(item: Mapping[str, Any] | None, inv: Mapping[str, Any], gate: Gate 
         return "not_principal_surface", inv["surface"]
     if inv["by"] not in {"principal", item.get("owner", "principal")}:
         return "not_allowed", f"{inv['by']} does not hold the decision"
+    return None
+
+
+def _refusal(item: Mapping[str, Any] | None, inv: Mapping[str, Any], gate: Gate | None = None) -> tuple[str, str] | None:
+    if early := _unjudged_refusal(item, inv):
+        return early
     off = _consent_refusal(item, inv, gate)
     if off:
         return "off_by_consent", off
@@ -627,8 +649,7 @@ def apply(desk: Desk, *, machine: str | None = None, now: str | None = None, gat
     now = now or utc_now()
     log = _log(desk, machine)
     applied = []
-    if gate is not None:
-        _warm_edits(desk, gate)
+    _warm_edits(desk, gate)
     with _writer(desk):
         pending, events = _pending(desk, log, now)
         for inv in pending:
@@ -719,17 +740,7 @@ def attempt(desk: Desk, item_id: str, *, by: str, gate: GateArg = FROM_DESK, mac
     if not isinstance(by, str) or not by.strip() or len(by) > MAX_ACTOR:
         raise ValueError(f"by: the actor id of the session about to act (1 to {MAX_ACTOR} characters)")
     gate = _resolve_gate(desk, gate)
-    if _warmable(gate):  # best effort, off the lock: the verdicts inside it read the answers
-        try:
-            stored = desk.items[item_id]
-            _warm_facts(gate, stored)
-            last = stored.get("last_response") or {}
-            if last.get("type") == "edit":  # the edit's args are judged too (_handed_action)
-                answer = desk.responses[last.get("key", "")]
-                if isinstance(answer, dict) and answer.get("args"):
-                    _warm_facts(gate, stored, args=answer["args"])
-        except (KeyError, ValueError, OSError, TypeError):
-            pass
+    _warm_attempt(desk, gate, item_id)
     now = now or utc_now()
     log = _log(desk, machine)
     with _writer(desk):

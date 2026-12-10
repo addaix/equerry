@@ -252,20 +252,41 @@ def test_apply_asks_the_forge_about_an_edits_new_target_before_the_writer_lock(r
 
     calls.clear()
     order.clear()
-    verbs.attempt(mk_desk(str(root)), item["id"], by="session:act")
+    out = verbs.attempt(mk_desk(str(root)), item["id"], by="session:act")
     assert order[0] == ("lock", ["acme/site", "acme/open"])  # attempt warms the stored args and the edit's
+    assert calls == ["acme/site", "acme/open"], out  # and asks nothing more inside the lock
 
 
-def test_apply_never_asks_the_forge_for_an_answer_it_will_refuse_unjudged(root, monkeypatch):
+@pytest.mark.parametrize("corrupt", [[1], "str", 3, {"last_response": "edit"}, {"last_response": ["edit"]}])
+def test_attempt_on_a_corrupt_item_refuses_as_before(root, monkeypatch, corrupt):
+    from equerry.store import mk_desk
+
+    _forge(monkeypatch, {"acme/site": PRIVATE})
+    _forge_desk(root, forge_targets={"comment": "repo"})
+    item = tools.submit(_comment("acme/site"), rootdir=str(root))["item"]
+    desk = mk_desk(str(root))
+    bad = {**item, **corrupt} if isinstance(corrupt, dict) else corrupt
+    (root / "items" / f"{item['id']}.json").write_text(json.dumps(bad))
+    out = verbs_attempt(desk, item["id"])
+    assert out["ok"] is False
+
+
+def verbs_attempt(desk, item_id):
+    from equerry import verbs
+
+    return verbs.attempt(desk, item_id, by="session:act")
+
+
+@pytest.mark.parametrize("answer", [{"by": "someone"}, {"surface": "tick"}])
+def test_apply_never_asks_the_forge_for_an_answer_it_will_refuse_unjudged(root, monkeypatch, answer):
     calls = _forge(monkeypatch, {"acme/site": PRIVATE})
     _forge_desk(root, forge_targets={"comment": "repo"})
     item = tools.submit(_comment("acme/site"), rootdir=str(root))["item"]
-    for n in range(3):
-        tools.record({"item": item["id"], "verb": "edit", "revision": item["revision"], "by": f"someone{n}",
-                      "surface": "tap", "args": {"repo": f"evil/r{n}"}}, rootdir=str(root))
+    tools.record({"item": item["id"], "verb": "edit", "revision": item["revision"], "by": "principal",
+                  "surface": "tap", "args": {"repo": "evil/r"}, **answer}, rootdir=str(root))
     calls.clear()
     tools.apply(rootdir=str(root))
-    assert not any(c.startswith("evil/") for c in calls)
+    assert calls == []
 
 
 @pytest.mark.parametrize("value", [["comment"], {"comment": ""}, {"comment": 3}, {"": "repo"}, "repo", {"comment": "a b"}])
