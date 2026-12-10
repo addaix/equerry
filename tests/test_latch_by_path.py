@@ -288,3 +288,34 @@ def test_a_note_says_its_spelling_and_an_older_note_still_holds(tmp_path):
     _recreate(tmp_path, root)
     with pytest.raises(GateError, match="looser"):
         desk_gate(root)
+
+
+def _link_retargeted(tmp_path, *, gate=True):
+    """After a take-over at the real path, the link is pointed at another folder, and only the real path is reset."""
+    linked, real = _held_then_recreated(tmp_path)
+    (tmp_path / "other").mkdir()
+    (tmp_path / "link").unlink()
+    (tmp_path / "link").symlink_to(tmp_path / "other", target_is_directory=True)
+    _desk(tmp_path / "other" / "desk") if gate else (tmp_path / "other" / "desk").mkdir()
+    gate_latch_path(real).unlink()
+    return linked
+
+
+def test_a_reset_at_the_real_path_never_releases_what_a_retargeted_link_now_holds(tmp_path):
+    with pytest.raises(GateError, match="looser"):
+        desk_gate(_link_retargeted(tmp_path))
+
+
+def test_a_retargeted_links_new_folder_without_its_gate_is_still_an_error(tmp_path):
+    with pytest.raises(GateError, match="missing"):
+        desk_gate(_link_retargeted(tmp_path, gate=False))
+
+
+def test_a_link_replaced_by_a_real_folder_is_still_held(tmp_path):
+    linked, real = _held_then_recreated(tmp_path)
+    (tmp_path / "link").unlink()
+    (tmp_path / "link").mkdir()
+    _desk(linked)
+    gate_latch_path(real).unlink()
+    with pytest.raises(GateError, match="looser"):
+        desk_gate(linked)

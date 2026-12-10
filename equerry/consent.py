@@ -1003,7 +1003,7 @@ def _note_of(spelling: str, latch: Path) -> Path:
 def _path_notes(rootdir: str | Path, latch: Path) -> list[Path]:
     """The notes that name ``latch`` by the desk's path, one per spelling (:func:`_spellings`).
     A note holds the latch's file name, then the spelling it is kept under (older notes: the
-    name only)."""
+    name only), then, once a take-over redirected it (:func:`_redirect`), the name it held before."""
     return [_note_of(p, latch) for p in _spellings(rootdir)]
 
 
@@ -1021,6 +1021,9 @@ def _note_spelling(note: Path) -> str | None:
     return spelling if spelling and _note_of(spelling, note) == note else None
 
 
+_LATCH_NAME = re.compile(r"\d+-\d+\.json")
+
+
 def _latch_sources(rootdir: str | Path) -> list[Path]:
     """The latches that hold the desk at ``rootdir``: the one of the folder that is there, and
     those of earlier folders at its path. A dangling link counts: it is damage, and so does a
@@ -1030,14 +1033,25 @@ def _latch_sources(rootdir: str | Path) -> list[Path]:
     found = [mine]
     for note in _path_notes(rootdir, mine):
         try:
-            name = _note_name(note.read_text(encoding="utf-8"))
+            lines = note.read_text(encoding="utf-8").split("\n")
         except FileNotFoundError:
             continue
         except (OSError, ValueError):  # unreadable, a directory, not UTF-8: damage
             found.append(note)
             continue
-        found.append(mine.with_name(name) if re.fullmatch(r"\d+-\d+\.json", name) else note)
+        name = lines[0].strip()
+        if not _LATCH_NAME.fullmatch(name):
+            found.append(note)
+            continue
+        named = mine.with_name(name)
+        found.append(named)
+        before = lines[2].strip() if len(lines) > 2 else ""
+        if before and named != mine and not (named.exists() or named.is_symlink()):
+            # a redirected note whose latch was reset while the path now holds another folder
+            # (a link retargeted since): the latch it named before still holds here
+            found.append(mine.with_name(before) if _LATCH_NAME.fullmatch(before) else note)
     return [p for p in dict.fromkeys(found) if p.exists() or p.is_symlink()]
+
 
 
 def loosest(table: Table, *, floor: Table | None = None,
@@ -1305,7 +1319,7 @@ def _take_over(root: Path, mine: Path) -> dict[str, Any] | None:
 def _note(root: Path, mine: Path) -> None:
     for spelling in _spellings(root):
         note = _note_of(spelling, mine)
-        if not note.exists() or note.read_text(encoding="utf-8") != f"{mine.name}\n{spelling}\n":
+        if not note.exists() or note.read_text(encoding="utf-8").split("\n")[:2] != [mine.name, spelling]:
             _replace(note, f"{mine.name}\n{spelling}\n")
 
 
@@ -1314,12 +1328,15 @@ def _redirect(root: Path, mine: Path, taken: set[str]) -> None:
     reaches this same folder now: so a spelling not used in this call (a link, the real path)
     no longer brings the earlier latch back once ``mine`` is removed (#88). A note kept under
     a path that is now another folder (a moved one, still held by its own latch) is left
-    alone, and so is an older note that does not say its spelling."""
+    alone, and so is an older note that does not say its spelling. A redirected note keeps the
+    name it held, which still holds its path if that path comes to hold another folder (a link
+    retargeted) after ``mine`` is reset."""
     for note in mine.parent.glob("path-*.at"):
         try:
-            if _note_name(note.read_text(encoding="utf-8")) not in taken:
-                continue
+            name = _note_name(note.read_text(encoding="utf-8"))
         except (OSError, ValueError):
+            continue
+        if name not in taken:
             continue
         spelling = _note_spelling(note)
         try:
@@ -1327,7 +1344,7 @@ def _redirect(root: Path, mine: Path, taken: set[str]) -> None:
         except OSError:
             same = False
         if same:
-            _replace(note, f"{mine.name}\n{spelling}\n")
+            _replace(note, f"{mine.name}\n{spelling}\n{name}\n")
 
 
 def _latch(root: Path, settings: Mapping[str, str], entry: Mapping[str, Any] | None,
