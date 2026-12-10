@@ -1,9 +1,10 @@
 ---
-team: <team id: legal | finance | people | bizdev | marketing | product | engineering | ventures>
+team: <team id>                       # legal | finance | people | bizdev | marketing | product | engineering | ventures
 lead: <team>-lead
 jurisdictions: [<US | FR | EU | ...>]   # the rules the team applies; a jurisdiction with no reference pack is a knowledge gap
 # review_suggested: <YYYY-MM-DD>       # optional: a hint for the team review, never a stop
 # status: paused                       # optional: stops the team; omit it and the letter is active by being present
+# consent: {publish: "off"}            # optional: narrows the consent table for this team's items (quote "off"); never widens it
 ---
 # <Full domain name>: engagement letter
 

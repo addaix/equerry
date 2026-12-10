@@ -15,7 +15,7 @@ Frontmatter (machine-read by the protocol), then a short body (read by the lead)
 | `status` | no | omit it; `paused` stops the team (the session answers asks with one line saying so) |
 | `review_suggested` | no | a date after which the team review suggests re-reading the letter; a hint, never a stop |
 | `jurisdictions` | yes | the jurisdictions whose rules the team applies, e.g. `[US, FR, EU]` (US with the state where it matters). The domain skills ship reference packs per jurisdiction label; a jurisdiction with no pack makes the knowledge dimension a gap |
-| `consent` | no | a map that narrows the consent table for actions raised under this team, e.g. `{publish: "off"}`; it can never widen it |
+| `consent` | no | a map that narrows the consent table for actions raised under this team, e.g. `{publish: "off"}`; it can never widen it. A desk whose `gate.json` names the teams folder applies it to every item labelled `team:<team>`, and keeps it once read (equerry's `docs/consent-table.md`) |
 
 What a letter does not hold, on purpose: a growth or cost budget (token use is watched in the brief against the weekly allowance, not budgeted per team), a skill cap (the team review prunes), a permissions ceiling (a lead's default tools are in its agent file, and the calling session may add what one ask needs), a signature or an expiry.
 
