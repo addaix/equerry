@@ -37,6 +37,7 @@ Domain work (legal, finance, people, bizdev, marketing, product, engineering, ve
 | Skill | `equerry-council` | several leads on one question, the contradictor always, disagreements kept |
 | Skill | `equerry-team-review` | optional, when the brief shows a team struggling or on request: recurring gaps, unused or harmful primitives, false-coverage rate, pruning |
 | Skill | `equerry-secretary` | the front desk, on demand: a ranked, capped brief of what needs the principal; "remind me of X" as a desk item; routing an ask to a team |
+| Skill | `equerry-project` | open, list, create or park a project by name: resolves it in the principal's registry (`projects/`), opens its own repo; see [docs/projects.md](docs/projects.md) |
 | Skills | `equerry-<team>` | each domain's playbook: recurring tasks, escalation line, checklists, dated sources |
 | Agents | `<team>-lead` | the eight leads; default tools Read, Grep, Glob, WebSearch and WebFetch: no shell, no write tool, so the calling session runs every command and writes every file (it may give a lead more for one ask) |
 | Agents | `contradictor`, `checker`, `navigator` | shared staff: find what does not hold; verify against a checklist; know which tools already exist |
