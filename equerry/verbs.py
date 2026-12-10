@@ -52,7 +52,7 @@ from dol.atomic import file_lock
 
 from equerry.consent import ACTING_RESPONSES, FROM_DESK, GATE_FIELDS, GATE_FILE, GateArg, ConsentError, Gate, default_responses, desk_gate
 from equerry.consent import bound as consent_bound
-from equerry.consent import act_refusal, binding, team_labels
+from equerry.consent import TEAM_LABEL, act_refusal, binding, team_labels
 from equerry.consent import routed_data as consent_routed_data
 from equerry.contract import errors, validate
 from equerry.events import EventLog, cloudevent, machine_id, utc_now
@@ -291,17 +291,16 @@ def _known_teams(fields: Mapping[str, Any], gate: Gate | None, *, before: Mappin
     given = set(team_labels(before or {}))
     unknown = [t for t in gate.unknown_teams(fields) if t not in given]
     if unknown:
-        raise ConsentError(f"{GATE_FILE}: no engagement letter for team {', '.join(unknown)} (label team:<team>)")
+        raise ConsentError(f"{GATE_FILE}: no engagement letter for team {', '.join(unknown)} (label {TEAM_LABEL}<team>)")
 
 
 def _sticky_teams(merged: dict[str, Any], current: Mapping[str, Any]) -> dict[str, Any]:
     """``merged`` keeping every ``team:`` label ``current`` had: a team's letter, once it narrowed an item,
     is not shed by a revision that leaves the label off."""
-    kept = [x for x in current.get("labels") or [] if isinstance(x, str) and x[:5].lower() == "team:"]
-    labels = list(merged.get("labels") or [])
-    missing = [x for x in kept if x not in labels]
+    named = set(team_labels(merged))
+    missing = [f"{TEAM_LABEL}{t}" for t in team_labels(current) if t not in named]
     if missing:
-        merged["labels"] = labels + missing
+        merged["labels"] = list(merged.get("labels") or []) + missing
     return merged
 
 

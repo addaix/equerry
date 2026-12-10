@@ -1,5 +1,5 @@
 ---
-team: <team id: legal | finance | people | bizdev | marketing | product | engineering | ventures>
+team: <team id>                       # legal | finance | people | bizdev | marketing | product | engineering | ventures
 lead: <team>-lead
 jurisdictions: [<US | FR | EU | ...>]   # the rules the team applies; a jurisdiction with no reference pack is a knowledge gap
 # review_suggested: <YYYY-MM-DD>       # optional: a hint for the team review, never a stop

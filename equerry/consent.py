@@ -834,6 +834,9 @@ class Gate:
     #: ``letter:<team>`` layer to an item labelled ``team:<team>``; ``None`` when the gate reads no letters
     #: (then such labels are ignored). With letters, a label naming no team's letter is an error.
     letters: Mapping[str, Sequence[Mapping[str, Any]]] | None = None
+    #: Teams whose letter this gate could not read or validate: their items are judged ``off`` for every class,
+    #: cited as ``letter:<team>:unreadable``, so one broken letter never stops the desk.
+    unreadable: frozenset[str] = frozenset()
     #: Whether the shipped table, as a floor, is judged with the facts too (default) or without any: a desk's
     #: gate reads them, so a fact can never widen a verdict past what the shipped table gives with none (#44).
     floor_facts: bool = True
@@ -860,18 +863,25 @@ class Gate:
         (:meth:`unknown_teams`), so this holds an item whose team's letter went away after it was routed."""
         if self.letters is None:
             return []
+        closed = dict.fromkeys(action_classes(), "off")
         layers: list[tuple[str, Mapping[str, Any]]] = []
         for team in team_labels(item):
-            known = self.letters.get(team) if _TEAM_NAME.fullmatch(team) else None
-            layers += [(f"letter:{team}", m) for m in known] if known is not None else [
-                (f"letter:{team}", dict.fromkeys(action_classes(), "off"))]
+            if not _TEAM_NAME.fullmatch(team):
+                layers.append(("letter:?", closed))  # never the raiser's text in a citation
+                continue
+            layers += [(f"letter:{team}", m) for m in self.letters.get(team, ())]
+            if team in self.unreadable:
+                layers.append((f"letter:{team}:unreadable", closed))
+            elif team not in self.letters:
+                layers.append((f"letter:{team}:missing", closed))
         return layers
 
     def unknown_teams(self, item: Mapping[str, Any]) -> list[str]:
         """The teams the item's labels name that this gate has no letter for (none when it reads no letters)."""
         if self.letters is None:
             return []
-        return [t for t in team_labels(item) if not (_TEAM_NAME.fullmatch(t) and t in self.letters)]
+        return [t for t in team_labels(item)
+                if not (_TEAM_NAME.fullmatch(t) and (t in self.letters or t in self.unreadable))]
 
     def route_item(self, item: Mapping[str, Any], *, allowed: Sequence[str] | None = None
                    ) -> tuple[dict[str, Any] | None, Verdict | None]:
@@ -1194,8 +1204,8 @@ def desk_gate(rootdir: str | Path) -> Gate | None:
         checked.append((str(name), normal))
     shipped = default_table()
     layer_entries = [{"name": name, "data": json.loads(_canonical(mapping))} for name, mapping in checked]
-    teams = _team_letters(root, data["teams"]) if "teams" in data else None
-    letter_entries = [{"team": t, "data": json.loads(_canonical(m))} for t, m in (teams or {}).items()]  # {} too: a team once read stays known
+    teams, unreadable = _team_letters(root, data["teams"]) if "teams" in data else (None, frozenset())
+    letter_entries = [{"team": t, "data": dict(m)} for t, m in (teams or {}).items()]  # {} too: a team once read stays known
     latched, kept_layers, kept_letters = _latch(root, loosest(table, floor=shipped, layers=checked), table_entry,
                                                 layer_entries, letter_entries)
     floors = [shipped] + [_latched_table(entry) for entry in latched]
@@ -1206,7 +1216,7 @@ def desk_gate(rootdir: str | Path) -> Gate | None:
         for entry in kept_letters:
             letters.setdefault(entry["team"], []).append(entry["data"])
     return Gate(table=table, layers=tuple(checked), floor=tuple(floors), writer=writer, held_layers=held, facts=facts,
-                floor_facts=False, letters=letters)
+                floor_facts=False, letters=letters, unreadable=unreadable)
 
 
 def _frontmatter_of(text: str, what: str) -> dict[str, Any]:
@@ -1218,8 +1228,8 @@ def _frontmatter_of(text: str, what: str) -> dict[str, Any]:
     if m is None:
         if body.startswith("---"):
             raise GateError(f"{GATE_FILE}: {what} has frontmatter that is never closed")
-        if re.search(r"(?m)^[ \t]*consent[ \t]*:", body):
-            raise GateError(f"{GATE_FILE}: {what} has a consent line outside its frontmatter")
+        if _CONSENT_LINE.search(body):
+            raise GateError(f"{GATE_FILE}: {what} has a consent line outside its frontmatter (an example in the body counts)")
         return {}
     try:
         front = read_yaml(m.group(1) or "")
@@ -1229,16 +1239,32 @@ def _frontmatter_of(text: str, what: str) -> dict[str, Any]:
         return {}
     if not isinstance(front, dict):
         raise GateError(f"{GATE_FILE}: {what} has frontmatter that is not a mapping")
-    if re.search(r"(?m)^[ \t]*consent[ \t]*:", body[m.end():]):
-        raise GateError(f"{GATE_FILE}: {what} has a consent line outside its frontmatter")
+    if _CONSENT_LINE.search(body[m.end():]):
+        raise GateError(f"{GATE_FILE}: {what} has a consent line outside its frontmatter (an example in the body counts)")
+    if _stray_consent(front, top=True):
+        raise GateError(f"{GATE_FILE}: {what} has a consent key the gate does not read (only a top-level 'consent')")
     return front
 
 
-def _team_letters(root: Path, ref: Any) -> dict[str, dict[str, str]]:
+_CONSENT_LINE = re.compile(r"(?im)^[ \t]*[\"']?consent[ \t]*[\"']?[ \t]*:")
+
+
+def _stray_consent(value: Any, *, top: bool = False) -> bool:
+    """Whether a key spelled like ``consent`` (any case, spaces around it) sits anywhere but at the top level."""
+    if isinstance(value, dict):
+        return any((str(k).strip().lower() == "consent" and not (top and k == "consent"))
+                   or _stray_consent(v) for k, v in value.items())
+    if isinstance(value, list):
+        return any(_stray_consent(v) for v in value)
+    return False
+
+
+def _team_letters(root: Path, ref: Any) -> tuple[dict[str, dict[str, str]], frozenset[str]]:
     """Each team's ``consent:`` narrowing (``{}`` for a letter with none), read from the YAML frontmatter of
-    ``<teams>/<team>/engagement.md``; ``ref`` is the teams folder, relative to the desk unless absolute. A folder
-    with no ``engagement.md`` is not a team. Anything that cannot be read or validated is a :class:`GateError`
-    naming the team, never the letter's text."""
+    ``<teams>/<team>/engagement.md``, and the teams whose letter cannot be read or validated (their items are
+    judged ``off``: one team's broken letter never stops the desk); ``ref`` is the teams folder, relative to the
+    desk unless absolute, and one that cannot be listed is a :class:`GateError`. A folder with no
+    ``engagement.md`` is not a team."""
     if not isinstance(ref, str) or not ref:
         raise GateError(f"{GATE_FILE}: teams is the path of the teams folder")
     folder = Path(ref).expanduser()
@@ -1248,31 +1274,44 @@ def _team_letters(root: Path, ref: Any) -> dict[str, dict[str, str]]:
     except OSError as exc:
         raise GateError(f"{GATE_FILE}: its teams folder cannot be read ({type(exc).__name__})") from None
     letters: dict[str, dict[str, str]] = {}
+    unreadable: set[str] = set()
     for child in children:
         if not _TEAM_NAME.fullmatch(child.name):
             continue
-        what = f"the letter of team {child.name}"
-        letter = child / "engagement.md"
         try:
-            if not child.is_dir() or not (letter.exists() or letter.is_symlink()):
-                continue
-        except OSError as exc:
-            raise GateError(f"{GATE_FILE}: {what} cannot be read ({type(exc).__name__})") from None
-        front = _frontmatter_of(_text(_read_small(letter, what), what), what)
-        consent = front.get("consent")
-        if consent is None:
-            consent = {}
-        if not isinstance(consent, dict):
-            raise GateError(f"{GATE_FILE}: {what}: consent maps a class to a setting")
-        normal = {}
-        for cls, value in consent.items():
-            try:
-                _class_of(cls, "letter")
-                normal[cls] = "off" if value is False else setting_of(value, where="letter")
-            except ConsentError:
-                raise GateError(f"{GATE_FILE}: {what} names an unknown class or setting") from None
-        letters[child.name] = normal
-    return letters
+            found = _letter_of(child)
+        except GateError:
+            unreadable.add(child.name)
+            continue
+        if found is not None:
+            letters[child.name] = found
+    return letters, frozenset(unreadable)
+
+
+def _letter_of(child: Path) -> dict[str, str] | None:
+    """One team folder's ``consent:`` narrowing; ``None`` when it holds no letter; :class:`GateError` naming the
+    team when the letter cannot be read or validated."""
+    what = f"the letter of team {child.name}"
+    letter = child / "engagement.md"
+    try:
+        if not child.is_dir() or not (letter.exists() or letter.is_symlink()):
+            return None
+    except OSError as exc:
+        raise GateError(f"{GATE_FILE}: {what} cannot be read ({type(exc).__name__})") from None
+    front = _frontmatter_of(_text(_read_small(letter, what), what), what)
+    consent = front.get("consent")
+    if consent is None:
+        consent = {}
+    if not isinstance(consent, dict):
+        raise GateError(f"{GATE_FILE}: {what}: consent maps a class to a setting")
+    normal = {}
+    for cls, value in consent.items():
+        try:
+            _class_of(cls, "letter")
+            normal[cls] = "off" if value is False else setting_of(value, where="letter")
+        except ConsentError:
+            raise GateError(f"{GATE_FILE}: {what} names an unknown class or setting") from None
+    return normal
 
 
 def _forge_facts_of(targets: Any) -> Any:
@@ -1390,7 +1429,7 @@ def _latched(root: Path) -> bool:
 def _together(held: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     """Several latches as one: the strictest setting of each class, every table, layer and letter."""
     loose: dict[str, str] = {}
-    letters: dict[tuple[str, str], Any] = {}
+    letters: dict[tuple[str, str], Any] = {}  # merged per team below
     tables: dict[str, Any] = {}
     layers: dict[tuple[str, str], Any] = {}
     for one in held:
@@ -1404,7 +1443,18 @@ def _together(held: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         for letter in one.get("letters", []):
             letters.setdefault((letter["team"], _canonical(letter["data"])), letter)
     return {"loosest": loose, "tables": list(tables.values()), "layers": list(layers.values()),
-            "letters": list(letters.values())}
+            "letters": _per_team(letters.values())}
+
+
+def _per_team(entries: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """Letter entries as one per team, each class at the strictest setting any of them gives: applying that one
+    narrows exactly as applying them all would, and the latch grows with teams, not with a letter's versions."""
+    teams: dict[str, dict[str, str]] = {}
+    for entry in entries:
+        held = teams.setdefault(entry["team"], {})
+        for cls, setting in entry["data"].items():
+            held[cls] = stricter(held.get(cls, setting), setting)
+    return [{"team": t, "data": dict(sorted(d.items()))} for t, d in sorted(teams.items())]
 
 
 def _replace(path: Path, text: str) -> None:
@@ -1490,6 +1540,7 @@ def _latch(root: Path, settings: Mapping[str, str], entry: Mapping[str, Any] | N
         with file_lock(mine):
             held = _take_over(root, mine)
             if held is None:
+                letters = _per_team(letters)
                 _replace(mine, _latch_text(settings, tables, layers, letters))
                 _note(root, mine)
             else:
@@ -1505,10 +1556,9 @@ def _latch(root: Path, settings: Mapping[str, str], entry: Mapping[str, Any] | N
                 seen = {(e["name"], _canonical(e["data"])) for e in kept_layers}
                 layers = kept_layers + [e for e in layers if (e["name"], _canonical(e["data"])) not in seen]
                 kept_letters = held["letters"]
-                seen = {(e["team"], _canonical(e["data"])) for e in kept_letters}
-                letters = kept_letters + [e for e in letters if (e["team"], _canonical(e["data"])) not in seen]
+                letters = _per_team([*kept_letters, *letters])
                 if (before != dict(settings) or len(tables) != len(kept) or len(layers) != len(kept_layers)
-                        or len(letters) != len(kept_letters)):  # stricter, or new
+                        or letters != kept_letters):  # stricter, or new
                     _replace(mine, _latch_text(settings, tables, layers, letters))
         latch = root / GATE_LATCH
         if not latch.exists():

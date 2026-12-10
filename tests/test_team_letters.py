@@ -1,6 +1,7 @@
 """A team's engagement letter narrows the items raised under its label (#60): read through the desk's gate.json."""
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -10,8 +11,8 @@ from equerry.consent import GATE_FILE, ConsentError, Gate, desk_gate
 ASK = {"title": "Post the launch note", "ask": "Publish it.", "why_now": "Launch day.", "raised_by": "session:mk"}
 
 
-def _item(key="k", *, teams=(), action="publish_page"):
-    return {**ASK, "dedupe_key": key, "labels": [f"team:{t}" for t in teams],
+def _item(key="k", *, teams=(), action="publish_page", labels=None):
+    return {**ASK, "dedupe_key": key, "labels": labels if labels is not None else [f"team:{t}" for t in teams],
             "action_request": {"action": action, "args": {}}}
 
 
@@ -65,15 +66,22 @@ def test_a_letter_once_read_keeps_narrowing_when_the_gate_or_the_letter_drops_it
     assert _consent(root, _item("b", teams=["marketing"]))["setting"] == "off"
 
 
+def _held_by_a_broken_letter(root):
+    """A broken letter judges its own team's items off, cited as unreadable, and leaves the desk running."""
+    c = _consent(root, _item("m", teams=["marketing"], action="open_pr"))
+    assert (c["setting"], c["from"]) == ("off", "letter:marketing:unreadable")
+    assert _consent(root, _item("n"))["setting"] == "ask_first"
+    assert _consent(root, _item("l", teams=["legal"]))["setting"] == "ask_first"
+
+
 @pytest.mark.parametrize("front", [
     "consent: [publish]\n", 'consent: {no_such_class: "off"}\n', "consent: {publish: wide-open}\n",
-    "consent: {publish: [\n",
+    "consent: {publish: [\n", 'Consent: {publish: "off"}\n', '"consent ": {publish: "off"}\n',
+    'meta:\n  consent: {publish: "off"}\n',
 ])
-def test_a_broken_letter_stops_the_gate_naming_the_team(root, front):
+def test_a_broken_letter_holds_its_team_without_stopping_the_desk(root, front):
     _letter(root, "marketing", front)
-    with pytest.raises(ConsentError, match="team marketing") as err:
-        desk_gate(root)
-    assert "wide-open" not in str(err.value) and "no_such_class" not in str(err.value)
+    _held_by_a_broken_letter(root)
 
 
 def test_a_missing_teams_folder_stops_the_gate(root):
@@ -124,12 +132,18 @@ def test_every_fence_a_reader_sees_is_read(root, text):
     '---\nconsent: {publish: "off"}\n',  # never closed
     '---\n- consent: {publish: "off"}\n---\n',  # not a mapping
     '# Marketing\nconsent: {publish: "off"}\n',  # outside any frontmatter
-    '---\nteam: marketing\n---\nconsent: {publish: "off"}\n',  # after it
+    '---\nteam: marketing\n---\nCONSENT: {publish: "off"}\n',  # after it, in any case
 ])
-def test_a_narrowing_the_gate_cannot_see_stops_it(root, text):
+def test_a_narrowing_the_gate_cannot_see_holds_its_team(root, text):
     (root / "teams" / "marketing" / "engagement.md").write_text(text)
-    with pytest.raises(ConsentError, match="team marketing"):
-        desk_gate(root)
+    _held_by_a_broken_letter(root)
+
+
+def test_the_shipped_letter_template_reads(root):
+    template = Path(__file__).parent.parent / ".claude/skills/equerry-team/templates/engagement.md"
+    _letter(root, "ops", "")
+    (root / "teams" / "ops" / "engagement.md").write_text(template.read_text())
+    assert "ops" in desk_gate(root).letters
 
 
 def test_a_team_whose_letter_went_away_after_routing_holds_its_items(root):
@@ -149,12 +163,33 @@ def test_labels_given_before_the_desk_read_letters_are_held_not_crashed(root):
     assert desk_gate(root).verdict(item).setting == "off"
 
 
-def test_a_team_folder_that_cannot_be_read_stops_the_gate_naming_the_team(root):
+def test_a_team_folder_that_cannot_be_read_holds_its_team(root):
     folder = root / "teams" / "marketing"
     folder.chmod(0)
     try:
-        with pytest.raises(ConsentError, match="team marketing") as err:
-            desk_gate(root)
-        assert str(root) not in str(err.value)
+        _held_by_a_broken_letter(root)
     finally:
         folder.chmod(0o755)
+
+
+def test_the_latch_keeps_one_strictest_map_per_team(root):
+    from equerry.consent import gate_latch_path
+
+    for setting in ("off", "ask_first", "allowed"):
+        _letter(root, "legal", f'consent: {{publish: "{setting}", spend: "off"}}\n')
+        desk_gate(root)
+    held = json.loads(gate_latch_path(root).read_text())["letters"]
+    assert held == [{"team": "legal", "data": {"publish": "off", "spend": "off"}},
+                    {"team": "marketing", "data": {"publish": "off"}}]
+
+
+def test_an_unknown_or_malformed_team_is_cited_without_the_raisers_text(root):
+    gate = desk_gate(root)
+    assert gate.verdict(_item(teams=["sales"])).consent()["from"] == "letter:sales:missing"
+    assert gate.verdict(_item(labels=["team:Not A Team!"])).consent()["from"] == "letter:?"
+
+
+def test_case_variants_of_a_team_label_are_kept_once(root):
+    tools.submit(_item("v", labels=["Team:marketing"]), rootdir=str(root))
+    again = tools.submit(_item("v", labels=["team:marketing"]), rootdir=str(root))["item"]
+    assert sum(x.lower() == "team:marketing" for x in again["labels"]) == 1
