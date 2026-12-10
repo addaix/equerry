@@ -278,7 +278,7 @@ def verbs_attempt(desk, item_id):
 
 
 @pytest.mark.parametrize("answer", [{"by": "someone"}, {"surface": "tick"}])
-def test_apply_never_asks_the_forge_for_an_answer_it_will_refuse_unjudged(root, monkeypatch, answer):
+def test_apply_never_asks_the_forge_for_an_answer_from_outside_the_principals_surface(root, monkeypatch, answer):
     calls = _forge(monkeypatch, {"acme/site": PRIVATE})
     _forge_desk(root, forge_targets={"comment": "repo"})
     item = tools.submit(_comment("acme/site"), rootdir=str(root))["item"]
