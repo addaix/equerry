@@ -830,6 +830,10 @@ class Gate:
     #: Narrowing layers this machine's latch holds from gate files it read (``latched:<name>``): they apply to
     #: every table above, so a tightening only a layer made is not forgotten when a later gate drops it (#82).
     held_layers: Sequence[tuple[str, Mapping[str, Any]]] = ()
+    #: The narrowing of each team's engagement letter (``{team: [{class: setting}, ...]}``), applied as a
+    #: ``letter:<team>`` layer to an item labelled ``team:<team>``; ``None`` when the gate reads no letters
+    #: (then such labels are ignored). With letters, a label naming no team's letter is an error.
+    letters: Mapping[str, Sequence[Mapping[str, Any]]] | None = None
     #: Whether the shipped table, as a floor, is judged with the facts too (default) or without any: a desk's
     #: gate reads them, so a fact can never widen a verdict past what the shipped table gives with none (#44).
     floor_facts: bool = True
@@ -839,13 +843,26 @@ class Gate:
         request = item.get("action_request")
         if not isinstance(request, Mapping) or not request.get("action"):
             return None
-        layers = list((self.layers(item) if callable(self.layers) else self.layers) or ()) + list(self.held_layers)
+        layers = (list((self.layers(item) if callable(self.layers) else self.layers) or ()) + list(self.held_layers)
+                  + self.letter_layers(item))
         facts = self.facts(item) if callable(self.facts) else self.facts
         floors = [] if self.floor is None else [self.floor] if isinstance(self.floor, Table) else list(self.floor)
         blind = [] if self.floor_facts else [t for t in floors if t.source == "default"]  # judged without facts
         return strictest(decide(request["action"], request.get("args"), table=t,
                                 facts=None if any(t is b for b in blind) else facts, layers=layers, today=self.today)
                          for t in [self.table] + floors)
+
+    def letter_layers(self, item: Mapping[str, Any]) -> list[tuple[str, Mapping[str, Any]]]:
+        """The ``letter:<team>`` layers for the teams the item's labels name (``team:<team>``). A label is the
+        raiser's word, which is safe here: a letter only narrows, so naming a team can tighten, never widen."""
+        if self.letters is None:
+            return []
+        labels = item.get("labels") or []
+        teams = [x[len(TEAM_LABEL):] for x in labels if isinstance(x, str) and x.startswith(TEAM_LABEL)]
+        unknown = sorted({t for t in teams if t not in self.letters})
+        if unknown:
+            raise GateError(f"{GATE_FILE}: no engagement letter for team {', '.join(unknown)} (label {TEAM_LABEL}<team>)")
+        return [(f"letter:{t}", m) for t in dict.fromkeys(teams) for m in self.letters[t]]
 
     def route_item(self, item: Mapping[str, Any], *, allowed: Sequence[str] | None = None
                    ) -> tuple[dict[str, Any] | None, Verdict | None]:
@@ -950,7 +967,11 @@ GATE_LATCH = "gate.required"
 MAX_GATE_BYTES = 1 << 20
 #: The most a machine's latch may hold (the tables it keeps as floors) before it asks to be reset.
 MAX_LATCH_BYTES = 8 << 20  # the gate file and its table: a megabyte is far more than either needs
-_GATE_KEYS = frozenset({"table", "layers", "writer", "forge_targets"})
+_GATE_KEYS = frozenset({"table", "layers", "writer", "forge_targets", "teams"})
+#: The label that names the team an item was raised under: ``team:<team>``.
+TEAM_LABEL = "team:"
+#: A team's folder name (and so its ``team:`` label).
+_TEAM_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 
 
 class GateError(ConsentError):
@@ -1136,7 +1157,7 @@ def desk_gate(rootdir: str | Path) -> Gate | None:
     if not isinstance(data, dict):
         raise GateError(f"{GATE_FILE}: a JSON object with table and layers")
     if set(data) - _GATE_KEYS:
-        raise GateError(f"{GATE_FILE}: unknown keys (only table, layers, writer and forge_targets)")
+        raise GateError(f"{GATE_FILE}: unknown keys (only table, layers, writer, forge_targets and teams)")
     writer = data.get("writer")
     if writer is not None and (not isinstance(writer, str) or not writer or machine_id(writer) != writer):
         raise GateError(f"{GATE_FILE}: writer is a machine id ([a-z0-9-]+), as equerry.events.machine_id gives it")
@@ -1157,10 +1178,62 @@ def desk_gate(rootdir: str | Path) -> Gate | None:
         checked.append((str(name), normal))
     shipped = default_table()
     layer_entries = [{"name": name, "data": json.loads(_canonical(mapping))} for name, mapping in checked]
-    latched, kept_layers = _latch(root, loosest(table, floor=shipped, layers=checked), table_entry, layer_entries)
+    teams = _team_letters(root, data["teams"]) if "teams" in data else None
+    letter_entries = [{"team": t, "data": json.loads(_canonical(m))} for t, m in (teams or {}).items() if m]
+    latched, kept_layers, kept_letters = _latch(root, loosest(table, floor=shipped, layers=checked), table_entry,
+                                                layer_entries, letter_entries)
     floors = [shipped] + [_latched_table(entry) for entry in latched]
     held = tuple((f"latched:{entry['name']}", entry["data"]) for entry in kept_layers)
-    return Gate(table=table, layers=tuple(checked), floor=tuple(floors), writer=writer, held_layers=held, facts=facts, floor_facts=False)
+    letters: dict[str, list[Mapping[str, Any]]] | None = None
+    if teams is not None or kept_letters:  # a letter once latched keeps narrowing its team's items
+        letters = {t: [] for t in teams or {}}
+        for entry in kept_letters:
+            letters.setdefault(entry["team"], []).append(entry["data"])
+    return Gate(table=table, layers=tuple(checked), floor=tuple(floors), writer=writer, held_layers=held, facts=facts,
+                floor_facts=False, letters=letters)
+
+
+def _team_letters(root: Path, ref: Any) -> dict[str, dict[str, str]]:
+    """Each team's ``consent:`` narrowing (``{}`` for a letter with none), read from the YAML frontmatter of
+    ``<teams>/<team>/engagement.md``; ``ref`` is the teams folder, relative to the desk unless absolute. A folder
+    with no ``engagement.md`` is not a team. Anything that cannot be read or validated is a :class:`GateError`
+    naming the team, never the letter's text."""
+    if not isinstance(ref, str) or not ref:
+        raise GateError(f"{GATE_FILE}: teams is the path of the teams folder")
+    folder = Path(ref).expanduser()
+    folder = folder if folder.is_absolute() else root / folder
+    try:
+        children = sorted(folder.iterdir())
+    except OSError as exc:
+        raise GateError(f"{GATE_FILE}: its teams folder cannot be read ({type(exc).__name__})") from None
+    letters: dict[str, dict[str, str]] = {}
+    for child in children:
+        letter = child / "engagement.md"
+        if not _TEAM_NAME.fullmatch(child.name) or not child.is_dir() or not (letter.exists() or letter.is_symlink()):
+            continue
+        what = f"the letter of team {child.name}"
+        text = _text(_read_small(letter, what), what)
+        m = re.match(r"\A\ufeff?---\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|\Z)", text, re.S)
+        try:
+            front = read_yaml(m.group(1)) if m else {}
+        except (ValueError, TypeError, RecursionError, yaml.YAMLError, ConsentError):
+            raise GateError(f"{GATE_FILE}: {what} has frontmatter that cannot be read") from None
+        if not isinstance(front, dict):
+            front = {}
+        consent = front.get("consent")
+        if consent is None:
+            consent = {}
+        if not isinstance(consent, dict):
+            raise GateError(f"{GATE_FILE}: {what}: consent maps a class to a setting")
+        normal = {}
+        for cls, value in consent.items():
+            try:
+                _class_of(cls, "letter")
+                normal[cls] = "off" if value is False else setting_of(value, where="letter")
+            except ConsentError:
+                raise GateError(f"{GATE_FILE}: {what} names an unknown class or setting") from None
+        letters[child.name] = normal
+    return letters
 
 
 def _forge_facts_of(targets: Any) -> Any:
@@ -1195,7 +1268,8 @@ def _held_latch(path: Path) -> dict[str, Any]:
     [{"sha256": text, "data": {...}, ...}]}``. Anything else (empty, not UTF-8, not JSON, a
     directory, a dangling link, an unknown setting, a malformed entry) is a
     :class:`GateError` that says how to start again: it never fails open. ``layers`` (optional, as older latches have
-    none) is ``[{"name": text, "data": {class: setting}}]``."""
+    none) is ``[{"name": text, "data": {class: setting}}]``; ``letters`` (optional too) is
+    ``[{"team": text, "data": {class: setting}}]``."""
     # it may be an earlier folder's latch or a note; named from ~, so the message carries no user name
     reset = f"{_RESET}, or the damaged file itself: {_from_home(path)}"
     try:
@@ -1207,7 +1281,12 @@ def _held_latch(path: Path) -> dict[str, Any]:
     loose = held.get("loosest") if isinstance(held, dict) else None
     tables = held.get("tables", []) if isinstance(held, dict) else None
     layers = held.get("layers", []) if isinstance(held, dict) else None
-    if not (isinstance(layers, list)
+    letters = held.get("letters", []) if isinstance(held, dict) else None
+    if not (isinstance(letters, list)
+            and all(isinstance(e, dict) and isinstance(e.get("team"), str) and _TEAM_NAME.fullmatch(e["team"])
+                    and isinstance(e.get("data"), dict)
+                    and all(c in action_classes() and v in SETTINGS for c, v in e["data"].items()) for e in letters)
+            and isinstance(layers, list)
             and all(isinstance(e, dict) and isinstance(e.get("name"), str) and isinstance(e.get("data"), dict)
                     and all(c in action_classes() and v in SETTINGS for c, v in e["data"].items()) for e in layers)
             and isinstance(loose, dict) and all(isinstance(c, str) and v in SETTINGS for c, v in loose.items())
@@ -1270,8 +1349,9 @@ def _latched(root: Path) -> bool:
 
 
 def _together(held: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
-    """Several latches as one: the strictest setting of each class, every table and layer."""
+    """Several latches as one: the strictest setting of each class, every table, layer and letter."""
     loose: dict[str, str] = {}
+    letters: dict[tuple[str, str], Any] = {}
     tables: dict[str, Any] = {}
     layers: dict[tuple[str, str], Any] = {}
     for one in held:
@@ -1282,7 +1362,10 @@ def _together(held: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
             tables.setdefault(table["sha256"], table)
         for layer in one.get("layers", []):
             layers.setdefault((layer["name"], _canonical(layer["data"])), layer)
-    return {"loosest": loose, "tables": list(tables.values()), "layers": list(layers.values())}
+        for letter in one.get("letters", []):
+            letters.setdefault((letter["team"], _canonical(letter["data"])), letter)
+    return {"loosest": loose, "tables": list(tables.values()), "layers": list(layers.values()),
+            "letters": list(letters.values())}
 
 
 def _replace(path: Path, text: str) -> None:
@@ -1294,9 +1377,9 @@ def _replace(path: Path, text: str) -> None:
         tmp.unlink(missing_ok=True)
 
 
-def _latch_text(loose: Mapping[str, str], tables: list[Any], layers: list[Any]) -> str:
-    text = json.dumps({"loosest": dict(sorted(loose.items())), "tables": tables, "layers": layers}, sort_keys=True,
-                      ensure_ascii=False) + "\n"
+def _latch_text(loose: Mapping[str, str], tables: list[Any], layers: list[Any], letters: Sequence[Any] = ()) -> str:
+    text = json.dumps({"loosest": dict(sorted(loose.items())), "tables": tables, "layers": layers,
+                       "letters": list(letters)}, sort_keys=True, ensure_ascii=False) + "\n"
     if len(text.encode("utf-8")) > MAX_LATCH_BYTES:
         raise GateError(f"{GATE_FILE}: this machine's latch is full ({len(tables)} tables, {len(layers)} layers); {_RESET}")
     return text
@@ -1310,7 +1393,7 @@ def _take_over(root: Path, mine: Path) -> dict[str, Any] | None:
         return None
     held = _together([_held_latch(path) for path in sources])
     if sources != [mine]:
-        _replace(mine, _latch_text(held["loosest"], held["tables"], held["layers"]))
+        _replace(mine, _latch_text(held["loosest"], held["tables"], held["layers"], held["letters"]))
         _redirect(root, mine, {p.name for p in sources if p != mine})
     _note(root, mine)
     return held
@@ -1348,23 +1431,26 @@ def _redirect(root: Path, mine: Path, taken: set[str]) -> None:
 
 
 def _latch(root: Path, settings: Mapping[str, str], entry: Mapping[str, Any] | None,
-           layer_entries: Sequence[Mapping[str, Any]] = ()) -> tuple[list[Any], list[Any]]:
+           layer_entries: Sequence[Mapping[str, Any]] = (), letter_entries: Sequence[Mapping[str, Any]] = ()
+           ) -> tuple[list[Any], list[Any], list[Any]]:
     """Hold this machine to the strictest gate it has read for the desk: an equal or
     stricter gate is accepted (and latched), a looser one for any class is refused. Every
     desk table accepted here is kept (parsed, once per content: comments and layout do not
     count) and returned: each stays a floor, so a tightening finer than a class (a saved
     rule, a classification) is never forgotten by dropping it. The gate's narrowing layers are kept the same way
-    and returned beside the tables (a layer's tightening is otherwise held only per class). Then mark the desk gated
+    and returned beside the tables (a layer's tightening is otherwise held only per class), and so are the
+    teams' letters (each keeps narrowing its team's items when a later gate or letter drops it). Then mark the desk gated
     (:data:`GATE_LATCH`). The read and the replace hold a lock beside the latch."""
     tables = [dict(entry)] if entry else []
     layers = [dict(e) for e in layer_entries]
+    letters = [dict(e) for e in letter_entries]
     try:
         mine = gate_latch_path(root)
         mine.parent.mkdir(parents=True, exist_ok=True)
         with file_lock(mine):
             held = _take_over(root, mine)
             if held is None:
-                _replace(mine, _latch_text(settings, tables, layers))
+                _replace(mine, _latch_text(settings, tables, layers, letters))
                 _note(root, mine)
             else:
                 before, kept = held["loosest"], held["tables"]
@@ -1378,8 +1464,12 @@ def _latch(root: Path, settings: Mapping[str, str], entry: Mapping[str, Any] | N
                 kept_layers = held["layers"]
                 seen = {(e["name"], _canonical(e["data"])) for e in kept_layers}
                 layers = kept_layers + [e for e in layers if (e["name"], _canonical(e["data"])) not in seen]
-                if before != dict(settings) or len(tables) != len(kept) or len(layers) != len(kept_layers):  # stricter, or new
-                    _replace(mine, _latch_text(settings, tables, layers))
+                kept_letters = held["letters"]
+                seen = {(e["team"], _canonical(e["data"])) for e in kept_letters}
+                letters = kept_letters + [e for e in letters if (e["team"], _canonical(e["data"])) not in seen]
+                if (before != dict(settings) or len(tables) != len(kept) or len(layers) != len(kept_layers)
+                        or len(letters) != len(kept_letters)):  # stricter, or new
+                    _replace(mine, _latch_text(settings, tables, layers, letters))
         latch = root / GATE_LATCH
         if not latch.exists():
             latch.write_text("This desk routes with gate.json; remove both files to drop the gate.\n", encoding="utf-8")
@@ -1387,7 +1477,7 @@ def _latch(root: Path, settings: Mapping[str, str], entry: Mapping[str, Any] | N
         raise
     except (OSError, ValueError) as exc:
         raise GateError(f"{GATE_FILE}: the gate cannot be latched ({type(exc).__name__})") from None
-    return tables, layers
+    return tables, layers, letters
 
 
 def _gate_table(root: Path, ref: Any) -> tuple[Table, dict[str, Any] | None]:
