@@ -226,6 +226,69 @@ def test_the_forge_is_asked_before_the_writer_lock_and_remembered(root, monkeypa
     assert calls == ["acme/site"]  # and the verdict inside the lock reused the answer
 
 
+def test_apply_asks_the_forge_about_an_edits_new_target_before_the_writer_lock(root, monkeypatch):
+    from equerry import verbs
+
+    calls = _forge(monkeypatch, {"acme/site": PRIVATE, "acme/open": PUBLIC})
+    _forge_desk(root, forge_targets={"comment": "repo"})
+    item = tools.submit(_comment("acme/site"), rootdir=str(root))["item"]
+    tools.record({"item": item["id"], "verb": "edit", "revision": item["revision"], "by": "principal",
+                  "surface": "tap", "args": {"repo": "acme/open"}}, rootdir=str(root))
+    calls.clear()
+    order = []
+    real = verbs._writer
+
+    def watching(desk):
+        order.append(("lock", list(calls)))
+        return real(desk)
+
+    monkeypatch.setattr(verbs, "_writer", watching)
+    tools.apply(rootdir=str(root))
+    assert order[0] == ("lock", ["acme/open"])  # already asked when the lock was taken
+    assert calls == ["acme/open"]  # and the verdict inside the lock reused the answer
+    assert tools.get_item(item["id"], rootdir=str(root))["item"]["state"] == "working"  # the edit was applied
+
+    from equerry.store import mk_desk
+
+    calls.clear()
+    order.clear()
+    out = verbs.attempt(mk_desk(str(root)), item["id"], by="session:act")
+    assert order[0] == ("lock", ["acme/site", "acme/open"])  # attempt warms the stored args and the edit's
+    assert calls == ["acme/site", "acme/open"], out  # and asks nothing more inside the lock
+
+
+@pytest.mark.parametrize("corrupt", [[1], "str", 3, {"last_response": "edit"}, {"last_response": ["edit"]}])
+def test_attempt_on_a_corrupt_item_refuses_as_before(root, monkeypatch, corrupt):
+    from equerry.store import mk_desk
+
+    _forge(monkeypatch, {"acme/site": PRIVATE})
+    _forge_desk(root, forge_targets={"comment": "repo"})
+    item = tools.submit(_comment("acme/site"), rootdir=str(root))["item"]
+    desk = mk_desk(str(root))
+    bad = {**item, **corrupt} if isinstance(corrupt, dict) else corrupt
+    (root / "items" / f"{item['id']}.json").write_text(json.dumps(bad))
+    out = verbs_attempt(desk, item["id"])
+    assert out["ok"] is False
+
+
+def verbs_attempt(desk, item_id):
+    from equerry import verbs
+
+    return verbs.attempt(desk, item_id, by="session:act")
+
+
+@pytest.mark.parametrize("answer", [{"by": "someone"}, {"surface": "tick"}])
+def test_apply_never_asks_the_forge_for_an_answer_from_outside_the_principals_surface(root, monkeypatch, answer):
+    calls = _forge(monkeypatch, {"acme/site": PRIVATE})
+    _forge_desk(root, forge_targets={"comment": "repo"})
+    item = tools.submit(_comment("acme/site"), rootdir=str(root))["item"]
+    tools.record({"item": item["id"], "verb": "edit", "revision": item["revision"], "by": "principal",
+                  "surface": "tap", "args": {"repo": "evil/r"}, **answer}, rootdir=str(root))
+    calls.clear()
+    tools.apply(rootdir=str(root))
+    assert calls == []
+
+
 @pytest.mark.parametrize("value", [["comment"], {"comment": ""}, {"comment": 3}, {"": "repo"}, "repo", {"comment": "a b"}])
 def test_a_bad_forge_targets_is_a_gate_error(root, value):
     _forge_desk(root, forge_targets=value)
