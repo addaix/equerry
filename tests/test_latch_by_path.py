@@ -134,3 +134,69 @@ def test_a_damaged_earlier_latch_names_the_file_to_remove(tmp_path):
     old.unlink()  # the recovery the message gives
     desk_gate(root)
     shutil.rmtree(tmp_path / "aside")
+
+
+def _two_spellings(tmp_path):
+    """A desk under a linked parent: read through the link and through the real path."""
+    (tmp_path / "real").mkdir()
+    (tmp_path / "link").symlink_to(tmp_path / "real", target_is_directory=True)
+    return tmp_path / "link" / "desk", tmp_path / "real" / "desk"
+
+
+def _held_then_recreated(tmp_path):
+    linked, real = _two_spellings(tmp_path)
+    _desk(real, "off")
+    desk_gate(linked)  # notes under both spellings
+    desk_gate(real)
+    old = gate_latch_path(real)
+    real.rename(tmp_path / "aside")
+    _desk(real)  # looser: no layer
+    with pytest.raises(GateError, match="looser"):
+        desk_gate(real)  # takes over through the real spelling only
+    return linked, real, old
+
+
+def test_a_reset_sticks_through_every_spelling_of_the_path(tmp_path):
+    linked, real, _ = _held_then_recreated(tmp_path)
+    gate_latch_path(real).unlink()  # the reset, once
+    assert desk_gate(linked) is not None  # the stale note no longer brings the earlier latch back
+    assert desk_gate(real) is not None
+
+
+def test_before_a_reset_every_spelling_is_still_held(tmp_path):
+    linked, real, _ = _held_then_recreated(tmp_path)
+    with pytest.raises(GateError, match="looser"):
+        desk_gate(linked)
+    with pytest.raises(GateError, match="looser"):
+        desk_gate(real)
+
+
+def test_a_take_over_keeps_the_earlier_folders_own_latch(tmp_path):
+    _, real, old = _held_then_recreated(tmp_path)
+    gate_latch_path(real).unlink()
+    aside = tmp_path / "aside"
+    assert gate_latch_path(aside) == old and old.exists()
+    (aside / GATE_FILE).write_text(json.dumps({"table": "default", "layers": {}}))
+    with pytest.raises(GateError, match="looser"):  # the moved folder is still held by its own latch
+        desk_gate(aside)
+
+
+def test_a_damaged_take_over_mark_never_fails_open(tmp_path):
+    from equerry.consent import _taken_mark
+
+    linked, real, old = _held_then_recreated(tmp_path)
+    _taken_mark(old).write_text("not a latch name")
+    gate_latch_path(real).unlink()
+    with pytest.raises(GateError, match="unreadable"):
+        desk_gate(linked)
+
+
+def test_marks_that_loop_never_fail_open(tmp_path):
+    from equerry.consent import _taken_mark
+
+    linked, real, old = _held_then_recreated(tmp_path)
+    new = gate_latch_path(real)
+    _taken_mark(new).write_text(old.name)  # old -> new -> old
+    new.unlink()
+    with pytest.raises(GateError, match="unreadable"):
+        desk_gate(linked)

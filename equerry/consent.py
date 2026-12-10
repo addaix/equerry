@@ -976,7 +976,9 @@ def gate_latch_path(rootdir: str | Path) -> Path:
 
     A note beside it, keyed by the desk's path, names it, so a folder removed and made again
     at a path already used (a sync client replacing it, a remount) takes over what the old
-    one had latched. Removing this file resets the latch.
+    one had latched. Removing this file resets the latch: the earlier folders' latches it took
+    over are marked as taken (:func:`_taken_mark`), so a note under a spelling of the path not
+    used in that take-over leads to this file, and once it is removed, to nothing.
 
     It is per state folder, not per machine in every sense: a process with another
     ``XDG_STATE_HOME`` or ``HOME`` (a scheduled job, another account), a folder made again
@@ -1011,8 +1013,38 @@ def _latch_sources(rootdir: str | Path) -> list[Path]:
         except (OSError, ValueError):  # unreadable, a directory, not UTF-8: damage
             found.append(note)
             continue
-        found.append(mine.with_name(name) if re.fullmatch(r"\d+-\d+\.json", name) else note)
+        found.append(_followed(mine.with_name(name)) if _LATCH_NAME.fullmatch(name) else note)
     return [p for p in dict.fromkeys(found) if p.exists() or p.is_symlink()]
+
+
+_LATCH_NAME = re.compile(r"\d+-\d+\.json")
+#: The most take-overs a note's latch is followed through before it counts as damage.
+MAX_TAKE_OVERS = 64
+
+
+def _taken_mark(latch: Path) -> Path:
+    """The mark beside an earlier folder's latch naming the latch that took it over (#88)."""
+    return latch.with_suffix(".taken")
+
+
+def _followed(latch: Path) -> Path:
+    """The latch a note names, or, when a take-over gathered it, the latch that took it over
+    (and so on): so removing that one resets the desk through every spelling of its path, not
+    only the one the take-over used. A mark that cannot be read, does not name a latch, or
+    loops is returned itself (damage: reading it as a latch fails closed)."""
+    seen: set[str] = set()
+    while True:
+        mark = _taken_mark(latch)
+        try:
+            name = mark.read_text(encoding="utf-8").strip()
+        except FileNotFoundError:
+            return latch
+        except (OSError, ValueError):
+            return mark
+        if not _LATCH_NAME.fullmatch(name) or latch.name in seen or len(seen) >= MAX_TAKE_OVERS:
+            return mark
+        seen.add(latch.name)
+        latch = latch.with_name(name)
 
 
 def loosest(table: Table, *, floor: Table | None = None,
@@ -1273,6 +1305,14 @@ def _take_over(root: Path, mine: Path) -> dict[str, Any] | None:
     if sources != [mine]:
         _replace(mine, _latch_text(held["loosest"], held["tables"], held["layers"]))
     _note(root, mine)
+    if sources != [mine]:
+        # what ``mine`` gathered is now held by it alone: mark each earlier latch taken, so a
+        # stale note (a spelling not used here) leads to ``mine``, and a reset of ``mine`` sticks.
+        # The earlier latch itself is kept whole: its folder may still exist elsewhere (moved).
+        _taken_mark(mine).unlink(missing_ok=True)  # ``mine`` is live; no loop back to it
+        for path in sources:
+            if path != mine and _LATCH_NAME.fullmatch(path.name):
+                _replace(_taken_mark(path), mine.name + "\n")
     return held
 
 
