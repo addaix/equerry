@@ -18,13 +18,13 @@ def test_release_describes_components_and_capabilities(tmp_path):
     src = make_source(tmp_path / "src", events=("SessionEnd",), allowed_tools="Read, Bash(git:*)")
     release = build_release(src)
     ids = {c["id"] for c in release["components"]}
-    assert ids == {"skill:fix-at-source", "hook:fix_at_source.py", "instruction:fix-at-source", "settings:hooks", "code:kit"}
+    assert ids == {"skill:fix-at-source", "skill:equerry-project", "hook:fix_at_source.py", "instruction:fix-at-source", "settings:hooks", "code:kit"}
     caps = release["capabilities"]
     assert caps["hook_events"] == ["PostToolUse:Bash", "SessionEnd", "Stop", "UserPromptSubmit"]
-    assert caps["skills"] == ["fix-at-source"] and caps["allowed_tools"] == ["Bash(git:*)", "Read"]
+    assert sorted(caps["skills"]) == ["equerry-project", "fix-at-source"] and caps["allowed_tools"] == ["Bash(git:*)", "Read"]
     assert caps["packages"] == [] and caps["hosts"] == [] and caps["paths"] == []
     assert len(caps["bootstrap_sha256"]) == 64 and len(caps["instructions_sha256"]) == 64
-    skill = next(c for c in release["components"] if c["kind"] == "skill")
+    skill = next(c for c in release["components"] if c["id"] == "skill:fix-at-source")
     assert skill["hash"] == tree_hash(src / ".claude/skills/fix-at-source")
     assert {f["path"] for f in skill["files"]} == {"skills/fix-at-source/SKILL.md", "skills/fix-at-source/references/settings.md"}
     assert region_id((src / "templates/claude-md/fix-at-source.md").read_text()) == "fix-at-source block"
@@ -46,7 +46,7 @@ def test_previous_hashes_come_from_history_when_there_are_no_tags(tmp_path):
     make_source(src, tag="2")
     commit(src, "two")
     release = build_release(src)
-    by_kind = {c["kind"]: c for c in release["components"]}
+    by_kind = {c["kind"]: c for c in release["components"] if c["id"] != "skill:equerry-project"}
     assert {old_skill, by_kind["skill"]["hash"]} <= set(by_kind["skill"]["previous_hashes"])
     assert old_hook in by_kind["hook"]["previous_hashes"]
     assert old_block in by_kind["instruction"]["previous_hashes"]
@@ -68,7 +68,7 @@ def test_previous_hashes_come_from_tags_when_there_are_some(tmp_path):
 def test_the_real_repository_builds_a_release(tmp_path):
     release = build_release(ROOT)
     caps = release["capabilities"]
-    assert "PostToolUse:Bash" in caps["hook_events"] and caps["skills"] == ["fix-at-source"]
+    assert "PostToolUse:Bash" in caps["hook_events"] and sorted(caps["skills"]) == ["equerry-project", "fix-at-source"]
     block = component(release, "instruction")[0]
     text = (ROOT / "templates/claude-md/fix-at-source.md").read_text()
     assert block["placement"]["region"] == "fix-at-source block"
