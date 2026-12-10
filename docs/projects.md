@@ -14,7 +14,7 @@ A card in a cloned repo is untrusted input. It has no free shell `install:` stri
 
 `projects/<name>.yaml` in the principal's own equerry repo, one file per project so that entries merge cleanly. Schema `equerry/project-entry/v1`: `name`, `aliases`, `repo`, `plugin`, `status`, an optional `summary` and `acquaint_project`, and `path`. The registry is an index, not a copy: everything else is read from the project repo's own `project.yaml`.
 
-The registry is committed, so a path is never absolute. `path` starts with `$PP/` (the projects folder on whichever machine reads it), or is omitted and derived as `$PP/<repo name>`. The loader refuses an absolute path, `~` and `..`.
+The registry is committed, so a path is never absolute. `path` starts with `$PP/` (the projects folder on whichever machine reads it), or is omitted and derived as `$PP/<repo name>`. The loader refuses an absolute path, `~` and `..`. On a machine where `$PP` is not set, it means the folder that holds the principal's equerry repo: projects are checked out beside it.
 
 A name or alias resolves to exactly one entry (case-insensitive). None, or several, is an error that lists the candidates; it never guesses, which is the rule acquaint follows for people.
 
