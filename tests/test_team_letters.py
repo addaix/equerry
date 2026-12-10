@@ -96,3 +96,65 @@ def test_a_folder_without_a_letter_or_with_an_odd_name_is_not_a_team(root):
 
 def test_a_gate_with_no_letters_ignores_team_labels():
     assert Gate().letter_layers(_item(teams=["anyone"])) == []
+
+
+def test_a_resubmission_never_sheds_its_team_label(root):
+    first = tools.submit(_item(teams=["marketing"]), rootdir=str(root))["item"]
+    assert first["consent"]["setting"] == "off"
+    again = tools.submit(_item(), rootdir=str(root))["item"]  # the same item, the label left off
+    assert again["consent"]["setting"] == "off" and "team:marketing" in again["labels"]
+    bare = _item()
+    bare.pop("labels")
+    assert tools.submit(bare, rootdir=str(root))["item"]["consent"]["setting"] == "off"
+
+
+@pytest.mark.parametrize("text", [
+    '--- \nconsent: {publish: "off"}\n---\n',
+    '\n---\nconsent: {publish: "off"}\n---\n',
+    '---\nconsent: {publish: "off"}\n...\n',
+    '---\r\nconsent: {publish: "off"}\r\n---',
+    '﻿---\nconsent: {publish: "off"}\n---\n',
+])
+def test_every_fence_a_reader_sees_is_read(root, text):
+    (root / "teams" / "marketing" / "engagement.md").write_text(text)
+    assert _consent(root, _item(teams=["marketing"]))["setting"] == "off"
+
+
+@pytest.mark.parametrize("text", [
+    '---\nconsent: {publish: "off"}\n',  # never closed
+    '---\n- consent: {publish: "off"}\n---\n',  # not a mapping
+    '# Marketing\nconsent: {publish: "off"}\n',  # outside any frontmatter
+    '---\nteam: marketing\n---\nconsent: {publish: "off"}\n',  # after it
+])
+def test_a_narrowing_the_gate_cannot_see_stops_it(root, text):
+    (root / "teams" / "marketing" / "engagement.md").write_text(text)
+    with pytest.raises(ConsentError, match="team marketing"):
+        desk_gate(root)
+
+
+def test_a_team_whose_letter_went_away_after_routing_holds_its_items(root):
+    _letter(root, "ops", "team: ops\n")
+    desk_gate(root)
+    (root / "teams" / "ops" / "engagement.md").unlink()
+    assert desk_gate(root).verdict(_item(teams=["ops"])).setting == "ask_first"  # a team once read stays known
+    (root / GATE_FILE).write_text(json.dumps({"table": "default", "teams": "teams"}))
+    gate = desk_gate(root)
+    assert gate.verdict(_item(teams=["never-read"])).setting == "off"  # unknown after the fact: held, not a crash
+
+
+def test_labels_given_before_the_desk_read_letters_are_held_not_crashed(root):
+    (root / GATE_FILE).write_text(json.dumps({"table": "default"}))
+    item = tools.submit(_item("o", teams=["sales"]), rootdir=str(root))["item"]
+    (root / GATE_FILE).write_text(json.dumps({"table": "default", "teams": "teams"}))
+    assert desk_gate(root).verdict(item).setting == "off"
+
+
+def test_a_team_folder_that_cannot_be_read_stops_the_gate_naming_the_team(root):
+    folder = root / "teams" / "marketing"
+    folder.chmod(0)
+    try:
+        with pytest.raises(ConsentError, match="team marketing") as err:
+            desk_gate(root)
+        assert str(root) not in str(err.value)
+    finally:
+        folder.chmod(0o755)

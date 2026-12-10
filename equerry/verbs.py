@@ -52,7 +52,7 @@ from dol.atomic import file_lock
 
 from equerry.consent import ACTING_RESPONSES, FROM_DESK, GATE_FIELDS, GATE_FILE, GateArg, ConsentError, Gate, default_responses, desk_gate
 from equerry.consent import bound as consent_bound
-from equerry.consent import act_refusal, binding
+from equerry.consent import act_refusal, binding, team_labels
 from equerry.consent import routed_data as consent_routed_data
 from equerry.contract import errors, validate
 from equerry.events import EventLog, cloudevent, machine_id, utc_now
@@ -284,7 +284,29 @@ def _routable(item: Mapping[str, Any]) -> bool:
     return isinstance(request, Mapping) and bool(request.get("action"))
 
 
+def _known_teams(fields: Mapping[str, Any], gate: Gate | None, *, before: Mapping[str, Any] | None = None) -> None:
+    """Refuse a ``team:`` label the desk's gate has no engagement letter for, when it is first given."""
+    if gate is None:
+        return
+    given = set(team_labels(before or {}))
+    unknown = [t for t in gate.unknown_teams(fields) if t not in given]
+    if unknown:
+        raise ConsentError(f"{GATE_FILE}: no engagement letter for team {', '.join(unknown)} (label team:<team>)")
+
+
+def _sticky_teams(merged: dict[str, Any], current: Mapping[str, Any]) -> dict[str, Any]:
+    """``merged`` keeping every ``team:`` label ``current`` had: a team's letter, once it narrowed an item,
+    is not shed by a revision that leaves the label off."""
+    kept = [x for x in current.get("labels") or [] if isinstance(x, str) and x[:5].lower() == "team:"]
+    labels = list(merged.get("labels") or [])
+    missing = [x for x in kept if x not in labels]
+    if missing:
+        merged["labels"] = labels + missing
+    return merged
+
+
 def _create(desk, fields, state, log, now, gate=None):
+    _known_teams(fields, gate)
     if gate is not None and _routable(fields):
         state = "submitted"  # the gate moves it on, after routed
     raw = {**fields, "id": fields.get("id") or new_item_id(), "revision": 1,
@@ -314,9 +336,10 @@ def _merge(desk, fields, state, current, version, log, now, gate=None):
     decision_fields = tuple(k for k in DECISION_FIELDS if not (gated and k in GATE_FIELDS))
     allowed = fields.get("allowed_responses")
     revised = [k for k in decision_fields if fields.get(k) != current.get(k)]
+    _known_teams(fields, gate, before=current)
     if not revised:
         changed = {k: v for k, v in incoming.items() if current.get(k) != v}
-        merged, routing = _gated({**current, **changed}, gate, allowed, log, now, before=current)
+        merged, routing = _gated(_sticky_teams({**current, **changed}, current), gate, allowed, log, now, before=current)
         if merged == current:
             return {"item": current, "created": False, "revised": False, "events": []}
         merged["updated"] = now
@@ -331,6 +354,7 @@ def _merge(desk, fields, state, current, version, log, now, gate=None):
             merged.pop(k, None)
     if "remind_at" in fields:
         merged["remind_at"] = fields["remind_at"]
+    _sticky_teams(merged, current)
     merged.update(revision=current["revision"] + 1, updated=now)
     if state == "input-required" or current["state"] in ASKING_STATES:
         merged["state"] = "input-required"

@@ -854,15 +854,24 @@ class Gate:
 
     def letter_layers(self, item: Mapping[str, Any]) -> list[tuple[str, Mapping[str, Any]]]:
         """The ``letter:<team>`` layers for the teams the item's labels name (``team:<team>``). A label is the
-        raiser's word, which is safe here: a letter only narrows, so naming a team can tighten, never widen."""
+        raiser's word, which is safe here: a letter only narrows, so naming a team can tighten, never widen (and
+        the desk keeps an item's team labels across its revisions). A team this gate knows no letter for is read
+        as ``off`` for every class: the desk refuses such a label when it is first given
+        (:meth:`unknown_teams`), so this holds an item whose team's letter went away after it was routed."""
         if self.letters is None:
             return []
-        labels = item.get("labels") or []
-        teams = [x[len(TEAM_LABEL):] for x in labels if isinstance(x, str) and x.startswith(TEAM_LABEL)]
-        unknown = sorted({t for t in teams if t not in self.letters})
-        if unknown:
-            raise GateError(f"{GATE_FILE}: no engagement letter for team {', '.join(unknown)} (label {TEAM_LABEL}<team>)")
-        return [(f"letter:{t}", m) for t in dict.fromkeys(teams) for m in self.letters[t]]
+        layers: list[tuple[str, Mapping[str, Any]]] = []
+        for team in team_labels(item):
+            known = self.letters.get(team) if _TEAM_NAME.fullmatch(team) else None
+            layers += [(f"letter:{team}", m) for m in known] if known is not None else [
+                (f"letter:{team}", dict.fromkeys(action_classes(), "off"))]
+        return layers
+
+    def unknown_teams(self, item: Mapping[str, Any]) -> list[str]:
+        """The teams the item's labels name that this gate has no letter for (none when it reads no letters)."""
+        if self.letters is None:
+            return []
+        return [t for t in team_labels(item) if not (_TEAM_NAME.fullmatch(t) and t in self.letters)]
 
     def route_item(self, item: Mapping[str, Any], *, allowed: Sequence[str] | None = None
                    ) -> tuple[dict[str, Any] | None, Verdict | None]:
@@ -890,6 +899,13 @@ class Gate:
     def fields(self, item: Mapping[str, Any], *, allowed: Sequence[str] | None = None) -> dict[str, Any] | None:
         """The gate's fields for ``item``, or ``None``: see :meth:`route_item`."""
         return self.route_item(item, allowed=allowed)[0]
+
+
+def team_labels(item: Mapping[str, Any]) -> list[str]:
+    """The teams an item's labels name: ``team:<team>``, the prefix in any case, once each, in order."""
+    labels = item.get("labels") or []
+    return list(dict.fromkeys(x[len(TEAM_LABEL):] for x in labels
+                              if isinstance(x, str) and x[:len(TEAM_LABEL)].lower() == TEAM_LABEL))
 
 
 def binding(action_request: Mapping[str, Any]) -> dict[str, str]:
@@ -1179,7 +1195,7 @@ def desk_gate(rootdir: str | Path) -> Gate | None:
     shipped = default_table()
     layer_entries = [{"name": name, "data": json.loads(_canonical(mapping))} for name, mapping in checked]
     teams = _team_letters(root, data["teams"]) if "teams" in data else None
-    letter_entries = [{"team": t, "data": json.loads(_canonical(m))} for t, m in (teams or {}).items() if m]
+    letter_entries = [{"team": t, "data": json.loads(_canonical(m))} for t, m in (teams or {}).items()]  # {} too: a team once read stays known
     latched, kept_layers, kept_letters = _latch(root, loosest(table, floor=shipped, layers=checked), table_entry,
                                                 layer_entries, letter_entries)
     floors = [shipped] + [_latched_table(entry) for entry in latched]
@@ -1191,6 +1207,31 @@ def desk_gate(rootdir: str | Path) -> Gate | None:
             letters.setdefault(entry["team"], []).append(entry["data"])
     return Gate(table=table, layers=tuple(checked), floor=tuple(floors), writer=writer, held_layers=held, facts=facts,
                 floor_facts=False, letters=letters)
+
+
+def _frontmatter_of(text: str, what: str) -> dict[str, Any]:
+    """A letter's YAML frontmatter (``---`` lines around it, ``...`` closing too), ``{}`` when it has none. An
+    opening ``---`` never closed, frontmatter that is not a mapping, and a ``consent:`` line outside the
+    frontmatter are errors: a letter whose narrowing the gate cannot see must not pass as one with none."""
+    body = text.lstrip("\ufeff").lstrip()
+    m = re.match(r"---[ \t]*\r?\n(?:(.*?)\r?\n)?(?:---|\.\.\.)[ \t]*(?:\r?\n|\Z)", body, re.S)
+    if m is None:
+        if body.startswith("---"):
+            raise GateError(f"{GATE_FILE}: {what} has frontmatter that is never closed")
+        if re.search(r"(?m)^[ \t]*consent[ \t]*:", body):
+            raise GateError(f"{GATE_FILE}: {what} has a consent line outside its frontmatter")
+        return {}
+    try:
+        front = read_yaml(m.group(1) or "")
+    except (ValueError, TypeError, RecursionError, yaml.YAMLError, ConsentError):
+        raise GateError(f"{GATE_FILE}: {what} has frontmatter that cannot be read") from None
+    if front is None:
+        return {}
+    if not isinstance(front, dict):
+        raise GateError(f"{GATE_FILE}: {what} has frontmatter that is not a mapping")
+    if re.search(r"(?m)^[ \t]*consent[ \t]*:", body[m.end():]):
+        raise GateError(f"{GATE_FILE}: {what} has a consent line outside its frontmatter")
+    return front
 
 
 def _team_letters(root: Path, ref: Any) -> dict[str, dict[str, str]]:
@@ -1208,18 +1249,16 @@ def _team_letters(root: Path, ref: Any) -> dict[str, dict[str, str]]:
         raise GateError(f"{GATE_FILE}: its teams folder cannot be read ({type(exc).__name__})") from None
     letters: dict[str, dict[str, str]] = {}
     for child in children:
-        letter = child / "engagement.md"
-        if not _TEAM_NAME.fullmatch(child.name) or not child.is_dir() or not (letter.exists() or letter.is_symlink()):
+        if not _TEAM_NAME.fullmatch(child.name):
             continue
         what = f"the letter of team {child.name}"
-        text = _text(_read_small(letter, what), what)
-        m = re.match(r"\A\ufeff?---\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|\Z)", text, re.S)
+        letter = child / "engagement.md"
         try:
-            front = read_yaml(m.group(1)) if m else {}
-        except (ValueError, TypeError, RecursionError, yaml.YAMLError, ConsentError):
-            raise GateError(f"{GATE_FILE}: {what} has frontmatter that cannot be read") from None
-        if not isinstance(front, dict):
-            front = {}
+            if not child.is_dir() or not (letter.exists() or letter.is_symlink()):
+                continue
+        except OSError as exc:
+            raise GateError(f"{GATE_FILE}: {what} cannot be read ({type(exc).__name__})") from None
+        front = _frontmatter_of(_text(_read_small(letter, what), what), what)
         consent = front.get("consent")
         if consent is None:
             consent = {}
@@ -1381,7 +1420,8 @@ def _latch_text(loose: Mapping[str, str], tables: list[Any], layers: list[Any], 
     text = json.dumps({"loosest": dict(sorted(loose.items())), "tables": tables, "layers": layers,
                        "letters": list(letters)}, sort_keys=True, ensure_ascii=False) + "\n"
     if len(text.encode("utf-8")) > MAX_LATCH_BYTES:
-        raise GateError(f"{GATE_FILE}: this machine's latch is full ({len(tables)} tables, {len(layers)} layers); {_RESET}")
+        raise GateError(f"{GATE_FILE}: this machine's latch is full ({len(tables)} tables, {len(layers)} layers, "
+                        f"{len(letters)} letters); {_RESET}")
     return text
 
 
