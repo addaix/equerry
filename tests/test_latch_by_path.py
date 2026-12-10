@@ -172,13 +172,31 @@ def test_before_a_reset_every_spelling_is_still_held(tmp_path):
 
 
 def test_a_take_over_keeps_the_earlier_folders_own_latch(tmp_path):
-    _, real, old = _held_then_recreated(tmp_path)
-    gate_latch_path(real).unlink()
+    linked, real, old = _held_then_recreated(tmp_path)
     aside = tmp_path / "aside"
-    assert gate_latch_path(aside) == old and old.exists()
+    assert gate_latch_path(aside) == old
+    desk_gate(aside)
+    desk_gate(aside)  # the moved folder stays in use: its own note names its marked latch
+    gate_latch_path(real).unlink()
+    assert desk_gate(linked) is not None and desk_gate(real) is not None  # the reset still sticks
     (aside / GATE_FILE).write_text(json.dumps({"table": "default", "layers": {}}))
-    with pytest.raises(GateError, match="looser"):  # the moved folder is still held by its own latch
+    with pytest.raises(GateError, match="looser"):  # and the moved folder is still held by its own latch
         desk_gate(aside)
+
+
+def test_a_moved_folder_in_use_is_not_tightened_by_its_old_path(tmp_path):
+    p = _desk(tmp_path / "desk")
+    desk_gate(p)
+    aside = tmp_path / "aside"
+    p.rename(aside)
+    _desk(p)
+    desk_gate(p)  # takes over the moved folder's latch
+    desk_gate(aside)
+    desk_gate(aside)
+    _desk(p, "off")
+    desk_gate(p)  # tighten the desk at the old path only
+    (aside / GATE_FILE).write_text(json.dumps({"table": "default", "layers": {}}))
+    assert desk_gate(aside) is not None
 
 
 def test_a_damaged_take_over_mark_never_fails_open(tmp_path):
