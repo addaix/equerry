@@ -976,9 +976,8 @@ def gate_latch_path(rootdir: str | Path) -> Path:
 
     A note beside it, keyed by the desk's path, names it, so a folder removed and made again
     at a path already used (a sync client replacing it, a remount) takes over what the old
-    one had latched. Removing this file resets the latch: each earlier folder's latch it took
-    over is marked as taken (``<latch>.taken``, naming this file), so a note under a spelling
-    of the path not used in that take-over leads here, and once this file is removed, to nothing.
+    one had latched. Removing this file resets the latch, through every spelling of the path:
+    a take-over also points the notes of the other spellings of this folder at this file.
 
     It is per state folder, not per machine in every sense: a process with another
     ``XDG_STATE_HOME`` or ``HOME`` (a scheduled job, another account), a folder made again
@@ -990,12 +989,36 @@ def gate_latch_path(rootdir: str | Path) -> Path:
     return state / "equerry" / "gates" / f"{st.st_dev}-{st.st_ino}.json"
 
 
-def _path_notes(rootdir: str | Path, latch: Path) -> list[Path]:
-    """The notes that name ``latch`` by the desk's path: as written, and resolved (so that
-    swapping the folder for a link to a fresh one does not shake the latch off)."""
+def _spellings(rootdir: str | Path) -> list[str]:
+    """The desk's path as written, and resolved (so that swapping the folder for a link to a
+    fresh one does not shake the latch off)."""
     root = Path(rootdir).expanduser()
-    spellings = dict.fromkeys((os.path.abspath(root), os.path.realpath(root)))
-    return [latch.with_name(f"path-{hashlib.sha256(os.fsencode(p)).hexdigest()[:32]}.at") for p in spellings]
+    return list(dict.fromkeys((os.path.abspath(root), os.path.realpath(root))))
+
+
+def _note_of(spelling: str, latch: Path) -> Path:
+    return latch.with_name(f"path-{hashlib.sha256(os.fsencode(spelling)).hexdigest()[:32]}.at")
+
+
+def _path_notes(rootdir: str | Path, latch: Path) -> list[Path]:
+    """The notes that name ``latch`` by the desk's path, one per spelling (:func:`_spellings`).
+    A note holds the latch's file name, then the spelling it is kept under (older notes: the
+    name only)."""
+    return [_note_of(p, latch) for p in _spellings(rootdir)]
+
+
+def _note_name(text: str) -> str:
+    return text.split("\n", 1)[0].strip()
+
+
+def _note_spelling(note: Path) -> str | None:
+    """The spelling a note says it is kept under, when its file name agrees; else ``None``."""
+    try:
+        lines = note.read_text(encoding="utf-8").split("\n")
+    except (OSError, ValueError):
+        return None
+    spelling = lines[1] if len(lines) > 1 else ""
+    return spelling if spelling and _note_of(spelling, note) == note else None
 
 
 def _latch_sources(rootdir: str | Path) -> list[Path]:
@@ -1007,47 +1030,14 @@ def _latch_sources(rootdir: str | Path) -> list[Path]:
     found = [mine]
     for note in _path_notes(rootdir, mine):
         try:
-            name = note.read_text(encoding="utf-8").strip()
+            name = _note_name(note.read_text(encoding="utf-8"))
         except FileNotFoundError:
             continue
         except (OSError, ValueError):  # unreadable, a directory, not UTF-8: damage
             found.append(note)
             continue
-        if not _LATCH_NAME.fullmatch(name):
-            found.append(note)
-        elif name != mine.name:  # a note naming this folder's own latch is never followed:
-            found.append(_followed(mine.with_name(name)))  # a moved folder's latch may be marked taken
+        found.append(mine.with_name(name) if re.fullmatch(r"\d+-\d+\.json", name) else note)
     return [p for p in dict.fromkeys(found) if p.exists() or p.is_symlink()]
-
-
-_LATCH_NAME = re.compile(r"\d+-\d+\.json")
-#: The most take-overs a note's latch is followed through before it counts as damage.
-_MAX_TAKE_OVERS = 64
-
-
-def _taken_mark(latch: Path) -> Path:
-    """The mark beside an earlier folder's latch naming the latch that took it over (#88)."""
-    return latch.with_suffix(".taken")
-
-
-def _followed(latch: Path) -> Path:
-    """The latch a note names, or, when a take-over gathered it, the latch that took it over
-    (and so on): so removing that one resets the desk through every spelling of its path, not
-    only the one the take-over used. A mark that cannot be read, does not name a latch, or
-    loops is returned itself (damage: reading it as a latch fails closed)."""
-    seen: set[str] = set()
-    while True:
-        mark = _taken_mark(latch)
-        try:
-            name = mark.read_text(encoding="utf-8").strip()
-        except FileNotFoundError:
-            return latch
-        except (OSError, ValueError):
-            return mark
-        if not _LATCH_NAME.fullmatch(name) or latch.name in seen or len(seen) >= _MAX_TAKE_OVERS:
-            return mark
-        seen.add(latch.name)
-        latch = latch.with_name(name)
 
 
 def loosest(table: Table, *, floor: Table | None = None,
@@ -1307,22 +1297,37 @@ def _take_over(root: Path, mine: Path) -> dict[str, Any] | None:
     held = _together([_held_latch(path) for path in sources])
     if sources != [mine]:
         _replace(mine, _latch_text(held["loosest"], held["tables"], held["layers"]))
+        _redirect(root, mine, {p.name for p in sources if p != mine})
     _note(root, mine)
-    if sources != [mine]:
-        # what ``mine`` gathered is now held by it alone: mark each earlier latch taken, so a
-        # stale note (a spelling not used here) leads to ``mine``, and a reset of ``mine`` sticks.
-        # The earlier latch itself is kept whole: its folder may still exist elsewhere (moved).
-        _taken_mark(mine).unlink(missing_ok=True)  # ``mine`` is live; no loop back to it
-        for path in sources:
-            if path != mine and _LATCH_NAME.fullmatch(path.name):
-                _replace(_taken_mark(path), mine.name + "\n")
     return held
 
 
 def _note(root: Path, mine: Path) -> None:
-    for note in _path_notes(root, mine):
-        if not note.exists() or note.read_text(encoding="utf-8").strip() != mine.name:
-            _replace(note, mine.name + "\n")
+    for spelling in _spellings(root):
+        note = _note_of(spelling, mine)
+        if not note.exists() or note.read_text(encoding="utf-8") != f"{mine.name}\n{spelling}\n":
+            _replace(note, f"{mine.name}\n{spelling}\n")
+
+
+def _redirect(root: Path, mine: Path, taken: set[str]) -> None:
+    """Point at ``mine`` every note that names a latch it just took over and whose spelling
+    reaches this same folder now: so a spelling not used in this call (a link, the real path)
+    no longer brings the earlier latch back once ``mine`` is removed (#88). A note kept under
+    a path that is now another folder (a moved one, still held by its own latch) is left
+    alone, and so is an older note that does not say its spelling."""
+    for note in mine.parent.glob("path-*.at"):
+        try:
+            if _note_name(note.read_text(encoding="utf-8")) not in taken:
+                continue
+        except (OSError, ValueError):
+            continue
+        spelling = _note_spelling(note)
+        try:
+            same = spelling is not None and os.path.samefile(spelling, root)
+        except OSError:
+            same = False
+        if same:
+            _replace(note, f"{mine.name}\n{spelling}\n")
 
 
 def _latch(root: Path, settings: Mapping[str, str], entry: Mapping[str, Any] | None,
