@@ -913,7 +913,9 @@ class Gate:
 
 def team_labels(item: Mapping[str, Any]) -> list[str]:
     """The teams an item's labels name: ``team:<team>``, the prefix in any case, once each, in order."""
-    labels = item.get("labels") or []
+    labels = item.get("labels")
+    if not isinstance(labels, list):  # not labels at all: the contract's validation reports it
+        return []
     return list(dict.fromkeys(x[len(TEAM_LABEL):] for x in labels
                               if isinstance(x, str) and x[:len(TEAM_LABEL)].lower() == TEAM_LABEL))
 
@@ -1246,7 +1248,8 @@ def _frontmatter_of(text: str, what: str) -> dict[str, Any]:
     return front
 
 
-_CONSENT_LINE = re.compile(r"(?im)^[ \t]*[\"']?consent[ \t]*[\"']?[ \t]*:")
+#: A YAML-shaped ``consent:`` line (a map follows, inline or below): prose such as "Consent: ask first" is not one.
+_CONSENT_LINE = re.compile(r"(?im)^[ \t]*[\"']?consent[ \t]*[\"']?[ \t]*:[ \t]*(?:\{|#|$)")
 
 
 def _stray_consent(value: Any, *, top: bool = False) -> bool:
@@ -1299,9 +1302,9 @@ def _letter_of(child: Path) -> dict[str, str] | None:
     except OSError as exc:
         raise GateError(f"{GATE_FILE}: {what} cannot be read ({type(exc).__name__})") from None
     front = _frontmatter_of(_text(_read_small(letter, what), what), what)
-    consent = front.get("consent")
-    if consent is None:
-        consent = {}
+    if "consent" in front and front["consent"] is None:  # "consent:" with its map not indented under it
+        raise GateError(f"{GATE_FILE}: {what}: consent is empty (indent its map under it, or remove it)")
+    consent = front.get("consent", {})
     if not isinstance(consent, dict):
         raise GateError(f"{GATE_FILE}: {what}: consent maps a class to a setting")
     normal = {}

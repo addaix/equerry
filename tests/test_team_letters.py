@@ -193,3 +193,24 @@ def test_case_variants_of_a_team_label_are_kept_once(root):
     tools.submit(_item("v", labels=["Team:marketing"]), rootdir=str(root))
     again = tools.submit(_item("v", labels=["team:marketing"]), rootdir=str(root))["item"]
     assert sum(x.lower() == "team:marketing" for x in again["labels"]) == 1
+
+
+def test_prose_about_consent_in_the_body_is_not_a_consent_line(root):
+    (root / "teams" / "marketing" / "engagement.md").write_text(
+        '---\nconsent: {publish: "off"}\n---\nConsent: the principal is asked before anything goes out.\n')
+    c = _consent(root, _item(teams=["marketing"]))
+    assert (c["setting"], c["from"]) == ("off", "letter:marketing")
+    assert "marketing" not in desk_gate(root).unreadable
+
+
+def test_a_consent_key_with_its_map_not_indented_holds_its_team(root):
+    _letter(root, "marketing", 'consent:\npublish: "off"\n')
+    _held_by_a_broken_letter(root)
+
+
+@pytest.mark.parametrize("labels", [5, True, "team:marketing"])
+def test_labels_that_are_not_a_list_are_reported_by_validation(root, labels):
+    from jsonschema.exceptions import ValidationError
+
+    with pytest.raises(ValidationError, match="labels"):
+        tools.submit(_item(labels=labels), rootdir=str(root))
