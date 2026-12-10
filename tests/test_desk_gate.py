@@ -246,6 +246,26 @@ def test_apply_asks_the_forge_about_an_edits_new_target_before_the_writer_lock(r
     tools.apply(rootdir=str(root))
     assert order[0] == ("lock", ["acme/open"])  # already asked when the lock was taken
     assert calls == ["acme/open"]  # and the verdict inside the lock reused the answer
+    assert tools.get_item(item["id"], rootdir=str(root))["item"]["state"] == "working"  # the edit was applied
+
+    from equerry.store import mk_desk
+
+    calls.clear()
+    order.clear()
+    verbs.attempt(mk_desk(str(root)), item["id"], by="session:act")
+    assert order[0] == ("lock", ["acme/site", "acme/open"])  # attempt warms the stored args and the edit's
+
+
+def test_apply_never_asks_the_forge_for_an_answer_it_will_refuse_unjudged(root, monkeypatch):
+    calls = _forge(monkeypatch, {"acme/site": PRIVATE})
+    _forge_desk(root, forge_targets={"comment": "repo"})
+    item = tools.submit(_comment("acme/site"), rootdir=str(root))["item"]
+    for n in range(3):
+        tools.record({"item": item["id"], "verb": "edit", "revision": item["revision"], "by": f"someone{n}",
+                      "surface": "tap", "args": {"repo": f"evil/r{n}"}}, rootdir=str(root))
+    calls.clear()
+    tools.apply(rootdir=str(root))
+    assert not any(c.startswith("evil/") for c in calls)
 
 
 @pytest.mark.parametrize("value", [["comment"], {"comment": ""}, {"comment": 3}, {"": "repo"}, "repo", {"comment": "a b"}])
