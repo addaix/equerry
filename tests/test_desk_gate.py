@@ -289,6 +289,22 @@ def test_apply_never_asks_the_forge_for_an_answer_from_outside_the_principals_su
     assert calls == []
 
 
+@pytest.mark.parametrize("damage", [{"idempotency_key": "another"}, {"extra": 1}, {"revision": "1"}, {"at": 5}])
+def test_apply_never_asks_the_forge_for_a_response_file_it_will_not_apply(root, monkeypatch, damage):
+    from equerry.store import file_name, mk_desk
+
+    calls = _forge(monkeypatch, {"acme/site": PRIVATE})
+    _forge_desk(root, forge_targets={"comment": "repo"})
+    item = tools.submit(_comment("acme/site"), rootdir=str(root))["item"]
+    key = tools.record({"item": item["id"], "verb": "edit", "revision": item["revision"], "by": "principal",
+                        "surface": "tap", "args": {"repo": "evil/r"}}, rootdir=str(root))["key"]
+    path = mk_desk(str(root)).responses.rootdir / file_name(key)
+    path.write_text(json.dumps({**json.loads(path.read_text()), **damage}))
+    calls.clear()
+    tools.apply(rootdir=str(root))
+    assert calls == []
+
+
 @pytest.mark.parametrize("value", [["comment"], {"comment": ""}, {"comment": 3}, {"": "repo"}, "repo", {"comment": "a b"}])
 def test_a_bad_forge_targets_is_a_gate_error(root, value):
     _forge_desk(root, forge_targets=value)

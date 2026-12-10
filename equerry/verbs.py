@@ -247,12 +247,11 @@ def _warm_edits(desk: Desk, gate: Gate | None) -> None:
             if key in desk.applied:
                 continue
             inv = desk.responses[key]
-            if not isinstance(inv, dict) or inv.get("verb") != "edit" or not isinstance(inv.get("args"), Mapping):
+            if (not isinstance(inv, dict) or inv.get("verb") != "edit" or not isinstance(inv.get("args"), Mapping)
+                    or _invocation_problems(inv, key)):  # refused, or skipped as still arriving, by _pending
                 continue
             item = desk.items[inv["item"]]
-            consent = item.get("consent")
-            if (_unjudged_refusal(item, inv) or not isinstance(consent, Mapping) or consent.get("setting") == "off"
-                    or not consent_bound(consent, item.get("action_request"))):  # refused before the edit is judged
+            if _unjudged_refusal(item, inv) or _consent_decided(item, inv)[0]:  # refused before the edit is judged
                 continue
             _warm_facts(gate, item, args=inv["args"])
         except Exception:  # a file still arriving, a missing item: judged inside the lock as before
@@ -485,27 +484,35 @@ def _subject(inv: Mapping[str, Any], key: str) -> str:
     return item if isinstance(item, str) and item else f"response:{key}"
 
 
-def _consent_refusal(item: Mapping[str, Any], inv: Mapping[str, Any], gate: Gate | None) -> str | None:
-    """Why the gate's verdict on ``item`` forbids ``accept`` or ``edit``, or ``None``."""
+def _consent_decided(item: Mapping[str, Any], inv: Mapping[str, Any]) -> tuple[bool, str | None]:
+    """The part of :func:`_consent_refusal` decided from the stored verdict alone: ``(decided, refusal)``;
+    ``decided`` is false only when the gate must judge an ``edit``'s new args."""
     verdict = item.get("consent")
     if inv["verb"] not in ACTING_RESPONSES or not isinstance(verdict, Mapping):
-        return None
+        return True, None
     if verdict.get("setting") == "off":
-        return f"{item.get('action_class', 'its class')} is off: no agent performs it"
+        return True, f"{item.get('action_class', 'its class')} is off: no agent performs it"
     if item.get("action_request") is None:  # resubmitted with an ask only: nothing to perform (#63)
-        return None
+        return True, None
     if not consent_bound(verdict, item.get("action_request")):
-        return "the action changed since the gate routed it: route it again"
-    if inv["verb"] == "edit" and inv.get("args"):
-        if gate is None:
-            return "edited args are routed again by the gate: apply with the desk's gate"
-        edited = {**item, "action_request": {**item["action_request"], "args": inv["args"]}}
-        try:
-            again = gate.verdict(edited)
-        except ConsentError:
-            return "the gate cannot decide the edited args"
-        if again is not None and again.setting == "off":
-            return f"the edited args make it {again.action_class}, which is off"
+        return True, "the action changed since the gate routed it: route it again"
+    return not (inv["verb"] == "edit" and inv.get("args")), None
+
+
+def _consent_refusal(item: Mapping[str, Any], inv: Mapping[str, Any], gate: Gate | None) -> str | None:
+    """Why the gate's verdict on ``item`` forbids ``accept`` or ``edit``, or ``None``."""
+    decided, refusal = _consent_decided(item, inv)
+    if decided:
+        return refusal
+    if gate is None:
+        return "edited args are routed again by the gate: apply with the desk's gate"
+    edited = {**item, "action_request": {**item["action_request"], "args": inv["args"]}}
+    try:
+        again = gate.verdict(edited)
+    except ConsentError:
+        return "the gate cannot decide the edited args"
+    if again is not None and again.setting == "off":
+        return f"the edited args make it {again.action_class}, which is off"
     return None
 
 
@@ -597,6 +604,16 @@ def _apply_one(desk: Desk, inv: Mapping[str, Any], log: EventLog, now: str, gate
     raise RuntimeError(f"response {key} kept conflicting on {subject!r}")
 
 
+def _invocation_problems(inv: Mapping[str, Any], key: str) -> list[str]:
+    """Why a recorded response file (a JSON object) is not a valid response stored under ``key``; empty if it is."""
+    problems = errors(inv, "VerbInvocation")
+    if not inv.get("item"):
+        problems.append("no item")
+    if inv.get("idempotency_key") != key:
+        problems.append("its key is not its file name")
+    return problems
+
+
 def _pending(desk: Desk, log: EventLog, now: str, *, grace_s: float = UNREADABLE_GRACE_S):
     """The recorded responses not applied yet, oldest first, and the refusals of bad files.
 
@@ -615,11 +632,7 @@ def _pending(desk: Desk, log: EventLog, now: str, *, grace_s: float = UNREADABLE
         if not isinstance(inv, dict):
             inv, problems = None, ["not a JSON object"]
         else:
-            problems = errors(inv, "VerbInvocation")
-            if not inv.get("item"):
-                problems.append("no item")
-            if inv.get("idempotency_key") != key:
-                problems.append("its key is not its file name")
+            problems = _invocation_problems(inv, key)
         if not problems:
             pending.append(inv)
             continue
