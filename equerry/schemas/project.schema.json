@@ -7,7 +7,7 @@
   "$defs": {
     "Slug": {"type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$", "maxLength": 64},
     "Alias": {"type": "string", "minLength": 1, "maxLength": 80},
-    "Repo": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9._-]+$", "description": "owner/name"},
+    "Repo": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*/(?!\\.+$)[A-Za-z0-9._-]+$", "description": "owner/name; a name made only of dots is refused"},
     "Plugin": {"type": ["string", "null"], "pattern": "^[a-z0-9][a-z0-9._-]*@[a-z0-9][a-z0-9._-]*$", "description": "plugin@marketplace, or null when the repo publishes none"},
     "Status": {"enum": ["active", "paused", "done"]},
     "Name": {"type": "string", "pattern": "^[a-z0-9][a-z0-9._-]*$", "maxLength": 64},

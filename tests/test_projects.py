@@ -41,6 +41,9 @@ def test_absolute_path_refused():
     for path in ("/Users/x/proj", "~/proj", "$PP/../etc"):
         with pytest.raises(projects.ProjectError):
             projects.validate({**_entry("a"), "path": path})
+    for repo in ("owner/..", "owner/.", "owner/..."):
+        with pytest.raises(projects.ProjectError):
+            projects.validate({**_entry("a"), "repo": repo})
 
 
 def test_shell_string_in_tools_refused():
