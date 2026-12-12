@@ -991,7 +991,7 @@ def may_act(item: Mapping[str, Any], *, gate: Gate | None = None) -> tuple[bool,
 GATE_FILE = "gate.json"
 #: Written beside it once a gate has been read: from then on a missing ``gate.json`` is an
 #: error, not "no gate" (a sync conflict or a checkout must not silently stop routing).
-#: To drop the desk's gate on purpose, remove both files (and this machine's latch).
+#: To drop the desk's gate on purpose, remove both files (and this machine's latch, with its .more.json).
 GATE_LATCH = "gate.required"
 MAX_GATE_BYTES = 1 << 20
 #: The most a machine's latch may hold (the tables it keeps as floors) before it asks to be reset.
@@ -1606,7 +1606,8 @@ def _latch(root: Path, settings: Mapping[str, str], entry: Mapping[str, Any] | N
                 if looser:
                     raise GateError(f"{GATE_FILE}: the gate is looser than the one this machine latched "
                                     f"({len(looser)} classes); to accept it, remove this machine's latch "
-                                    "(equerry.consent.gate_latch_path(<desk folder>) names it)")
+                                    "(equerry.consent.gate_latch_path(<desk folder>) names it) and the .more.json file "
+                                    "beside it")
                 known = {t["sha256"] for t in kept}
                 tables = kept + [t for t in tables if t["sha256"] not in known]
                 kept_layers = held["layers"]
