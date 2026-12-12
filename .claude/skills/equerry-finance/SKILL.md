@@ -95,3 +95,5 @@ Severity: `blocker` (a missed filing with penalties, a money movement without th
 | `references/calendar.md` | the weekly tax sweep; adding a date; year-end roll-forward |
 
 Private pointers (the entities' books, the accountant of record, past tax memos) live in the instance at `<Teams>/finance/references/`, never here.
+
+**When pricing a training, or weighing an entity choice that changes how training may be funded** (in France, the micro-social regime and the CPF subcontracting exemption), read the instance's funded-training reference when the roster lists one, and cite it.
