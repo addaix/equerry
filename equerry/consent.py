@@ -1098,9 +1098,11 @@ def _latch_sources(rootdir: str | Path) -> list[Path]:
     found = [mine]
     notes = _path_notes(rootdir, mine)
     legacy = _note_of(_collapsed(rootdir), mine)
-    if legacy not in notes and not os.path.lexists(notes[0]) and not _own_note(legacy, _collapsed(rootdir)):
+    if legacy not in notes and not os.path.lexists(notes[0]):
         # a spelling with ``..`` not read since #99 changed its key: its note may still be under
-        # the collapsed key, so read that too until it has a note of its own
+        # the collapsed key, so read that too until it has a note of its own. That note cannot be
+        # told from the own note of a folder now at the collapsed path, so it holds either way
+        # (an extra hold on the spelling's first read, never a looser gate)
         notes.append(legacy)
     for note in notes:
         try:
@@ -1125,16 +1127,6 @@ def _latch_sources(rootdir: str | Path) -> list[Path]:
             found.append(mine.with_name(before) if _LATCH_NAME.fullmatch(before) else note)
     return [p for p in dict.fromkeys(found) if p.exists() or p.is_symlink()]
 
-
-
-def _own_note(note: Path, path: str) -> bool:
-    """Whether ``note`` names the latch of the folder now at ``path``: then it is that folder's
-    own note, not one an earlier version kept there for a ``..`` spelling (#99). When it cannot
-    be told, it is not."""
-    try:
-        return note.read_text(encoding="utf-8").split("\n", 1)[0].strip() == gate_latch_path(path).name
-    except (OSError, ValueError):
-        return False
 
 
 def loosest(table: Table, *, floor: Table | None = None,

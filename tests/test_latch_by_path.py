@@ -434,8 +434,10 @@ def test_a_dotdot_spelling_is_its_own_and_never_shares_a_note_with_the_desk_besi
     reached = _desk(tmp_path / "b" / "desk")  # where link/../desk really is: an unrelated, looser desk
     dotdot = tmp_path / "a" / "link" / ".." / "desk"
     assert _spellings(dotdot) == [str(dotdot), str(reached)]
-    assert desk_gate(dotdot) is not None  # not held by the desk beside the link, whose own note is at the collapsed path
-    assert desk_gate(reached) is not None  # nor did that desk's latch move into this one
+    with pytest.raises(GateError, match="looser"):
+        desk_gate(dotdot)  # its first read: the collapsed key is read too (an earlier version's note looks the same)
+    gate_latch_path(reached).unlink()  # the reset
+    assert desk_gate(dotdot) is not None  # from now on, not held by the desk beside the link
     (reached / GATE_FILE).write_text(json.dumps({"table": "default", "layers": {"host": {"publish": "off"}}}))
     desk_gate(dotdot)
     reached.rename(tmp_path / "aside")
@@ -486,6 +488,25 @@ def test_a_dotdot_spellings_note_from_an_earlier_version_still_holds_after_a_ret
     latch = gate_latch_path(held)
     collapsed = os.path.abspath(written)  # where earlier versions kept the note of this spelling
     _note_of(collapsed, latch).write_text(f"{latch.name}\n{collapsed}\n")
+    _desk(tmp_path / "z" / "desk")  # looser
+    (tmp_path / "hop").unlink()
+    (tmp_path / "hop").symlink_to(tmp_path / "z" / "y", target_is_directory=True)
+    with pytest.raises(GateError, match="looser"):
+        desk_gate(written)
+
+
+def test_an_earlier_versions_note_that_looks_like_the_collapsed_folders_own_still_holds(tmp_path):
+    from equerry.consent import _note_of
+
+    (tmp_path / "inner").mkdir()
+    (tmp_path / "z" / "y").mkdir(parents=True)
+    folder = _desk(tmp_path / "desk", "off")
+    (tmp_path / "hop").symlink_to(tmp_path / "inner", target_is_directory=True)
+    written = tmp_path / "hop" / ".." / "desk"  # reaches tmp/desk, its own collapsed path
+    desk_gate(folder)
+    latch = gate_latch_path(folder)
+    for spelling in (os.path.abspath(written), os.path.realpath(written)):  # what an earlier version left
+        _note_of(spelling, latch).write_text(f"{latch.name}\n{spelling}\n")
     _desk(tmp_path / "z" / "desk")  # looser
     (tmp_path / "hop").unlink()
     (tmp_path / "hop").symlink_to(tmp_path / "z" / "y", target_is_directory=True)
