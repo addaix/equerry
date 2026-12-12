@@ -640,6 +640,8 @@ def _apply_one(desk: Desk, inv: Mapping[str, Any], log: EventLog, now: str,
         except KeyError:
             item, version = None, None
         last = (item or {}).get("last_response") or {}
+        if last.get("after") == key and key:  # applied before a crash, and another answer since: done
+            return [], {}
         if last.get("key") == key:  # applied before a crash: write its events again (they dedupe)
             events = _response_events(inv, subject, last.get("from", item["state"]), item, log, now)
             log.extend(events)

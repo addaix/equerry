@@ -832,3 +832,34 @@ def test_a_replay_after_a_crash_keeps_the_answer_it_replaced(desk):
     mark.unlink()  # a crash between the item write and the mark
     apply(desk, machine="m1", now=NOW, gate=None)
     assert json.loads(mark.read_text()) == {"at": NOW, "after": first["key"]}
+
+
+def test_the_walk_reads_each_applied_mark_once_per_apply(desk, monkeypatch):
+    from equerry import verbs
+
+    item = _raise(desk)["item"]
+    keys = [respond(desk, _answer(item, "respond", text="Wait."), machine="m1", now=NOW, gate=None)["key"]]
+    for n in range(3):
+        again = _raise(desk, ask=f"Approve the merge now ({n}).")["item"]
+        keys.append(respond(desk, _answer(again, "respond", text=f"Not yet {n}."), machine="m1", now=NOW, gate=None)["key"])
+    for key in keys[:3]:  # three late expectations on one chain
+        (desk.rootdir / "expectations" / f"{key}.json").write_text(json.dumps({**EXPECT, "item": item["id"]}))
+    read, real = [], verbs._applied
+    monkeypatch.setattr(verbs, "_applied", lambda desk, key: read.append(key) or real(desk, key))
+    apply(desk, machine="m1", now=NOW, gate=None)
+    assert len(read) == len(set(read))  # each mark read once, whatever the number of expectations
+    settled = desk.rootdir / "expectations-settled"
+    assert all(json.loads((settled / f"{k}.json").read_text()) == {"settled": "superseded"} for k in keys[:3])
+
+
+def test_an_answer_redone_after_a_crash_and_another_answer_is_not_applied_twice(desk):
+    item = _raise(desk)["item"]
+    respond(desk, _answer(item, "later", until="2026-11-11T06:00:00Z"), machine="m1", now=NOW, gate=None)
+    crashed = respond(desk, _answer(item, "later", until="2026-11-12T06:00:00Z", at="2026-11-10T06:00:00Z"),
+                      machine="m1", now=NOW, gate=None)
+    (desk.rootdir / "applied" / f"{crashed['key']}.json").unlink()  # a crash before its mark
+    newer = respond(desk, _answer(item, "later", until="2026-11-13T06:00:00Z", at="2026-11-10T05:59:00Z"),
+                    machine="m1", now=NOW, gate=None)  # answered earlier: applied before the crashed one is redone
+    assert desk.items[item["id"]]["last_response"]["key"] == newer["key"]
+    assert desk.items[item["id"]]["remind_at"] == "2026-11-13T06:00:00Z"  # the crashed one did not win again
+    assert desk.applied[newer["key"]]["after"] == crashed["key"]

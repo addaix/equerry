@@ -43,7 +43,7 @@ Writers: **raiser** (the producer that submitted it), **store** (the desk's writ
 | `remind_at` | date-time | no | verb (`later`), tick (clears it) | `2026-11-16T05:00:00Z` |
 | `reminder` | `{intent, verbatim, trigger, channel, done_when, echo, snoozes}` | no | the bosun (as raiser, `raised_by: secretary`) | see "A reminder" below |
 | `attention` | `{seen_at, seen_revision, shown_count}` | no | surfaces, via the store | the shown-ledger, per revision |
-| `last_response` | `{type, by, at, surface, revision}` | no | store, from a verb | a copy for snapshots; the events are the record |
+| `last_response` | `{type, by, at, surface, revision, key?, from?, after?}` | no | store, from a verb | a copy for snapshots; the events are the record. `key`, `from` and `after` (the answer it replaced) let the writer of record redo an answer after a crash; `after` is new in this version, and an older version refuses an item that carries it, so upgrading the writer of record is one-way |
 | `expectation` | `{text, check_at, key, revision, by, at, outcome?: {text, met, by, at}}` | no | store only: from a response's `expect`, `outcome` from `record_outcome` | what the latest decision's decider expected, compared with the result later (below); a raiser's value is dropped |
 | `created`, `updated` | date-time (UTC) | yes | store | `2026-11-09T14:03:00Z` |
 | `ext` | `{<source>: {…}}` | no | adapter | `ext.openloops.pattern`; nothing equerry reads |

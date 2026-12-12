@@ -439,6 +439,25 @@ class ResponseExpectation(TypedDict):
     check_at: str
 
 
+class Expect(TypedDict):
+    text: str
+    check_at: str
+
+
+class RespondRequest(TypedDict):
+    item: str
+    verb: ResponseType
+    revision: int
+    args: NotRequired[Dict[str, Any]]
+    text: NotRequired[str]
+    until: NotRequired[str]
+    by: str
+    surface: Surface
+    at: NotRequired[str]
+    idempotency_key: NotRequired[str]
+    expect: NotRequired[Expect]
+
+
 class ConfidenceBasis(TypedDict):
     margin: NotRequired[Confidence]
     flips_if: NotRequired[str]
@@ -464,6 +483,7 @@ LastResponse = TypedDict(
         'revision': int,
         'key': NotRequired[str],
         'from': NotRequired[State],
+        'after': NotRequired[Optional[str]],
     },
 )
 
