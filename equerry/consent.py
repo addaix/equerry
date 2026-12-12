@@ -1051,7 +1051,22 @@ def _spellings(rootdir: str | Path) -> list[str]:
     """The desk's path as written, and resolved (so that swapping the folder for a link to a
     fresh one does not shake the latch off)."""
     root = Path(rootdir).expanduser()
-    return list(dict.fromkeys((os.path.abspath(root), os.path.realpath(root))))
+    return list(dict.fromkeys((_as_written(root), os.path.realpath(root))))
+
+
+def _as_written(root: Path) -> str:
+    """``root`` made absolute as written. ``abspath`` collapses ``..`` lexically, so
+    ``link/../desk`` would be kept under the ``desk`` beside the link, an unrelated folder,
+    and the two desks would share a note (#99); a path with ``..`` is kept with its ``..``
+    instead, so it stays its own spelling and still holds when a link in it is swapped."""
+    if os.pardir in root.parts:
+        return str(root.absolute())
+    return os.path.abspath(root)
+
+
+def _collapsed(rootdir: str | Path) -> str:
+    """The key a path with ``..`` had before #99: its lexical ``abspath``."""
+    return os.path.abspath(Path(rootdir).expanduser())
 
 
 def _note_of(spelling: str, latch: Path) -> Path:
@@ -1065,16 +1080,8 @@ def _path_notes(rootdir: str | Path, latch: Path) -> list[Path]:
     return [_note_of(p, latch) for p in _spellings(rootdir)]
 
 
-def _note_name(text: str) -> str:
-    return text.split("\n", 1)[0].strip()
-
-
-def _note_spelling(note: Path) -> str | None:
-    """The spelling a note says it is kept under, when its file name agrees; else ``None``."""
-    try:
-        lines = note.read_text(encoding="utf-8").split("\n")
-    except (OSError, ValueError):
-        return None
+def _note_spelling(note: Path, lines: Sequence[str]) -> str | None:
+    """The spelling a note (read as ``lines``) says it is kept under, when its file name agrees; else ``None``."""
     spelling = lines[1] if len(lines) > 1 else ""
     return spelling if spelling and _note_of(spelling, note) == note else None
 
@@ -1089,10 +1096,20 @@ def _latch_sources(rootdir: str | Path) -> list[Path]:
     as a latch fails closed)."""
     mine = gate_latch_path(rootdir)
     found = [mine]
-    for note in _path_notes(rootdir, mine):
+    notes = _path_notes(rootdir, mine)
+    legacy = _note_of(_collapsed(rootdir), mine)
+    if legacy not in notes and not os.path.lexists(notes[0]):
+        # a spelling with ``..`` not read since #99 changed its key: its note may still be under
+        # the collapsed key, so read that too until it has a note of its own. That note cannot be
+        # told from the own note of a folder now at the collapsed path, so it holds either way
+        # (an extra hold on the spelling's first read, never a looser gate)
+        notes.append(legacy)
+    for note in notes:
         try:
             lines = note.read_text(encoding="utf-8").split("\n")
         except FileNotFoundError:
+            if note.is_symlink():  # a dangling link: damage
+                found.append(note)
             continue
         except (OSError, ValueError):  # unreadable, a directory, not UTF-8: damage
             found.append(note)
@@ -1546,11 +1563,19 @@ def _take_over(root: Path, mine: Path) -> dict[str, Any] | None:
     return held
 
 
+def _notes_lock(gates: Path) -> Any:
+    """The lock every read-check-replace of the path notes in ``gates`` holds, so two folders
+    taking over one earlier latch never both rewrite a shared note from a stale read (#99).
+    It is taken inside a latch's own lock, never around one."""
+    return file_lock(gates / "notes")
+
+
 def _note(root: Path, mine: Path) -> None:
-    for spelling in _spellings(root):
-        note = _note_of(spelling, mine)
-        if not note.exists() or note.read_text(encoding="utf-8").split("\n")[:2] != [mine.name, spelling]:
-            _replace(note, f"{mine.name}\n{spelling}\n")
+    with _notes_lock(mine.parent):
+        for spelling in _spellings(root):
+            note = _note_of(spelling, mine)
+            if not note.exists() or note.read_text(encoding="utf-8").split("\n")[:2] != [mine.name, spelling]:
+                _replace(note, f"{mine.name}\n{spelling}\n")
 
 
 def _redirect(root: Path, mine: Path, taken: set[str]) -> None:
@@ -1558,23 +1583,44 @@ def _redirect(root: Path, mine: Path, taken: set[str]) -> None:
     reaches this same folder now: so a spelling not used in this call (a link, the real path)
     no longer brings the earlier latch back once ``mine`` is removed (#88). A note kept under
     a path that is now another folder (a moved one, still held by its own latch) is left
-    alone, and so is an older note that does not say its spelling. A redirected note keeps the
-    name it held, which still holds its path if that path comes to hold another folder (a link
-    retargeted) after ``mine`` is reset."""
-    for note in mine.parent.glob("path-*.at"):
-        try:
-            name = _note_name(note.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        if name not in taken:
-            continue
-        spelling = _note_spelling(note)
-        try:
-            same = spelling is not None and os.path.samefile(spelling, root)
-        except OSError:
-            same = False
-        if same:
-            _replace(note, f"{mine.name}\n{spelling}\n{name}\n")
+    alone, and so is an older note that does not say its spelling (it holds the earlier latch
+    once more after a reset, and is rewritten the next time its spelling is read). A redirected
+    note keeps the name it held, which still holds its path if that path comes to hold another
+    folder (a link retargeted) after ``mine`` is reset. Notes that can hold nothing again
+    (:func:`_inert`) are removed on the way. Every note is read and replaced under
+    :func:`_notes_lock`."""
+    with _notes_lock(mine.parent):
+        for note in sorted(mine.parent.glob("path-*.at")):
+            try:
+                lines = note.read_text(encoding="utf-8").split("\n")
+            except (OSError, ValueError):
+                continue
+            name, spelling = lines[0].strip(), _note_spelling(note, lines)
+            if name not in taken:
+                if _inert(note, lines, spelling):
+                    try:
+                        note.unlink(missing_ok=True)
+                    except OSError:
+                        pass  # pruning is housekeeping: it never stops a take-over
+                continue
+            try:
+                same = spelling is not None and os.path.samefile(spelling, root)
+            except OSError:
+                same = False
+            if same:
+                _replace(note, f"{mine.name}\n{spelling}\n{name}\n")
+
+
+def _inert(note: Path, lines: Sequence[str], spelling: str | None) -> bool:
+    """Whether a note can never hold anything again: every latch it names (its own, and the one
+    it held before a redirect) is gone, and nothing is at its path. A note that is damage, or
+    that does not say its spelling, is kept: :func:`_latch_sources` reads either as a hold."""
+    if spelling is None or os.path.lexists(spelling):
+        return False
+    names = [lines[0].strip()] + ([lines[2].strip()] if len(lines) > 2 and lines[2].strip() else [])
+    if not all(_LATCH_NAME.fullmatch(n) for n in names):
+        return False
+    return not any(note.with_name(n).exists() or note.with_name(n).is_symlink() for n in names)
 
 
 def _latch(root: Path, settings: Mapping[str, str], entry: Mapping[str, Any] | None,
