@@ -434,10 +434,8 @@ def test_a_dotdot_spelling_is_its_own_and_never_shares_a_note_with_the_desk_besi
     reached = _desk(tmp_path / "b" / "desk")  # where link/../desk really is: an unrelated, looser desk
     dotdot = tmp_path / "a" / "link" / ".." / "desk"
     assert _spellings(dotdot) == [str(dotdot), str(reached)]
-    with pytest.raises(GateError, match="looser"):
-        desk_gate(dotdot)  # before its first read, the collapsed key (as earlier versions kept it) holds, once
-    gate_latch_path(reached).unlink()  # the reset
-    assert desk_gate(dotdot) is not None  # from now on, not held by the desk beside the link
+    assert desk_gate(dotdot) is not None  # not held by the desk beside the link, whose own note is at the collapsed path
+    assert desk_gate(reached) is not None  # nor did that desk's latch move into this one
     (reached / GATE_FILE).write_text(json.dumps({"table": "default", "layers": {"host": {"publish": "off"}}}))
     desk_gate(dotdot)
     reached.rename(tmp_path / "aside")
@@ -474,6 +472,36 @@ def test_a_dotdot_spelling_stays_held_when_a_link_in_it_is_retargeted(tmp_path):
     (tmp_path / "hop").symlink_to(tmp_path / "z" / "y", target_is_directory=True)
     with pytest.raises(GateError, match="looser"):
         desk_gate(written)
+
+
+def test_a_dotdot_spellings_note_from_an_earlier_version_still_holds_after_a_retarget(tmp_path):
+    from equerry.consent import _note_of
+
+    (tmp_path / "x" / "y").mkdir(parents=True)
+    (tmp_path / "z" / "y").mkdir(parents=True)
+    held = _desk(tmp_path / "x" / "desk", "off")
+    (tmp_path / "hop").symlink_to(tmp_path / "x" / "y", target_is_directory=True)
+    written = tmp_path / "hop" / ".." / "desk"
+    desk_gate(held)
+    latch = gate_latch_path(held)
+    collapsed = os.path.abspath(written)  # where earlier versions kept the note of this spelling
+    _note_of(collapsed, latch).write_text(f"{latch.name}\n{collapsed}\n")
+    _desk(tmp_path / "z" / "desk")  # looser
+    (tmp_path / "hop").unlink()
+    (tmp_path / "hop").symlink_to(tmp_path / "z" / "y", target_is_directory=True)
+    with pytest.raises(GateError, match="looser"):
+        desk_gate(written)
+
+
+def test_a_dangling_link_as_a_note_is_damage(tmp_path):
+    root = _desk(tmp_path / "desk", "off")
+    desk_gate(root)
+    note = _note_of(root)
+    note.unlink()
+    note.symlink_to(tmp_path / "nowhere")
+    _recreate(tmp_path, root)
+    with pytest.raises(GateError):
+        desk_gate(root)
 
 
 def test_an_absolute_desk_path_needs_no_working_folder(tmp_path, monkeypatch):
