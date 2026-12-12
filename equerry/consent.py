@@ -834,9 +834,10 @@ class Gate:
     #: ``letter:<team>`` layer to an item labelled ``team:<team>``; ``None`` when the gate reads no letters
     #: (then such labels are ignored). With letters, a label naming no team's letter is an error.
     letters: Mapping[str, Sequence[Mapping[str, Any]]] | None = None
-    #: Teams whose letter this gate could not read or validate: their items are judged ``off`` for every class,
-    #: cited as ``letter:<team>:unreadable``, so one broken letter never stops the desk.
-    unreadable: frozenset[str] = frozenset()
+    #: Teams whose letter this gate could not read or validate, each with the reason (the fault, never the letter's
+    #: text): their items are judged ``off`` for every class, cited as ``letter:<team>:unreadable``, so one broken
+    #: letter never stops the desk. ``equerry gate-check`` shows the reasons.
+    unreadable: Mapping[str, str] = MappingProxyType({})
     #: Whether the shipped table, as a floor, is judged with the facts too (default) or without any: a desk's
     #: gate reads them, so a fact can never widen a verdict past what the shipped table gives with none (#44).
     floor_facts: bool = True
@@ -996,6 +997,13 @@ MAX_GATE_BYTES = 1 << 20
 #: The most a machine's latch may hold (the tables it keeps as floors) before it asks to be reset.
 MAX_LATCH_BYTES = 8 << 20  # the gate file and its table: a megabyte is far more than either needs
 _GATE_KEYS = frozenset({"table", "layers", "writer", "forge_targets", "teams"})
+#: The keys a latch holds. One this version does not know is refused, never ignored: a reader that ignored a key
+#: and rewrote the latch without it would drop what a newer version held (#101).
+_LATCH_KEYS = frozenset({"loosest", "tables", "layers", "letters"})
+#: The keys of the latch's sibling file (:func:`_more_path`): what was added to the latch after its first version
+#: (``layers`` in #82, ``letters`` in #100), written there as well, since an equerry from before an addition
+#: rewrites the latch without it but never touches the sibling. Later additions go here only.
+_MORE_KEYS = frozenset({"layers", "letters"})
 #: The label that names the team an item was raised under: ``team:<team>``.
 TEAM_LABEL = "team:"
 #: A team's folder name (and so its ``team:`` label).
@@ -1206,7 +1214,7 @@ def desk_gate(rootdir: str | Path) -> Gate | None:
         checked.append((str(name), normal))
     shipped = default_table()
     layer_entries = [{"name": name, "data": json.loads(_canonical(mapping))} for name, mapping in checked]
-    teams, unreadable = _team_letters(root, data["teams"]) if "teams" in data else (None, frozenset())
+    teams, unreadable = _team_letters(root, data["teams"]) if "teams" in data else (None, {})
     letter_entries = [{"team": t, "data": dict(m)} for t, m in (teams or {}).items()]  # {} too: a team once read stays known
     latched, kept_layers, kept_letters = _latch(root, loosest(table, floor=shipped, layers=checked), table_entry,
                                                 layer_entries, letter_entries)
@@ -1218,7 +1226,7 @@ def desk_gate(rootdir: str | Path) -> Gate | None:
         for entry in kept_letters:
             letters.setdefault(entry["team"], []).append(entry["data"])
     return Gate(table=table, layers=tuple(checked), floor=tuple(floors), writer=writer, held_layers=held, facts=facts,
-                floor_facts=False, letters=letters, unreadable=unreadable)
+                floor_facts=False, letters=letters, unreadable=MappingProxyType(dict(sorted(unreadable.items()))))
 
 
 def _frontmatter_of(text: str, what: str) -> dict[str, Any]:
@@ -1262,10 +1270,10 @@ def _stray_consent(value: Any, *, top: bool = False) -> bool:
     return False
 
 
-def _team_letters(root: Path, ref: Any) -> tuple[dict[str, dict[str, str]], frozenset[str]]:
+def _team_letters(root: Path, ref: Any) -> tuple[dict[str, dict[str, str]], dict[str, str]]:
     """Each team's ``consent:`` narrowing (``{}`` for a letter with none), read from the YAML frontmatter of
-    ``<teams>/<team>/engagement.md``, and the teams whose letter cannot be read or validated (their items are
-    judged ``off``: one team's broken letter never stops the desk); ``ref`` is the teams folder, relative to the
+    ``<teams>/<team>/engagement.md``, and the teams whose letter cannot be read or validated, each with the reason
+    (their items are judged ``off``: one team's broken letter never stops the desk); ``ref`` is the teams folder, relative to the
     desk unless absolute, and one that cannot be listed is a :class:`GateError`. A folder with no
     ``engagement.md`` is not a team."""
     if not isinstance(ref, str) or not ref:
@@ -1277,18 +1285,18 @@ def _team_letters(root: Path, ref: Any) -> tuple[dict[str, dict[str, str]], froz
     except OSError as exc:
         raise GateError(f"{GATE_FILE}: its teams folder cannot be read ({type(exc).__name__})") from None
     letters: dict[str, dict[str, str]] = {}
-    unreadable: set[str] = set()
+    unreadable: dict[str, str] = {}
     for child in children:
         if not _TEAM_NAME.fullmatch(child.name):
             continue
         try:
             found = _letter_of(child)
-        except GateError:
-            unreadable.add(child.name)
+        except GateError as exc:
+            unreadable[child.name] = str(exc).removeprefix(f"{GATE_FILE}: ")
             continue
         if found is not None:
             letters[child.name] = found
-    return letters, frozenset(unreadable)
+    return letters, unreadable
 
 
 def _letter_of(child: Path) -> dict[str, str] | None:
@@ -1344,38 +1352,67 @@ def _from_home(path: Path) -> str:
         return str(path)
 
 
-def _held_latch(path: Path) -> dict[str, Any]:
-    """This machine's latch, checked whole: ``{"loosest": {class: setting}, "tables":
-    [{"sha256": text, "data": {...}, ...}]}``. Anything else (empty, not UTF-8, not JSON, a
-    directory, a dangling link, an unknown setting, a malformed entry) is a
-    :class:`GateError` that says how to start again: it never fails open. ``layers`` (optional, as older latches have
-    none) is ``[{"name": text, "data": {class: setting}}]``; ``letters`` (optional too) is
-    ``[{"team": text, "data": {class: setting}}]``."""
-    # it may be an earlier folder's latch or a note; named from ~, so the message carries no user name
-    reset = f"{_RESET}, or the damaged file itself: {_from_home(path)}"
+def _valid_layers(value: Any) -> bool:
+    return isinstance(value, list) and all(
+        isinstance(e, dict) and isinstance(e.get("name"), str) and isinstance(e.get("data"), dict)
+        and all(c in action_classes() and v in SETTINGS for c, v in e["data"].items()) for e in value)
+
+
+def _valid_letters(value: Any) -> bool:
+    return isinstance(value, list) and all(
+        isinstance(e, dict) and isinstance(e.get("team"), str) and _TEAM_NAME.fullmatch(e["team"])
+        and isinstance(e.get("data"), dict)
+        and all(c in action_classes() and v in SETTINGS for c, v in e["data"].items()) for e in value)
+
+
+def _more_path(latch: Path) -> Path:
+    """The latch's sibling file, which holds what equerry versions older than an addition would drop (#101)."""
+    return latch.with_name(f"{latch.name.removesuffix('.json')}.more.json")
+
+
+def _read_json(path: Path, reset: str) -> Any:
     try:
-        held = json.loads(_text(_read_small(path, "this machine's latch", limit=MAX_LATCH_BYTES), "this machine's latch"))
+        return json.loads(_text(_read_small(path, "this machine's latch", limit=MAX_LATCH_BYTES), "this machine's latch"))
     except GateError as exc:
         raise GateError(f"{exc}; {reset}") from None
     except (ValueError, RecursionError):
         raise GateError(f"{GATE_FILE}: this machine's latch is unreadable; {reset}") from None
-    loose = held.get("loosest") if isinstance(held, dict) else None
-    tables = held.get("tables", []) if isinstance(held, dict) else None
-    layers = held.get("layers", []) if isinstance(held, dict) else None
-    letters = held.get("letters", []) if isinstance(held, dict) else None
-    if not (isinstance(letters, list)
-            and all(isinstance(e, dict) and isinstance(e.get("team"), str) and _TEAM_NAME.fullmatch(e["team"])
-                    and isinstance(e.get("data"), dict)
-                    and all(c in action_classes() and v in SETTINGS for c, v in e["data"].items()) for e in letters)
-            and isinstance(layers, list)
-            and all(isinstance(e, dict) and isinstance(e.get("name"), str) and isinstance(e.get("data"), dict)
-                    and all(c in action_classes() and v in SETTINGS for c, v in e["data"].items()) for e in layers)
+
+
+def _held_latch(path: Path) -> dict[str, Any]:
+    """This machine's latch, checked whole: ``{"loosest": {class: setting}, "tables":
+    [{"sha256": text, "data": {...}, ...}]}``. Anything else (empty, not UTF-8, not JSON, a
+    directory, a dangling link, an unknown setting, a malformed entry, a key this version does not know) is a
+    :class:`GateError` that says how to start again: it never fails open. ``layers`` (optional, as older latches have
+    none) is ``[{"name": text, "data": {class: setting}}]``; ``letters`` (optional too) is
+    ``[{"team": text, "data": {class: setting}}]``. Both are also read from the latch's sibling file
+    (:func:`_more_path`), when there is one, and joined to the latch's own: an older equerry that rewrote the latch
+    without them leaves them there."""
+    # it may be an earlier folder's latch or a note; named from ~, so the message carries no user name
+    reset = f"{_RESET}, or the damaged file itself: {_from_home(path)}"
+    held = _read_json(path, reset)
+    if not isinstance(held, dict) or set(held) - _LATCH_KEYS:
+        raise GateError(f"{GATE_FILE}: this machine's latch is unreadable (or written by a newer equerry); {reset}")
+    loose, tables = held.get("loosest"), held.get("tables", [])
+    layers, letters = held.get("layers", []), held.get("letters", [])
+    if not (_valid_letters(letters) and _valid_layers(layers)
             and isinstance(loose, dict) and all(isinstance(c, str) and v in SETTINGS for c, v in loose.items())
             and isinstance(tables, list)
             and all(isinstance(t, dict) and isinstance(t.get("sha256"), str) and isinstance(t.get("data"), dict)
                     for t in tables)):
         raise GateError(f"{GATE_FILE}: this machine's latch is unreadable; {reset}")
-    return held
+    more = _more_path(path)
+    if _LATCH_NAME.fullmatch(path.name) and (more.exists() or more.is_symlink()):
+        reset_more = f"{_RESET}, or the damaged file itself: {_from_home(more)}"
+        extra = _read_json(more, reset_more)
+        if not (isinstance(extra, dict) and not set(extra) - _MORE_KEYS
+                and _valid_layers(extra.get("layers", [])) and _valid_letters(extra.get("letters", []))):
+            raise GateError(f"{GATE_FILE}: this machine's latch is unreadable (or written by a newer equerry); "
+                            f"{reset_more}")
+        seen = {(e["name"], _canonical(e["data"])) for e in layers}
+        layers = layers + [e for e in extra.get("layers", []) if (e["name"], _canonical(e["data"])) not in seen]
+        letters = _per_team([*letters, *extra.get("letters", [])])
+    return {**held, "layers": layers, "letters": letters}
 
 
 def _latched_table(entry: Any) -> Table:
@@ -1469,6 +1506,21 @@ def _replace(path: Path, text: str) -> None:
         tmp.unlink(missing_ok=True)
 
 
+def _write_latch(mine: Path, loose: Mapping[str, str], tables: list[Any], layers: list[Any],
+                 letters: Sequence[Any]) -> None:
+    """Write the latch and its sibling file (:func:`_more_path`), each only when its text changes. The sibling
+    goes first: a write stopped between the two leaves the old latch and a sibling holding as much or more."""
+    text = _latch_text(loose, tables, layers, letters)
+    more = json.dumps({"layers": list(layers), "letters": list(letters)}, sort_keys=True, ensure_ascii=False) + "\n"
+    for path, new in ((_more_path(mine), more), (mine, text)):
+        try:
+            same = stat.S_ISREG(path.lstat().st_mode) and path.read_text(encoding="utf-8") == new
+        except (OSError, ValueError):
+            same = False
+        if not same:
+            _replace(path, new)
+
+
 def _latch_text(loose: Mapping[str, str], tables: list[Any], layers: list[Any], letters: Sequence[Any] = ()) -> str:
     text = json.dumps({"loosest": dict(sorted(loose.items())), "tables": tables, "layers": layers,
                        "letters": list(letters)}, sort_keys=True, ensure_ascii=False) + "\n"
@@ -1486,7 +1538,7 @@ def _take_over(root: Path, mine: Path) -> dict[str, Any] | None:
         return None
     held = _together([_held_latch(path) for path in sources])
     if sources != [mine]:
-        _replace(mine, _latch_text(held["loosest"], held["tables"], held["layers"], held["letters"]))
+        _write_latch(mine, held["loosest"], held["tables"], held["layers"], held["letters"])
         _redirect(root, mine, {p.name for p in sources if p != mine})
     _note(root, mine)
     return held
@@ -1544,7 +1596,7 @@ def _latch(root: Path, settings: Mapping[str, str], entry: Mapping[str, Any] | N
             held = _take_over(root, mine)
             if held is None:
                 letters = _per_team(letters)
-                _replace(mine, _latch_text(settings, tables, layers, letters))
+                _write_latch(mine, settings, tables, layers, letters)
                 _note(root, mine)
             else:
                 before, kept = held["loosest"], held["tables"]
@@ -1560,9 +1612,7 @@ def _latch(root: Path, settings: Mapping[str, str], entry: Mapping[str, Any] | N
                 layers = kept_layers + [e for e in layers if (e["name"], _canonical(e["data"])) not in seen]
                 kept_letters = held["letters"]
                 letters = _per_team([*kept_letters, *letters])
-                if (before != dict(settings) or len(tables) != len(kept) or len(layers) != len(kept_layers)
-                        or letters != kept_letters):  # stricter, or new
-                    _replace(mine, _latch_text(settings, tables, layers, letters))
+                _write_latch(mine, settings, tables, layers, letters)  # writes only what is stricter or new
         latch = root / GATE_LATCH
         if not latch.exists():
             latch.write_text("This desk routes with gate.json; remove both files to drop the gate.\n", encoding="utf-8")

@@ -220,6 +220,23 @@ def team_roster(root: str = ".", *, team: str = "") -> list[dict[str, Any]]:
     return teams.roster(root, team=team)
 
 
+def gate_check(*, rootdir: str = "") -> dict[str, Any]:
+    """The desk's gate as this machine reads it, for a person checking why items are held: whether there is one,
+    its writer of record, the teams with a letter, each team whose letter cannot be read with the reason (their
+    items are judged off), and the layers this machine's latch keeps from earlier gates. Reading the gate latches
+    it, as every verb does. A gate that cannot be used: ``{"ok": False, "error": ...}``, naming the fault."""
+    if not _has_desk(rootdir):
+        return {"ok": False, "error": _NO_DESK}
+    try:
+        _, gate = _desk_and_gate(rootdir)
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}
+    if gate is None:
+        return {"ok": True, "gate": False}
+    return {"ok": True, "gate": True, "writer": gate.writer, "teams": sorted(gate.letters or {}),
+            "unreadable": dict(gate.unreadable), "held_layers": [name for name, _ in gate.held_layers]}
+
+
 def attempt(item_id: str, *, by: str, rootdir: str = "", machine: str = "") -> dict[str, Any]:
     """Claim an item's action before performing it: ``{ok, reason, action, before}``
     (``before``: earlier handouts of the same action on this item, to check before acting again). Perform
@@ -229,4 +246,5 @@ def attempt(item_id: str, *, by: str, rootdir: str = "", machine: str = "") -> d
     out = verbs.attempt(desk, item_id, by=by, gate=gate, machine=machine or None)
     return {"ok": out["ok"], "reason": out["reason"], "action": out["action"], "before": out["before"]}
 
-TOOLS = [validate_file, kinds, list_items, get_item, submit, record, apply, respond, attempt, decision_stats, team_log, team_roster, consent_decide]
+TOOLS = [validate_file, kinds, list_items, get_item, submit, record, apply, respond, attempt, decision_stats, team_log, team_roster, consent_decide,
+         gate_check]
