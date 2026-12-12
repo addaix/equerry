@@ -620,6 +620,24 @@
             "one_way",
             "unknown"
           ]
+        },
+        "action_request": {
+          "description": "What choosing this option would hand to an agent, when it is an action: the gate routes the item by the strictest of its own action_request and its options' (an agent performs only the item's action_request until a response can name the option chosen).",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "action"
+          ],
+          "properties": {
+            "action": {
+              "type": "string",
+              "description": "A verb the acting session understands: merge_pr, admit_primitive, send_message ...",
+              "minLength": 1
+            },
+            "args": {
+              "type": "object"
+            }
+          }
         }
       }
     },
@@ -1768,6 +1786,10 @@
         "args_sha256": {
           "type": "string",
           "description": "On an item: sha256 of the canonical JSON of the action's args, first 32 hex digits (equerry.consent.binding). accept and edit are refused when the item's action_request no longer matches."
+        },
+        "options_sha256": {
+          "type": "string",
+          "description": "On an item whose options name actions: sha256 of the canonical JSON of their actions and args, in order, first 32 hex digits (equerry.consent.options_binding). accept and edit are refused when an option's action_request no longer matches."
         }
       },
       "description": "The consent table's verdict on an action: its setting, where the setting came from, and the classification rule."

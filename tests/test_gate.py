@@ -243,3 +243,177 @@ def test_an_item_resubmitted_without_its_action_can_be_accepted(desk):
     off = _submit(desk, None, key="off")["item"]
     [event] = respond(desk, _answer(off), machine="m1", now=NOW)["events"]
     assert event["data"]["reason"] == "off_by_consent"
+
+
+def _options(*actions):
+    """A decision whose options each name an action (``None``: a plain option, with no action)."""
+    options = [f"plain {i}" if a is None else {"id": f"o{i}", "label": f"Option {i}", "action_request": {"action": a, "args": {}}}
+               for i, a in enumerate(actions)]
+    return {"question": "Which one?", "options": options}
+
+
+def test_an_item_is_routed_by_its_strictest_option(desk):
+    item = _submit(desk, "open_pr", gate=Gate(), decision=_options(None, "open_pr", "set_secret"))["item"]
+    assert equerry.is_valid(item, "Item")
+    assert (item["consent"]["setting"], item["action_class"]) == ("off", "secret_or_account_change")
+    assert item["consent"]["action"] == "open_pr"  # bound to the item's own action, the one an agent performs
+    assert "accept" not in item["allowed_responses"]
+    [event] = respond(desk, _answer(item), machine="m1", now=NOW, gate=Gate())["events"]
+    assert event["data"]["reason"] == "off_by_consent"
+
+
+def test_options_with_actions_route_an_item_that_has_none_of_its_own(desk):
+    out = _submit(desk, None, gate=Gate(), decision=_options("set_secret"))
+    item = out["item"]
+    assert equerry.is_valid(item, "Item") and "routed" in _types(out["events"])
+    assert (item["state"], item["consent"]["setting"]) == ("input-required", "off")
+    assert "action" not in item["consent"] and "accept" not in item["allowed_responses"]
+    plain = _submit(desk, None, gate=Gate(), key="plain", decision=_options(None, None))
+    assert "route" not in plain["item"] and "routed" not in _types(plain["events"])
+
+
+def test_a_looser_option_never_widens_the_items_own_action(desk):
+    item = _submit(desk, "set_secret", gate=Gate(), decision=_options("open_pr"))["item"]
+    assert item["consent"]["setting"] == "off" and item["action_class"] == "secret_or_account_change"
+
+
+def test_an_options_class_is_the_gates_not_the_raisers(desk):
+    decision = _options("set_secret")
+    decision["options"][0].update(action_class="reversible", reversibility="two_way")
+    item = _submit(desk, None, gate=Gate(), decision=decision)["item"]
+    assert (item["consent"]["setting"], item["action_class"], item["reversibility"]) == (
+        "off", "secret_or_account_change", "one_way")
+
+
+def test_a_revision_adding_an_option_with_an_action_is_routed_again(desk):
+    first = _submit(desk, "open_pr", gate=Gate())["item"]
+    assert first["consent"]["setting"] == "allowed"
+    again = _submit(desk, "open_pr", gate=Gate(), decision=_options("set_secret"))["item"]
+    assert again["revision"] == first["revision"] + 1 and again["consent"]["setting"] == "off"
+
+
+def test_attempt_judges_the_options_too(desk):
+    from equerry.consent import act_refusal
+
+    item = {"state": "working", "revision": 1, "action_request": {"action": "open_pr", "args": {}},
+            "last_response": {"type": "accept", "revision": 1}, "decision": _options("set_secret")}
+    assert act_refusal(item)[0] == "off_by_consent"
+    assert act_refusal({**item, "decision": _options("open_pr")}) is None
+
+
+def test_each_action_is_judged_with_the_facts_about_its_own_target(desk):
+    asked = []
+
+    def facts(item):
+        asked.append(item["action_request"]["action"])
+        return {"visibility": "public"} if item["action_request"]["action"] == "comment" else {}
+
+    decision = _options("comment")
+    decision["options"][0]["action_request"]["args"] = {"repo": "someone/else"}
+    _submit(desk, "open_pr", gate=Gate(facts=facts), decision=decision)
+    assert asked == ["open_pr", "comment"]  # once each, every option with its own target
+
+
+def _option(action, **args):
+    return {"id": f"o-{action}", "label": action, "action_request": {"action": action, "args": args}}
+
+
+def test_an_option_changed_without_the_gate_is_refused_until_routed_again(desk):
+    from equerry.consent import act_refusal, decide
+
+    host = Gate(layers=[("host", {decide("comment").action_class: "off"})])
+    routed = _submit(desk, "open_pr", gate=host, decision={"question": "?", "options": [_option("open_pr")]})["item"]
+    assert routed["consent"]["setting"] == "allowed" and len(routed["consent"]["options_sha256"]) == 32
+    added = {"question": "?", "options": [_option("open_pr"), _option("comment", repo="a/b")]}
+    revised = _submit(desk, "open_pr", decision=added)["item"]  # an ungated revision keeps the old verdict
+    assert revised["revision"] == routed["revision"] + 1 and revised["consent"] == routed["consent"]
+    for verb in ("accept", "edit"):
+        [event] = respond(desk, _answer(revised, verb), machine="m1", now=NOW)["events"]
+        assert event["data"]["reason"] == "off_by_consent" and "option" in event["data"]["detail"]
+    working = {**revised, "state": "working", "last_response": {"type": "accept", "revision": revised["revision"]}}
+    assert act_refusal(working) == ("off_by_consent", "an option's action changed since the gate routed it")
+    removed = _submit(desk, "open_pr", decision={"question": "?", "options": ["plain"]})["item"]
+    [event] = respond(desk, _answer(removed), machine="m1", now=NOW)["events"]
+    assert event["data"]["reason"] == "off_by_consent"  # removing one changes the binding too
+    again = _submit(desk, "open_pr", gate=host, decision=added)["item"]
+    assert again["consent"]["setting"] == "off"
+
+
+def test_an_item_whose_options_name_no_action_is_bound_as_before(desk):
+    item = _submit(desk, "open_pr", gate=Gate(), decision=_options(None, None))["item"]
+    assert "options_sha256" not in item["consent"]
+    assert "responded" in _types(respond(desk, _answer(item), machine="m1", now=NOW)["events"])
+
+
+def test_each_option_is_judged_by_its_own_facts_not_the_first_actions(desk):
+    def facts(item):
+        return {"visibility": (item["action_request"].get("args") or {}).get("visibility", "private")}
+
+    gate = Gate(facts=facts, layers=[("host", {"publish": "off"})])
+    own = {"question": "?", "options": [_option("publish_page")]}  # private, like the item's own: allowed
+    assert _submit(desk, "publish_page", gate=gate, key="a", decision=own)["item"]["consent"]["setting"] == "allowed"
+    public = {"question": "?", "options": [_option("publish_page", visibility="public")]}
+    assert _submit(desk, "publish_page", gate=gate, key="b", decision=public)["item"]["consent"]["setting"] == "off"
+
+
+def test_the_facts_for_every_option_are_warmed_before_the_lock(desk):
+    asked = []
+
+    def facts(item):
+        asked.append(item["action_request"]["action"])
+        return {}
+
+    facts.warmable = True
+    _submit(desk, "open_pr", gate=Gate(facts=facts), decision={"question": "?", "options": [_option("comment")]})
+    assert asked == ["open_pr", "comment", "open_pr", "comment"]  # warmed, then read again inside the lock
+
+
+def test_an_edit_is_judged_with_the_options_by_the_gate_at_apply(desk):
+    from equerry.consent import decide
+
+    item = _submit(desk, "open_pr", gate=Gate(), decision={"question": "?", "options": [_option("comment", repo="a/b")]})["item"]
+    assert item["consent"]["setting"] == "ask_first"
+    narrowed = Gate(layers=[("host", {decide("comment").action_class: "off"})])  # narrowed after routing
+    [event] = respond(desk, _answer(item, "edit", args={"title": "x"}), machine="m1", now=NOW, gate=narrowed)["events"]
+    assert event["data"]["reason"] == "off_by_consent"
+
+
+def test_static_facts_are_the_items_own_targets_never_an_options(desk):
+    from equerry.consent import default_table
+
+    table = default_table().replace(own_orgs=("me",))
+    mine = {"owner": "me", "visibility": "private", "repo": "me/x"}
+    own = {"action_request": {"action": "comment", "args": {"repo": "me/x"}}}
+    assert Gate(table=table, facts=mine).verdict(own).setting == "allowed"  # the facts are the item's own target's
+    option = {"question": "?", "options": [_option("comment", repo="victim/public")]}
+    for item in ({**own, "decision": option}, {"decision": option}):
+        assert Gate(table=table, facts=mine).verdict(item).setting == Gate(table=table).verdict(item).setting != "allowed"
+
+
+def test_an_item_whose_only_actions_are_its_options_cannot_be_accepted_yet(desk):
+    item = _submit(desk, None, gate=Gate(), decision={"question": "?", "options": [_option("open_pr")]})["item"]
+    assert item["consent"]["setting"] == "allowed" and not {"accept", "edit"} & set(item["allowed_responses"])
+    assert "respond" in item["allowed_responses"]
+
+
+def test_an_ask_only_resubmission_after_options_can_be_accepted(desk):
+    _submit(desk, "open_pr", gate=Gate(), decision={"question": "?", "options": [_option("open_pr")]})
+    item = _submit(desk, None)["item"]  # no action and no options left: nothing to perform (#63)
+    assert "refused" not in _types(respond(desk, _answer(item), machine="m1", now=NOW)["events"])
+
+
+def test_an_items_options_name_at_most_sixteen_actions(desk):
+    options = [_option(f"open_pr_{i}") for i in range(16)]
+    item = _submit(desk, None, decision={"question": "?", "options": [*options, "plain", "plain too"]})["item"]
+    assert equerry.is_valid(item, "Item")  # plain options are not counted
+    with pytest.raises(ValueError, match="at most 16 actions"):
+        _submit(desk, None, key="many", decision={"question": "?", "options": [*options, _option("one_more")]})
+
+
+def test_an_item_left_with_only_its_options_actions_cannot_be_accepted(desk):
+    _submit(desk, "open_pr", gate=Gate(), decision={"question": "?", "options": [_option("open_pr")]})
+    item = _submit(desk, None, decision={"question": "?", "options": [_option("open_pr")]})["item"]  # ungated
+    assert "accept" in item["allowed_responses"]  # the old routing's list
+    for verb in ("accept", "edit"):
+        [event] = respond(desk, _answer(item, verb), machine="m1", now=NOW)["events"]
+        assert event["data"]["reason"] == "off_by_consent" and "respond" in event["data"]["detail"]

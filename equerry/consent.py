@@ -806,9 +806,11 @@ class Gate:
 
     Each part is a seam with a safe default: ``table`` (the shipped default table),
     ``layers`` (narrowing layers, or a function of the item giving them, such as the
-    raising team's letter), ``facts`` (what the host resolved about the target, or a
-    function of the item; none leaves conditions on facts undecided, so the strictest
-    candidate class wins).
+    raising team's letter), ``facts`` (what the host resolved about the item's own target, or a
+    function of the item that finds the target in its ``action_request`` alone, since it is
+    called once per action with that action in place; none leaves conditions on facts
+    undecided, so the strictest candidate class wins, and an option is never judged with
+    facts resolved for the item's own target).
 
     >>> g = Gate()
     >>> fields = g.fields({"action_request": {"action": "set_secret"}, "allowed_responses": ["accept", "ignore"]})
@@ -843,18 +845,25 @@ class Gate:
     floor_facts: bool = True
 
     def verdict(self, item: Mapping[str, Any]) -> Verdict | None:
-        """The verdict on the item's ``action_request``; ``None`` when it has none."""
-        request = item.get("action_request")
-        if not isinstance(request, Mapping) or not request.get("action"):
+        """The verdict on the item's actions: its ``action_request`` and each of its options' (the strictest of
+        them); ``None`` when it has none."""
+        requests = actions(item)
+        if not requests:
             return None
         layers = (list((self.layers(item) if callable(self.layers) else self.layers) or ()) + list(self.held_layers)
                   + self.letter_layers(item))
-        facts = self.facts(item) if callable(self.facts) else self.facts
         floors = [] if self.floor is None else [self.floor] if isinstance(self.floor, Table) else list(self.floor)
         blind = [] if self.floor_facts else [t for t in floors if t.source == "default"]  # judged without facts
-        return strictest(decide(request["action"], request.get("args"), table=t,
+        verdicts, own = [], item.get("action_request")
+        for request in requests:  # each action with the facts about its own target, never another's
+            if callable(self.facts):  # it finds the target from the action_request it is given, and only there
+                facts = self.facts({**item, "action_request": request})
+            else:  # facts resolved for the item's own target say nothing about an option's: none, the strictest
+                facts = self.facts if request is own else None
+            verdicts += [decide(request["action"], request.get("args"), table=t,
                                 facts=None if any(t is b for b in blind) else facts, layers=layers, today=self.today)
-                         for t in [self.table] + floors)
+                         for t in [self.table] + floors]
+        return strictest(verdicts)
 
     def letter_layers(self, item: Mapping[str, Any]) -> list[tuple[str, Mapping[str, Any]]]:
         """The ``letter:<team>`` layers for the teams the item's labels name (``team:<team>``). A label is the
@@ -902,14 +911,45 @@ class Gate:
         responses = list(allowed if allowed is not None else item.get("allowed_responses") or default_responses())
         if v.setting == "off":
             responses = [r for r in responses if r not in ACTING_RESPONSES] or list(BY_HAND_RESPONSES)
+        request = item.get("action_request")
+        bind = binding(request) if isinstance(request, Mapping) and request.get("action") else {}
+        if not bind:  # only options name actions: no response names the option chosen yet, so none is handed over
+            responses = [r for r in responses if r not in ACTING_RESPONSES] or list(BY_HAND_RESPONSES)
         fields = {"action_class": v.action_class, "reversibility": v.reversibility,
                   "route": route(v, confidence=decision.get("confidence")),
-                  "consent": {**v.consent(), **binding(item["action_request"])}, "allowed_responses": responses}
+                  "consent": {**v.consent(), **bind, **options_binding(item)}, "allowed_responses": responses}
         return fields, v
 
     def fields(self, item: Mapping[str, Any], *, allowed: Sequence[str] | None = None) -> dict[str, Any] | None:
         """The gate's fields for ``item``, or ``None``: see :meth:`route_item`."""
         return self.route_item(item, allowed=allowed)[0]
+
+
+def actions(item: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    """The actions an item can hand to an agent: its ``action_request``, then each option's (``decision.options``
+    entries that are objects with an ``action_request``), those that name an action. The gate routes the item by
+    the strictest of them, so an option that would do more than the item's own action is never let through by it.
+
+    >>> actions({"action_request": {"action": "open_pr"}, "decision": {"question": "?", "options": [
+    ...     "plain", {"id": "b", "label": "B", "action_request": {"action": "merge_pr"}}]}})
+    [{'action': 'open_pr'}, {'action': 'merge_pr'}]
+    """
+    request = item.get("action_request")
+    return ([request] if isinstance(request, Mapping) and request.get("action") else []) + option_actions(item)
+
+
+#: The most options of one item that may name an action: each is a target the gate resolves before the
+#: writer lock (one forge call of up to 15 s each), and all of them must still be remembered inside it.
+MAX_OPTION_ACTIONS = 16
+
+
+def option_actions(item: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    """The ``action_request`` of each of ``item``'s options that names an action, in order."""
+    decision = item.get("decision")
+    options = decision.get("options") if isinstance(decision, Mapping) else None
+    requests = (option.get("action_request") if isinstance(option, Mapping) else None
+                for option in (options if isinstance(options, list) else ()))
+    return [r for r in requests if isinstance(r, Mapping) and r.get("action")]
 
 
 def team_labels(item: Mapping[str, Any]) -> list[str]:
@@ -926,6 +966,23 @@ def binding(action_request: Mapping[str, Any]) -> dict[str, str]:
     of its args (canonical JSON, sha256, first 32 hex digits)."""
     args = json.dumps(action_request.get("args") or {}, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return {"action": str(action_request.get("action")), "args_sha256": hashlib.sha256(args.encode("utf-8")).hexdigest()[:32]}
+
+
+def options_binding(item: Mapping[str, Any]) -> dict[str, str]:
+    """What ties a verdict to the actions of ``item``'s options: a digest of their actions and args, in order
+    (canonical JSON, sha256, first 32 hex digits); empty when no option names an action, so an item without
+    them is bound as before. A revision that adds, removes or changes an option's action without the gate
+    no longer matches the verdict it keeps."""
+    requests = [{"action": str(r.get("action")), "args": r.get("args") or {}} for r in option_actions(item)]
+    if not requests:
+        return {}
+    text = json.dumps(requests, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return {"options_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest()[:32]}
+
+
+def options_bound(consent: Mapping[str, Any], item: Mapping[str, Any]) -> bool:
+    """Whether ``consent`` was given for exactly ``item``'s options' actions (see :func:`options_binding`)."""
+    return consent.get("options_sha256") == options_binding(item).get("options_sha256")
 
 
 def bound(consent: Mapping[str, Any], action_request: Any) -> bool:
@@ -968,6 +1025,8 @@ def act_refusal(item: Mapping[str, Any], *, gate: Gate | None = None) -> tuple[s
             return "off_by_consent", f"{item.get('action_class', 'its class')} is off or unreadable: no agent performs it"
         if not bound(verdict, request):
             return "off_by_consent", "the action changed since the gate routed it"
+        if not options_bound(verdict, item):
+            return "off_by_consent", "an option's action changed since the gate routed it"
     return _performable((gate or Gate()).verdict(item), item)  # now, too: the stricter of the stored and the current
 
 
