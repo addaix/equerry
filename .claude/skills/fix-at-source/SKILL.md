@@ -77,7 +77,7 @@ Auto-memory is not on the ladder: it loads only in sessions whose working direct
 - **Write at the narrowest scope where it is true**: a component's docs before a skill, a skill before `CLAUDE.md`.
 - **One or two sentences per correction**, as a rule plus its reason. The incident goes in the commit message (`Origin: <incident>`) on a private repository, and in the private rationale for a public one; never in the skill.
 - **A rule that has a code form does not also need a prose form.** If rung 1 or 2 now makes it impossible, delete the prose that warned about it.
-- **Retire.** A periodic look reads the hook's event log (setting `event_log`, schema in the hook's docstring) and the `Origin:` commits, and deletes rules whose incidents stopped mattering.
+- **Retire.** The host's weekly run (the periodic look that also expires held rules, §6) runs `python3 ~/.claude/hooks/fix_at_source.py retire` and shows its list: the write-backs older than `retire_days` (from the digest; `--commits` adds `Origin:` commits, through `gh`), each with the triggers the event log has seen since, anywhere and in a folder named like its repository. The command only reads: a person decides each deletion, and few triggers since can mean the incident stopped mattering or that the rule works.
 
 ## 6. An inferred rule: review, digest, expiry
 

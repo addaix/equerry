@@ -14,6 +14,7 @@ The defaults suit a host with no principal model and no private companion reposi
 | `adversary` | `"contradictor"` | the agent briefed to refute an inferred rule |
 | `always_hold` | `["secret_or_account_change", "grant_permission", "spend", "publish", "message_person"]` | consent classes (`docs/consent-table.md`) an inferred rule may never land in without the principal, by review or by expiry |
 | `hold_days` | `7` | how long a held rule waits before the expiry job sends it to an independent decider |
+| `retire_days` | `90` | how old a write-back must be before `retire` lists it as a candidate for retirement |
 | `held_label` | `"write-back:held"` | the label on a held rule's pull request; `held` searches for it |
 | `held_author` | `"@me"` | whose pull requests `held` searches (`gh search prs --author`); `""` searches every author the label reaches |
 | `recall_rules` | `null` | a recall-rules file for rung 3 (a hook that fires a rule when a pattern is written); `null` skips that rung |
