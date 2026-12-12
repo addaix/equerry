@@ -150,6 +150,34 @@ class Events(unittest.TestCase):
         self.assertIn("trigger-prompt", logged)
         self.assertNotIn("origin of it", logged)
 
+    def _logged_strength(self, prompt, session="s"):
+        self.handle({"hook_event_name": "UserPromptSubmit", "session_id": session, "prompt": prompt})
+        last = json.loads(self.log.read_text().splitlines()[-1])
+        self.assertEqual(last["event"], "trigger-prompt")
+        return last["strength"]
+
+    def test_a_prompt_trigger_logs_its_strength(self):
+        self.assertEqual(self._logged_strength(CORRECTIONS[0]), "strong")
+        self.assertEqual(self._logged_strength(WEAK_ONLY[0]), "weak")
+
+    def test_strength_is_judged_on_what_the_human_typed(self):
+        quoted = WEAK_ONLY[0] + "\n> " + CORRECTIONS[0] + "\n"  # a strong line only quoted
+        self.assertEqual(self._logged_strength(quoted), "weak")
+
+    def test_a_strong_prompt_arms_the_stop_and_a_weak_one_does_not(self):
+        for prompt in (WEAK_ONLY[0], CORRECTIONS[0]):
+            path = Path(tempfile.mkdtemp()) / "t.jsonl"
+            path.write_text(json.dumps({"type": "user", "uuid": "u", "message": {"role": "user", "content": prompt}}) + "\n")
+            strength = self._logged_strength(prompt, session=prompt)
+            out = self.handle({"hook_event_name": "Stop", "session_id": prompt, "transcript_path": str(path),
+                               "last_assistant_message": "done"})
+            self.assertEqual(strength, "strong" if out else "weak")
+
+    def test_extra_fields_never_replace_the_common_ones(self):
+        fas.log({"session_id": "s"}, "trigger-prompt", log_file=self.log, fields={"event": "x", "strength": "weak"})
+        last = json.loads(self.log.read_text().splitlines()[-1])
+        self.assertEqual((last["event"], last["strength"]), ("trigger-prompt", "weak"))
+
     def test_prompts_that_are_not_the_human_stay_silent(self):
         said = CORRECTIONS[0]
         for prompt in (
