@@ -620,7 +620,8 @@ class Retire(unittest.TestCase):
         err = io.StringIO()
         with mock.patch.object(sys, "stderr", err):
             self.assertEqual(fas.cli(["retire", "--repo", missing], settings=self.settings, stdout=io.StringIO()), 2)
-        self.assertIn("retire: ", err.getvalue()); self.assertIn("not the top folder", err.getvalue())
+        self.assertIn("retire: ", err.getvalue())
+        self.assertIn("not the top folder", err.getvalue())
 
     def test_retire_repos_is_the_default_and_repo_replaces_it(self):
         named = self.git_repo([("A\n\nOrigin: from settings", 100)])
