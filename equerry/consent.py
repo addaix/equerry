@@ -1034,7 +1034,7 @@ def gate_latch_path(rootdir: str | Path) -> Path:
 
     A note beside it, keyed by the desk's path, names it, so a folder removed and made again
     at a path already used (a sync client replacing it, a remount) takes over what the old
-    one had latched. Removing this file resets the latch, through every spelling of the path:
+    one had latched. Removing this file (with its ``.more.json`` sibling) resets the latch, through every spelling of the path:
     a take-over also points the notes of the other spellings of this folder at this file.
 
     It is per state folder, not per machine in every sense: a process with another
@@ -1168,7 +1168,7 @@ def desk_gate(rootdir: str | Path) -> Gate | None:
     looser than the shipped table's (the gate's ``floor``): a file in the synced folder can
     only tighten. Each machine latches, outside the synced folder
     (:func:`gate_latch_path`), the loosest setting each class can reach: a later gate that
-    is looser for any class is refused until someone removes that latch by hand; an equal
+    is looser for any class is refused until someone removes that latch (and its sibling) by hand; an equal
     or stricter one is accepted. The latch also keeps every desk table it accepted, and
     each stays a floor: dropping a saved rule or a classification never loosens a verdict. The gate's
     layers are kept the same way (``Gate.held_layers``): a layer's narrowing is not forgotten when a later
