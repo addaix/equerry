@@ -49,8 +49,9 @@ human typed it) or ``weak`` (a standing-instruction phrasing, which only injects
 never arms it); events logged before the field have none. "Corrections written back" is
 read as ``writeback-seen`` over the triggers that can be resolved (fix commits and strong
 prompts): an approximation, since one ``Write-back:`` line resolves every trigger before it
-and a strong prompt that was not the human typing (a slash command's arguments, a scheduled
-turn) is counted but never arms the stop.
+a strong prompt the transcript does not show as typed by the human (a slash command's
+arguments, a scheduled turn) or one in a headless session is counted but never stops a turn,
+and a window can split a trigger from its write-back.
 
 The digest (setting ``digest``) is append-only JSON lines, one per rule landed without
 the principal: ``{"v": 1, "at", "repo", "pr", "rule", "origin", "why", "revert",
