@@ -546,6 +546,44 @@ def _utc_text(text):
 
 
 _GITHUB_REMOTE = re.compile(r"(?:^|[@/])github\.com[:/]+([^/\s]+/[^/\s]+?)(?:\.git)?/?$")
+#: An ssh remote on any host, so a host alias from ``~/.ssh/config`` (``git@github-work:o/r.git``) is read too:
+#: the scp form ``[user@]host:owner/name`` and ``ssh://[user@]host[:port]/owner/name``.
+_SSH_REMOTE = re.compile(r"^(?:ssh://(?:[^@/\s]+@)?([^:/\s]+)(?::\d+)?/|(?:[^@/\s]+@)?([^:/\s]+):(?!/))"
+                         r"([^/\s]+/[^/\s]+?)(?:\.git)?/?$")
+#: The branches ``retire`` reads, in order, when the checkout has no ``origin/HEAD``; then ``HEAD``.
+_DEFAULT_BRANCHES = ("refs/remotes/origin/main", "refs/remotes/origin/master", "refs/heads/main", "refs/heads/master")
+
+
+def _remote_repo(url):
+    """``(owner/name, on_github)`` for a checkout's origin ``url``, else ``(None, False)``. An ssh remote on any
+    host gives ``owner/name`` (a host alias names GitHub as often as not); its commits have GitHub pages
+    when the host is ``github.com`` or an alias (a host name without a dot)."""
+    url = (url or "").strip()
+    found = _GITHUB_REMOTE.search(url)
+    if found:
+        return found.group(1), True
+    found = _SSH_REMOTE.match(url)
+    if found:
+        host = found.group(1) or found.group(2)
+        return found.group(3), "." not in host
+    return None, False
+
+
+def _branch(path, *, run, say):
+    """What ``retire`` reads in the checkout at ``path``: ``origin/HEAD``, else the first of
+    :data:`_DEFAULT_BRANCHES` there, else ``HEAD``; a fallback is said through ``say``."""
+    if _git(path, "rev-parse", "--verify", "-q", "origin/HEAD", run=run).returncode == 0:
+        return "origin/HEAD"
+    for ref in _DEFAULT_BRANCHES:
+        if _git(path, "rev-parse", "--verify", "-q", ref + "^{commit}", run=run).returncode == 0:
+            say(f"{path}: no origin/HEAD, so {ref.split('/', 2)[2]} is read (git remote set-head origin -a sets it)")
+            return ref
+    say(f"{path}: no origin/HEAD, main or master, so the current branch (HEAD) is read")
+    return "HEAD"
+
+
+def _say(message):
+    sys.stderr.write(f"retire: {message}\n")
 
 
 def _git(path, *args, run):
@@ -554,9 +592,10 @@ def _git(path, *args, run):
     return run(["git", "-C", path, *args], capture_output=True, text=True, env=env)
 
 
-def origin_commits(*, repos, before, run=subprocess.run):
+def origin_commits(*, repos, before, run=subprocess.run, say=_say):
     """Commits with an ``Origin:`` line (a write-back on a private repository) in the local
-    checkouts ``repos`` (their default branch, ``origin/HEAD``, else the current one), landed
+    checkouts ``repos`` (their default branch: ``origin/HEAD``, else main or master, else the current
+    one, which ``say`` reports, by default on stderr), landed
     (committed) before ``before``, through ``git log --grep``; merges are skipped and ``run`` is
     injectable. Each: at (ISO, UTC), repo (``owner/name`` when the checkout's origin is on
     GitHub, else its path), url (the commit's page, else its sha), rule (the subject), origin.
@@ -573,16 +612,15 @@ def origin_commits(*, repos, before, run=subprocess.run):
                                + (f" ({top.stderr.strip()})" if (top.stderr or "").strip() else ""))
         if lines[1] == "true":
             raise RuntimeError(f"{given}: a shallow clone; its older commits cannot be read")
-        branch = "origin/HEAD" if _git(path, "rev-parse", "--verify", "-q", "origin/HEAD", run=run).returncode == 0 \
-            else "HEAD"
+        branch = _branch(path, run=run, say=say)
         r = _git(path, "log", branch, "-z", "--no-merges", "--no-show-signature", "--basic-regexp", "--grep", "^Origin:",
                  "--before", before.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S +0000"),
                  "--format=%H%n%cI%n%B", run=run)
         if r.returncode != 0:
             raise RuntimeError(f"git log in {given}: " + ((r.stderr or "").strip() or "failed"))
         remote = _git(path, "remote", "get-url", "origin", run=run)
-        found_remote = _GITHUB_REMOTE.search((remote.stdout or "").strip()) if remote.returncode == 0 else None
-        repo = found_remote.group(1) if found_remote else path
+        named, on_github = _remote_repo(remote.stdout) if remote.returncode == 0 else (None, False)
+        repo = named or path
         for record in (r.stdout or "").split("\0"):
             fields = record.lstrip("\n").split("\n", 2)
             if len(fields) != 3:
@@ -592,7 +630,7 @@ def origin_commits(*, repos, before, run=subprocess.run):
             if not found:
                 continue
             out.append({"at": _utc_text(date), "repo": repo,
-                        "url": f"https://github.com/{repo}/commit/{sha}" if found_remote else sha,
+                        "url": f"https://github.com/{repo}/commit/{sha}" if on_github else sha,
                         "rule": message.split("\n", 1)[0].strip(), "origin": found.group(1).strip()})
     return out
 
@@ -601,9 +639,9 @@ _PR_NUMBER = re.compile(r"/pull/(\d+)/?$")
 
 
 def _same_rule(commit, row):
-    """Whether ``commit`` is the landing of the digest ``row`` (same repository, and the same
-    subject or a squash subject ending in the row's pull request number)."""
-    if commit.get("repo") != row.get("repo"):
+    """Whether ``commit`` is the landing of the digest ``row`` (same repository, in any case, and the
+    same subject or a squash subject ending in the row's pull request number: a merge commit is not read)."""
+    if str(commit.get("repo")).lower() != str(row.get("repo")).lower():
         return False
     if commit.get("rule") == row.get("rule"):
         return True
@@ -611,20 +649,34 @@ def _same_rule(commit, row):
     return bool(number) and str(commit.get("rule") or "").endswith(f"(#{number.group(1)})")
 
 
-def retirement_candidates(*, settings, repos=(), run=subprocess.run):
+def _not_landing(commits, digest):
+    """The ``commits`` that land no ``digest`` row: each row (rows repeated by a retried add count
+    once) takes at most one commit, the closest to it in time."""
+    left, rows = list(commits), {}
+    for row in digest:
+        rows.setdefault(json.dumps([row.get("url"), row.get("rule")], default=str), row)
+    for row in rows.values():
+        matches = [c for c in left if _same_rule(c, row)]
+        if matches:
+            at = _parse_time(row.get("at"))
+            left.remove(min(matches, key=lambda c: abs(_parse_time(c.get("at")) - at)))
+    return left
+
+
+def retirement_candidates(*, settings, repos=(), run=subprocess.run, say=_say):
     """Write-backs older than ``retire_days``, oldest first, each with ``triggers_since``: how many
     triggers a write-back can resolve (fix commits, prompts not rated weak) the event log has seen
     since it landed, in every folder. The log does not tie a trigger to a rule, so that count is
     context for the whole setup, not evidence about one rule. Rules come from the digest (rules
     landed without the principal) and from ``Origin:`` commits in the checkouts ``repos``
-    (:func:`origin_commits`), a commit that lands a digest row counting once; a rule the principal
+    (:func:`origin_commits`), a commit that lands a digest row counting once (:func:`_not_landing`); a rule the principal
     stated on a public repository has neither, so it is not listed.
 
     Read-only: it proposes, and a person decides each deletion."""
     cutoff = _now() - timedelta(days=settings["retire_days"])
     digest = [dict(row, source="digest", url=row.get("pr")) for row in digest_rows(settings=settings)]
-    commits = origin_commits(repos=repos, before=cutoff, run=run)
-    rows = digest + [dict(c, source="commit") for c in commits if not any(_same_rule(c, d) for d in digest)]
+    commits = origin_commits(repos=repos, before=cutoff, run=run, say=say)
+    rows = digest + [dict(c, source="commit") for c in _not_landing(commits, digest)]
     events = [e for e in _events(settings=settings) if _resolvable(e)]
     out, seen = [], set()
     for row in rows:

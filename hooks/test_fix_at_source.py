@@ -674,6 +674,87 @@ class Retire(unittest.TestCase):
         self.assertIn("retire: ", err.getvalue())
         self.assertIn("not the top folder", err.getvalue())
 
+    # --- #121: the branch read, one commit per digest row, remotes, and what the mutants missed ---
+
+    def stamp(self, days):
+        return (fas._now() - fas.timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%S+0000")
+
+    def commit(self, message, days, *, author_days=None):
+        self.git("commit", "-q", "--allow-empty", "--cleanup=verbatim", "-m", message,
+                 GIT_AUTHOR_DATE=self.stamp(days if author_days is None else author_days),
+                 GIT_COMMITTER_DATE=self.stamp(days))
+
+    def retire(self, repo, **kw):
+        said = []
+        rows = fas.retirement_candidates(settings=self.settings, repos=[str(repo)], say=said.append, **kw)
+        return rows, said
+
+    def test_without_origin_head_main_or_master_is_read_and_said(self):
+        repo = self.git_repo([("Landed\n\nOrigin: on master", 100)])  # git init + remote add: no origin/HEAD
+        self.git("checkout", "-q", "-b", "feature")
+        self.commit("Not landed\n\nOrigin: on a feature branch", 100)
+        rows, said = self.retire(repo)
+        self.assertEqual([r["origin"] for r in rows], ["on master"])
+        self.assertEqual(len(said), 1)
+        self.assertIn("master is read", said[0])
+        self.git("branch", "-q", "-m", "master", "trunk")  # neither main nor master: the current branch
+        rows, said = self.retire(repo)
+        self.assertEqual(sorted(r["origin"] for r in rows), ["on a feature branch", "on master"])
+        self.assertIn("(HEAD)", said[0])
+
+    def test_a_fetched_remote_branch_comes_before_a_local_one(self):
+        upstream = self.git_repo([("Landed\n\nOrigin: pushed", 100)])
+        repo = self.git_repo([], remote=str(upstream))
+        self.git("fetch", "-q", "origin")
+        self.git("update-ref", "-d", "refs/remotes/origin/HEAD")  # as a fetch leaves it before git 2.48
+        self.git("checkout", "-q", "-b", "master", "origin/master")
+        self.commit("Unpushed\n\nOrigin: only here", 100)
+        rows, said = self.retire(repo)
+        self.assertEqual([r["origin"] for r in rows], ["pushed"])
+        self.assertIn("origin/master is read", said[0])
+        self.git("remote", "set-head", "origin", "master")
+        self.assertEqual(self.retire(repo)[1], [])  # origin/HEAD: nothing to say
+
+    def test_a_digest_row_takes_one_commit_the_closest_in_time(self):
+        repo = self.git_repo([("Link issues\n\nOrigin: first time", 150), ("Link issues\n\nOrigin: again", 100)])
+        row = {"at": self.ago(101), "repo": "acme/_private", "pr": "u", "rule": "Link issues", "origin": "o"}
+        self.write(self.digest, [row, row])  # a retried add counts once
+        rows, _ = self.retire(repo)
+        self.assertEqual(sorted((r["source"], r["origin"]) for r in rows), [("commit", "first time"), ("digest", "o")])
+
+    def test_a_host_alias_and_another_case_still_match_the_digest(self):
+        row = {"at": self.ago(100), "repo": "acme/_private", "pr": "u", "rule": "Rule", "origin": "o"}
+        self.write(self.digest, [row])
+        for remote in ("git@github-work:acme/_private.git", "git@github.com:Acme/_Private.git",
+                       "ssh://git@github-work:22/acme/_private.git", "github-work:acme/_private"):
+            with self.subTest(remote=remote):
+                repo = self.git_repo([("Rule\n\nOrigin: o", 100)], remote=remote)
+                rows, _ = self.retire(repo)
+                self.assertEqual([r["source"] for r in rows], ["digest"])
+        self.assertEqual(fas._remote_repo("git@github-work:o/n.git"), ("o/n", True))
+        self.assertEqual(fas._remote_repo("git@gitlab.com:o/n.git"), ("o/n", False))  # its commits have no GitHub page
+        self.assertEqual(fas._remote_repo("C:/repos/n"), (None, False))
+        self.assertEqual(fas._remote_repo("/srv/git/o/n.git"), (None, False))
+        self.assertEqual(fas._remote_repo("https://gitlab.com/o/n.git"), (None, False))
+
+    def test_the_landing_time_is_the_committer_date(self):
+        repo = self.git_repo([])
+        self.commit("Rebased late\n\nOrigin: authored long ago", 10, author_days=200)
+        self.commit("Picked old\n\nOrigin: authored lately", 150, author_days=5)
+        rows, _ = self.retire(repo)
+        self.assertEqual([(r["origin"], r["age_days"]) for r in rows], [("authored lately", 150)])
+
+    def test_a_same_subject_in_another_repository_is_not_a_landing(self):
+        repo = self.git_repo([("Rule\n\nOrigin: o", 100)])
+        self.write(self.digest, [{"at": self.ago(100), "repo": "acme/other", "pr": "u", "rule": "Rule", "origin": "o"}])
+        rows, _ = self.retire(repo)
+        self.assertEqual(sorted(r["source"] for r in rows), ["commit", "digest"])
+
+    def test_a_bare_origin_line_names_no_origin(self):
+        repo = self.git_repo([("Bare\n\nOrigin:", 100), ("Spaces\n\nOrigin:   ", 100), ("Real\n\nOrigin: o", 100)])
+        rows, _ = self.retire(repo)
+        self.assertEqual([r["rule"] for r in rows], ["Real"])
+
     def test_retire_repos_is_the_default_and_repo_replaces_it(self):
         named = self.git_repo([("A\n\nOrigin: from settings", 100)])
         given = self.git_repo([("B\n\nOrigin: from the flag", 100)])
