@@ -837,7 +837,7 @@ class Gate:
     #: Teams whose letter this gate could not read or validate, each with the reason (the fault, never the letter's
     #: text): their items are judged ``off`` for every class, cited as ``letter:<team>:unreadable``, so one broken
     #: letter never stops the desk. ``python -m equerry gate-check`` shows the reasons.
-    unreadable: Mapping[str, str] = MappingProxyType({})
+    unreadable: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))  # 3.11 refuses an unhashable default
     #: Whether the shipped table, as a floor, is judged with the facts too (default) or without any: a desk's
     #: gate reads them, so a fact can never widen a verdict past what the shipped table gives with none (#44).
     floor_facts: bool = True
