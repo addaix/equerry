@@ -43,8 +43,11 @@ The event log (setting ``event_log``; ``$FIX_AT_SOURCE_LOG`` overrides it) is th
 documented output for readers such as a weekly look. One JSON line per event, metadata
 only, never prompt text: ``{"v": 1, "ts", "session", "cwd", "event"}``, where ``event`` is
 ``trigger-prompt``, ``trigger-fix-commit``, ``stop-block`` or ``writeback-seen`` (logged
-at a stop once per resolved trigger). "Corrections written back" is ``writeback-seen``
-over the triggers.
+at a stop once per resolved trigger). A ``trigger-prompt`` also carries ``strength``:
+``strong`` (a correction, which arms the Stop check) or ``weak`` (a standing-instruction
+phrasing, which only injects the line); events logged before the field have none.
+"Corrections written back" is ``writeback-seen`` over the triggers that can be resolved:
+fix commits and strong prompts.
 
 The digest (setting ``digest``) is append-only JSON lines, one per rule landed without
 the principal: ``{"v": 1, "at", "repo", "pr", "rule", "origin", "why", "revert",
@@ -349,19 +352,20 @@ def _log_file(settings):
     return Path(os.environ.get("FIX_AT_SOURCE_LOG") or _expand(settings["event_log"]))
 
 
-def log(event, name, *, log_file):
-    """Append one metadata line (schema in the module docstring); never content."""
+def log(event, name, *, log_file, fields=None):
+    """Append one metadata line (schema in the module docstring); never content. ``fields``
+    adds metadata keys an event carries beyond the common ones (``strength``)."""
     log_file = Path(log_file)
     try:
         log_file.parent.mkdir(parents=True, exist_ok=True)
         with open(log_file, "a", encoding="utf-8") as f:
-            f.write(json.dumps({
+            f.write(json.dumps(dict({
                 "v": LOG_SCHEMA_VERSION,
                 "ts": time.strftime("%Y-%m-%dT%H:%M:%S"),
                 "session": event.get("session_id"),
                 "cwd": event.get("cwd"),
                 "event": name,
-            }) + "\n")
+            }, **(fields or {}))) + "\n")
     except OSError:
         pass
 
@@ -381,8 +385,10 @@ def handle(event, *, settings=None, state_dir=STATE_DIR, log_file=None, settle_s
     lines = messages(settings["skill"])
     name = event.get("hook_event_name")
     if name == "UserPromptSubmit":
-        if is_correction(_typed_text(event.get("prompt"))):
-            log(event, "trigger-prompt", log_file=log_file)
+        typed = _typed_text(event.get("prompt"))
+        if is_correction(typed):
+            strength = "strong" if is_correction(typed, strong_only=True) else "weak"
+            log(event, "trigger-prompt", log_file=log_file, fields={"strength": strength})
             return {"hookSpecificOutput": {"hookEventName": name, "additionalContext": lines["prompt"]}}
     elif name == "PostToolUse" and event.get("tool_name") == "Bash":
         command = (event.get("tool_input") or {}).get("command", "")

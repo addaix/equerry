@@ -150,6 +150,24 @@ class Events(unittest.TestCase):
         self.assertIn("trigger-prompt", logged)
         self.assertNotIn("origin of it", logged)
 
+    def test_a_prompt_trigger_logs_its_strength(self):
+        weak = next(p for p in WEAK_ONLY if fas.is_correction(p))
+        for prompt, strength in ((CORRECTIONS[0], "strong"), (weak, "weak")):
+            self.handle({"hook_event_name": "UserPromptSubmit", "session_id": "s", "prompt": prompt})
+            last = json.loads(self.log.read_text().splitlines()[-1])
+            self.assertEqual((last["event"], last["strength"]), ("trigger-prompt", strength))
+            self.assertEqual(strength == "strong", fas.is_correction(prompt, strong_only=True))
+
+    def test_only_a_strong_prompt_trigger_arms_the_stop(self):
+        weak = next(p for p in WEAK_ONLY if fas.is_correction(p))
+        for prompt, blocks in ((weak, False), (CORRECTIONS[0], True)):
+            path = Path(tempfile.mkdtemp()) / "t.jsonl"
+            path.write_text(json.dumps({"type": "user", "uuid": "u", "message": {"role": "user", "content": prompt}}) + "\n")
+            self.handle({"hook_event_name": "UserPromptSubmit", "session_id": prompt, "prompt": prompt})
+            out = self.handle({"hook_event_name": "Stop", "session_id": prompt, "transcript_path": str(path),
+                               "last_assistant_message": "done"})
+            self.assertEqual(bool(out), blocks)
+
     def test_prompts_that_are_not_the_human_stay_silent(self):
         said = CORRECTIONS[0]
         for prompt in (
