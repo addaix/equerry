@@ -660,6 +660,7 @@ def test_a_superseded_expectation_is_settled_and_never_read_again(desk, monkeypa
 
 def test_an_expectation_waiting_for_its_answer_is_read_until_it_is_attached(desk, monkeypatch):
     item = _raise(desk)["item"]
+    respond(desk, _answer(item, "later", until="2026-11-11T06:00:00Z"), machine="m1", now=NOW, gate=None)  # answered once
     rec = record(desk, _answer(item, expect=EXPECT), machine="m1", now=NOW)
     (desk.rootdir / "responses" / f"{rec['key']}.json").rename(desk.rootdir / "parked.json")  # not synced yet
     read = _reads_of_expectations(monkeypatch)
@@ -722,7 +723,9 @@ def test_an_expectation_beside_a_later_or_a_refused_answer_is_settled(desk):
         (expectations / f"{key}.json").write_text(json.dumps({**EXPECT, "item": item["id"]}))
     apply(desk, machine="m1", now=NOW, gate=None)
     assert json.loads((settled / f"{later['key']}.json").read_text()) == {"settled": "later"}
-    assert json.loads((settled / f"{stale['key']}.json").read_text()) == {"settled": "superseded"}
+    assert "expectation" not in desk.items[item["id"]]  # never attached to a later
+    assert desk.applied[stale["key"]] == {"at": NOW, "refused": True}  # refused when applied
+    assert json.loads((settled / f"{stale['key']}.json").read_text()) == {"settled": "refused"}
     junk = "0123456789abcdef0123456789abcdef"  # a response file that never reads: refused once it is old
     (desk.rootdir / "responses" / f"{junk}.json").write_text("[]")
     os.utime(desk.rootdir / "responses" / f"{junk}.json", (0, 0))
@@ -752,3 +755,44 @@ def test_what_a_surface_sends_with_an_expectation_validates_and_is_recorded(desk
     assert equerry.errors({**sent, "expect": {**EXPECT, "item": item["id"]}}, "RespondRequest")
     rec = record(desk, sent, machine="m1", now=NOW)
     assert rec["refused"] is None and rec["expect_ignored"] is False
+
+
+def test_answers_applied_in_one_call_settle_by_their_order_not_their_time(desk):
+    item = _raise(desk)["item"]
+    first = respond(desk, _answer(item, "later", until="2026-11-11T06:00:00Z"), machine="m1", now=NOW, gate=None)
+    second = record(desk, _answer(item, expect=EXPECT), machine="m1", now=NOW)
+    expectation = desk.rootdir / "expectations" / f"{second['key']}.json"
+    expectation.rename(desk.rootdir / "parked.json")  # arrives later
+    apply(desk, machine="m1", now=NOW, gate=None)  # the same at as the first's mark
+    assert desk.applied[second["key"]] == {"at": NOW, "after": first["key"]}
+    current = desk.items[item["id"]]
+    desk.items[item["id"]] = {**current, "last_response": {**current["last_response"], "key": first["key"]}}  # stale
+    (desk.rootdir / "parked.json").rename(expectation)
+    assert apply(desk, machine="m1", now=NOW, gate=None)["events"] == []
+    assert not (desk.rootdir / "expectations-settled" / f"{second['key']}.json").exists()  # it waits
+    desk.items[item["id"]] = current  # the item file catches up
+    apply(desk, machine="m1", now=NOW, gate=None)
+    assert desk.items[item["id"]]["expectation"]["key"] == second["key"]
+
+
+def test_a_later_answer_supersedes_whatever_the_clocks_say(desk):
+    item = _raise(desk)["item"]
+    mine = respond(desk, _answer(item, "respond", text="Wait."), machine="m1", now="2026-11-10T09:00:00Z", gate=None)
+    again = _raise(desk, ask="Approve the merge now.")["item"]
+    respond(desk, _answer(again), machine="m1", now="2026-11-10T08:00:00Z", gate=None)  # another machine, behind
+    record(desk, _answer(item, "respond", text="Wait.", expect=EXPECT), machine="m1", now=NOW)  # arrives late
+    apply(desk, machine="m1", now="2026-11-10T07:00:00Z", gate=None)  # a clock behind the first
+    settled = desk.rootdir / "expectations-settled" / f"{mine['key']}.json"
+    assert json.loads(settled.read_text()) == {"settled": "superseded"}
+
+
+def test_a_mark_with_no_after_leaves_the_expectation_waiting(desk):
+    item = _raise(desk)["item"]
+    mine = respond(desk, _answer(item, "respond", text="Wait."), machine="m1", now=NOW, gate=None)
+    again = _raise(desk, ask="Approve the merge now.")["item"]
+    other = respond(desk, _answer(again), machine="m1", now=NOW, gate=None)
+    mark = desk.rootdir / "applied" / f"{other['key']}.json"
+    mark.write_text(json.dumps({"at": NOW}))  # as an older version wrote it
+    record(desk, _answer(item, "respond", text="Wait.", expect=EXPECT), machine="m1", now=NOW)
+    apply(desk, machine="m1", now=NOW, gate=None)
+    assert not (desk.rootdir / "expectations-settled" / f"{mine['key']}.json").exists()

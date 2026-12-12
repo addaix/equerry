@@ -628,7 +628,11 @@ def _response_events(inv: Mapping[str, Any], item_id: str, before: str, after: M
     return events
 
 
-def _apply_one(desk: Desk, inv: Mapping[str, Any], log: EventLog, now: str, gate: Gate | None = None) -> list[dict[str, Any]]:
+def _apply_one(desk: Desk, inv: Mapping[str, Any], log: EventLog, now: str,
+               gate: Gate | None = None) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Apply one response: its events, and what its ``applied/<key>`` mark says besides ``at``: ``refused``,
+    or ``after``, the key of the answer it replaced as the item's latest (``None`` when it was the first;
+    left out on a replay after a crash, which no longer knows it)."""
     key, subject = inv["idempotency_key"], inv["item"]
     for _ in range(MAX_TRIES):
         try:
@@ -639,12 +643,12 @@ def _apply_one(desk: Desk, inv: Mapping[str, Any], log: EventLog, now: str, gate
         if last.get("key") == key:  # applied before a crash: write its events again (they dedupe)
             events = _response_events(inv, subject, last.get("from", item["state"]), item, log, now)
             log.extend(events)
-            return events
+            return events, {}
         refusal = _refusal(item, inv, gate)
         if refusal:
             events = [_refused(inv, *refusal, log, now)]
             log.extend(events)
-            return events
+            return events, {"refused": True}
         new = {**item, "state": _next_state(item, inv["verb"]), "updated": now, "last_response": {
             "type": inv["verb"], "by": inv["by"], "at": inv.get("at", now), "surface": inv["surface"],
             "revision": inv["revision"], "key": key, "from": item["state"]}}
@@ -658,7 +662,7 @@ def _apply_one(desk: Desk, inv: Mapping[str, Any], log: EventLog, now: str, gate
             continue
         events = _response_events(inv, subject, item["state"], new, log, now)
         log.extend(events)
-        return events
+        return events, {"after": last.get("key")}
     raise RuntimeError(f"response {key} kept conflicting on {subject!r}")
 
 
@@ -724,8 +728,9 @@ def apply(desk: Desk, *, machine: str | None = None, now: str | None = None, gat
     with _writer(desk):
         pending, events = _pending(desk, log, now)
         for inv in pending:
-            events += _apply_one(desk, inv, log, now, gate)
-            desk.applied.add(inv["idempotency_key"], {"at": now})
+            done, mark = _apply_one(desk, inv, log, now, gate)
+            events += done
+            desk.applied.add(inv["idempotency_key"], {"at": now, **mark})
             applied.append(inv["idempotency_key"])
         events += _attach_expectations(desk, log, now)
     return {"applied": applied, "events": events}
@@ -809,15 +814,22 @@ def _applied(desk: Desk, key: str) -> dict[str, Any]:
 
 def _superseded(desk: Desk, key: str, last: Mapping[str, Any]) -> str:
     """Why the response ``key``, which is not its item's latest, can never be (``"refused"`` or ``"superseded"``),
-    else ``""``: not applied yet, or the item file is older than the applied marks (a sync, a restore), so the
-    answer it shows was applied before this one."""
+    else ``""``. Superseded: the applied marks lead back from the item's latest answer, each to the one it
+    replaced (``after``), to this one; no clock is compared. Else it is not applied yet, or the item file is
+    older than the marks (a sync, a restore), or a mark is missing (a desk applied by an older version, a
+    replay after a crash), and it waits."""
     mine = _applied(desk, key)
     if not mine:
         return ""
     if mine.get("refused"):
         return "refused"
-    theirs = _applied(desk, str(last.get("key") or ""))
-    return "superseded" if theirs and str(theirs.get("at", "")) >= str(mine.get("at", "")) else ""
+    seen, answer = set(), str(last.get("key") or "")
+    while answer and answer not in seen:
+        seen.add(answer)
+        answer = str(_applied(desk, answer).get("after") or "")
+        if answer == key:
+            return "superseded"
+    return ""
 
 
 def _refuse_expectation(desk: Desk, key: str, item: Mapping[str, Any], last: Mapping[str, Any], problem: str,
