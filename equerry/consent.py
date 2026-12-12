@@ -910,7 +910,7 @@ class Gate:
         bind = binding(request) if isinstance(request, Mapping) and request.get("action") else {}
         fields = {"action_class": v.action_class, "reversibility": v.reversibility,
                   "route": route(v, confidence=decision.get("confidence")),
-                  "consent": {**v.consent(), **bind}, "allowed_responses": responses}
+                  "consent": {**v.consent(), **bind, **options_binding(item)}, "allowed_responses": responses}
         return fields, v
 
     def fields(self, item: Mapping[str, Any], *, allowed: Sequence[str] | None = None) -> dict[str, Any] | None:
@@ -927,17 +927,17 @@ def actions(item: Mapping[str, Any]) -> list[Mapping[str, Any]]:
     ...     "plain", {"id": "b", "label": "B", "action_request": {"action": "merge_pr"}}]}})
     [{'action': 'open_pr'}, {'action': 'merge_pr'}]
     """
-    out = []
     request = item.get("action_request")
-    if isinstance(request, Mapping) and request.get("action"):
-        out.append(request)
+    return ([request] if isinstance(request, Mapping) and request.get("action") else []) + _option_actions(item)
+
+
+def _option_actions(item: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    """The ``action_request`` of each of ``item``'s options that names an action, in order."""
     decision = item.get("decision")
     options = decision.get("options") if isinstance(decision, Mapping) else None
-    for option in options if isinstance(options, list) else ():
-        request = option.get("action_request") if isinstance(option, Mapping) else None
-        if isinstance(request, Mapping) and request.get("action"):
-            out.append(request)
-    return out
+    requests = (option.get("action_request") if isinstance(option, Mapping) else None
+                for option in (options if isinstance(options, list) else ()))
+    return [r for r in requests if isinstance(r, Mapping) and r.get("action")]
 
 
 def team_labels(item: Mapping[str, Any]) -> list[str]:
@@ -954,6 +954,23 @@ def binding(action_request: Mapping[str, Any]) -> dict[str, str]:
     of its args (canonical JSON, sha256, first 32 hex digits)."""
     args = json.dumps(action_request.get("args") or {}, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return {"action": str(action_request.get("action")), "args_sha256": hashlib.sha256(args.encode("utf-8")).hexdigest()[:32]}
+
+
+def options_binding(item: Mapping[str, Any]) -> dict[str, str]:
+    """What ties a verdict to the actions of ``item``'s options: a digest of their actions and args, in order
+    (canonical JSON, sha256, first 32 hex digits); empty when no option names an action, so an item without
+    them is bound as before. A revision that adds, removes or changes an option's action without the gate
+    no longer matches the verdict it keeps."""
+    requests = [{"action": str(r.get("action")), "args": r.get("args") or {}} for r in _option_actions(item)]
+    if not requests:
+        return {}
+    text = json.dumps(requests, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return {"options_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest()[:32]}
+
+
+def options_bound(consent: Mapping[str, Any], item: Mapping[str, Any]) -> bool:
+    """Whether ``consent`` was given for exactly ``item``'s options' actions (see :func:`options_binding`)."""
+    return consent.get("options_sha256") == options_binding(item).get("options_sha256")
 
 
 def bound(consent: Mapping[str, Any], action_request: Any) -> bool:
@@ -996,6 +1013,8 @@ def act_refusal(item: Mapping[str, Any], *, gate: Gate | None = None) -> tuple[s
             return "off_by_consent", f"{item.get('action_class', 'its class')} is off or unreadable: no agent performs it"
         if not bound(verdict, request):
             return "off_by_consent", "the action changed since the gate routed it"
+        if not options_bound(verdict, item):
+            return "off_by_consent", "an option's action changed since the gate routed it"
     return _performable((gate or Gate()).verdict(item), item)  # now, too: the stricter of the stored and the current
 
 

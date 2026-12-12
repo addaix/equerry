@@ -58,6 +58,7 @@ from equerry.consent import bound as consent_bound
 from equerry.consent import TEAM_LABEL, act_refusal, binding, team_labels
 from equerry.consent import routed_data as consent_routed_data
 from equerry.consent import actions as consent_actions
+from equerry.consent import options_bound
 from equerry.contract import ValidationError, errors, validate
 from equerry.events import EventLog, cloudevent, machine_id, utc_now
 from equerry.store import CreateOnceFiles, Desk, KeyConflict, WriteConflict, file_name
@@ -550,6 +551,8 @@ def _consent_decided(item: Mapping[str, Any], inv: Mapping[str, Any]) -> tuple[b
         return True, None
     if verdict.get("setting") == "off":
         return True, f"{item.get('action_class', 'its class')} is off: no agent performs it"
+    if not options_bound(verdict, item):  # an option's action added or changed without the gate
+        return True, "an option's action changed since the gate routed it: route it again"
     if item.get("action_request") is None:  # resubmitted with an ask only: nothing to perform (#63)
         return True, None
     if not consent_bound(verdict, item.get("action_request")):

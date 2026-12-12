@@ -423,6 +423,7 @@ Consent = TypedDict(
         'rule': NotRequired[str],
         'action': NotRequired[str],
         'args_sha256': NotRequired[str],
+        'options_sha256': NotRequired[str],
     },
 )
 

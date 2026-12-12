@@ -312,3 +312,67 @@ def test_each_action_is_judged_with_the_facts_about_its_own_target(desk):
     decision["options"][0]["action_request"]["args"] = {"repo": "someone/else"}
     _submit(desk, "open_pr", gate=Gate(facts=facts), decision=decision)
     assert asked == ["open_pr", "comment"]  # once each, every option with its own target
+
+
+def _option(action, **args):
+    return {"id": f"o-{action}", "label": action, "action_request": {"action": action, "args": args}}
+
+
+def test_an_option_changed_without_the_gate_is_refused_until_routed_again(desk):
+    from equerry.consent import act_refusal, decide
+
+    host = Gate(layers=[("host", {decide("comment").action_class: "off"})])
+    routed = _submit(desk, "open_pr", gate=host, decision={"question": "?", "options": [_option("open_pr")]})["item"]
+    assert routed["consent"]["setting"] == "allowed" and len(routed["consent"]["options_sha256"]) == 32
+    added = {"question": "?", "options": [_option("open_pr"), _option("comment", repo="a/b")]}
+    revised = _submit(desk, "open_pr", decision=added)["item"]  # an ungated revision keeps the old verdict
+    assert revised["revision"] == routed["revision"] + 1 and revised["consent"] == routed["consent"]
+    for verb in ("accept", "edit"):
+        [event] = respond(desk, _answer(revised, verb), machine="m1", now=NOW)["events"]
+        assert event["data"]["reason"] == "off_by_consent" and "option" in event["data"]["detail"]
+    working = {**revised, "state": "working", "last_response": {"type": "accept", "revision": revised["revision"]}}
+    assert act_refusal(working) == ("off_by_consent", "an option's action changed since the gate routed it")
+    removed = _submit(desk, "open_pr", decision={"question": "?", "options": ["plain"]})["item"]
+    [event] = respond(desk, _answer(removed), machine="m1", now=NOW)["events"]
+    assert event["data"]["reason"] == "off_by_consent"  # removing one changes the binding too
+    again = _submit(desk, "open_pr", gate=host, decision=added)["item"]
+    assert again["consent"]["setting"] == "off"
+
+
+def test_an_item_whose_options_name_no_action_is_bound_as_before(desk):
+    item = _submit(desk, "open_pr", gate=Gate(), decision=_options(None, None))["item"]
+    assert "options_sha256" not in item["consent"]
+    assert "responded" in _types(respond(desk, _answer(item), machine="m1", now=NOW)["events"])
+
+
+def test_each_option_is_judged_by_its_own_facts_not_the_first_actions(desk):
+    def facts(item):
+        return {"visibility": (item["action_request"].get("args") or {}).get("visibility", "private")}
+
+    gate = Gate(facts=facts, layers=[("host", {"publish": "off"})])
+    own = {"question": "?", "options": [_option("publish_page")]}  # private, like the item's own: allowed
+    assert _submit(desk, "publish_page", gate=gate, key="a", decision=own)["item"]["consent"]["setting"] == "allowed"
+    public = {"question": "?", "options": [_option("publish_page", visibility="public")]}
+    assert _submit(desk, "publish_page", gate=gate, key="b", decision=public)["item"]["consent"]["setting"] == "off"
+
+
+def test_the_facts_for_every_option_are_warmed_before_the_lock(desk):
+    asked = []
+
+    def facts(item):
+        asked.append(item["action_request"]["action"])
+        return {}
+
+    facts.warmable = True
+    _submit(desk, "open_pr", gate=Gate(facts=facts), decision={"question": "?", "options": [_option("comment")]})
+    assert asked == ["open_pr", "comment", "open_pr", "comment"]  # warmed, then read again inside the lock
+
+
+def test_an_edit_is_judged_with_the_options_by_the_gate_at_apply(desk):
+    from equerry.consent import decide
+
+    item = _submit(desk, "open_pr", gate=Gate(), decision={"question": "?", "options": [_option("comment", repo="a/b")]})["item"]
+    assert item["consent"]["setting"] == "ask_first"
+    narrowed = Gate(layers=[("host", {decide("comment").action_class: "off"})])  # narrowed after routing
+    [event] = respond(desk, _answer(item, "edit", args={"title": "x"}), machine="m1", now=NOW, gate=narrowed)["events"]
+    assert event["data"]["reason"] == "off_by_consent"
