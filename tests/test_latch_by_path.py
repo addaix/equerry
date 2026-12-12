@@ -284,7 +284,7 @@ def test_a_note_says_its_spelling_and_an_older_note_still_holds(tmp_path):
     root = _desk(tmp_path / "desk", "off")
     desk_gate(root)
     note = _note_of(root)
-    assert note.read_text().split("\n")[:2] == [gate_latch_path(root).name, str(root)]
+    assert note.read_text().split("\n")[:2] == [gate_latch_path(root).name, str(root) + "\0"]  # written fresh: marked
     note.write_text(gate_latch_path(root).name + "\n")  # as older versions wrote it
     _recreate(tmp_path, root)
     with pytest.raises(GateError, match="looser"):
@@ -434,10 +434,8 @@ def test_a_dotdot_spelling_is_its_own_and_never_shares_a_note_with_the_desk_besi
     reached = _desk(tmp_path / "b" / "desk")  # where link/../desk really is: an unrelated, looser desk
     dotdot = tmp_path / "a" / "link" / ".." / "desk"
     assert _spellings(dotdot) == [str(dotdot), str(reached)]
-    with pytest.raises(GateError, match="looser"):
-        desk_gate(dotdot)  # its first read: the collapsed key is read too (an earlier version's note looks the same)
-    gate_latch_path(reached).unlink()  # the reset
-    assert desk_gate(dotdot) is not None  # from now on, not held by the desk beside the link
+    assert desk_gate(dotdot) is not None  # its first read: the note at the collapsed key is the desk beside the link's own (#120)
+    assert json.loads(gate_latch_path(reached).read_text())["loosest"]["publish"] != "off"
     (reached / GATE_FILE).write_text(json.dumps({"table": "default", "layers": {"host": {"publish": "off"}}}))
     desk_gate(dotdot)
     reached.rename(tmp_path / "aside")
@@ -512,6 +510,69 @@ def test_an_earlier_versions_note_that_looks_like_the_collapsed_folders_own_stil
     (tmp_path / "hop").symlink_to(tmp_path / "z" / "y", target_is_directory=True)
     with pytest.raises(GateError, match="looser"):
         desk_gate(written)
+
+
+def _dotdot_beside(tmp_path):
+    """``hop/../desk``, with ``hop`` a link to ``z/y``: it reaches ``z/desk`` (looser), and its
+    collapsed path ``desk`` holds another folder, a stricter desk."""
+    (tmp_path / "z" / "y").mkdir(parents=True)
+    (tmp_path / "hop").symlink_to(tmp_path / "z" / "y", target_is_directory=True)
+    return tmp_path / "hop" / ".." / "desk", _desk(tmp_path / "desk", "off"), _desk(tmp_path / "z" / "desk")
+
+
+def test_a_dotdot_spellings_first_read_never_takes_an_unrelated_desks_latch(tmp_path):
+    written, beside, reached = _dotdot_beside(tmp_path)
+    desk_gate(beside)  # this version notes it: its note at the collapsed key is marked as its own
+    desk_gate(reached)
+    before = gate_latch_path(reached).read_text()
+    assert desk_gate(written) is not None  # the first read through '..' (#120)
+    assert gate_latch_path(reached).read_text() == before  # this desk's latch is unchanged
+    assert desk_gate(written) is not None and desk_gate(reached) is not None
+    (beside / GATE_FILE).write_text(json.dumps({"table": "default", "layers": {}}))
+    with pytest.raises(GateError, match="looser"):
+        desk_gate(beside)  # and the stricter desk keeps its own hold
+
+
+def test_a_note_an_earlier_version_may_have_written_stays_unmarked_when_rewritten(tmp_path):
+    from equerry.consent import _note_of
+
+    (tmp_path / "inner").mkdir()
+    (tmp_path / "z" / "y").mkdir(parents=True)
+    folder = _desk(tmp_path / "desk", "off")
+    (tmp_path / "hop").symlink_to(tmp_path / "inner", target_is_directory=True)
+    written = tmp_path / "hop" / ".." / "desk"  # reaches tmp/desk, its own collapsed path
+    desk_gate(folder)
+    latch = gate_latch_path(folder)
+    collapsed = os.path.abspath(written)
+    note = _note_of(collapsed, latch)
+    note.write_text(f"{latch.name}\n")  # an earlier version's note there, maybe written for the '..' spelling
+    desk_gate(folder)  # this version rewrites it with its spelling
+    assert note.read_text() == f"{latch.name}\n{collapsed}\n"  # and leaves it unmarked
+    _desk(tmp_path / "z" / "desk")  # looser
+    (tmp_path / "hop").unlink()
+    (tmp_path / "hop").symlink_to(tmp_path / "z" / "y", target_is_directory=True)
+    with pytest.raises(GateError, match="looser"):
+        desk_gate(written)  # so it still holds the '..' spelling
+
+
+def test_a_redirect_keeps_a_notes_mark_or_its_lack_of_one(tmp_path):
+    from equerry.consent import _path_notes
+
+    for marked in (True, False):
+        base = tmp_path / str(marked)
+        base.mkdir()
+        linked, real = _two_spellings(base)
+        _desk(real, "off")
+        desk_gate(linked)
+        link_note = _path_notes(linked, gate_latch_path(linked))[0]
+        old = gate_latch_path(real).name
+        if not marked:
+            link_note.write_text(f"{old}\n{linked}\n")  # as an earlier version left it
+        real.rename(base / "aside")
+        _desk(real, "off")
+        desk_gate(real)  # a take-over: the link's note is redirected
+        lines = link_note.read_text().split("\n")
+        assert lines[:3] == [gate_latch_path(real).name, str(linked) + ("\0" if marked else ""), old]
 
 
 def test_a_dangling_link_as_a_note_is_damage(tmp_path):

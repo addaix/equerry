@@ -1076,14 +1076,28 @@ def _note_of(spelling: str, latch: Path) -> Path:
 def _path_notes(rootdir: str | Path, latch: Path) -> list[Path]:
     """The notes that name ``latch`` by the desk's path, one per spelling (:func:`_spellings`).
     A note holds the latch's file name, then the spelling it is kept under (older notes: the
-    name only), then, once a take-over redirected it (:func:`_redirect`), the name it held before."""
+    name only), ended by :data:`_FRESH` when no earlier version can have written at its key, then, once a take-over
+    redirected it (:func:`_redirect`), the name it held before."""
     return [_note_of(p, latch) for p in _spellings(rootdir)]
+
+
+#: Ends the spelling line of a note written where no note was (#120): no earlier version can have
+#: written at that key, so it is not the note of a spelling with ``..`` that an earlier version kept
+#: under its collapsed path (:func:`_collapsed`). A rewrite keeps the line as it was, so a key an
+#: earlier version may have written stays unmarked. No path holds a NUL: an earlier version reads a
+#: marked note as one that does not say its spelling, and rewrites it unmarked when it reads its path.
+_FRESH = "\0"
 
 
 def _note_spelling(note: Path, lines: Sequence[str]) -> str | None:
     """The spelling a note (read as ``lines``) says it is kept under, when its file name agrees; else ``None``."""
-    spelling = lines[1] if len(lines) > 1 else ""
+    spelling = lines[1].removesuffix(_FRESH) if len(lines) > 1 else ""
     return spelling if spelling and _note_of(spelling, note) == note else None
+
+
+def _fresh(note: Path, lines: Sequence[str]) -> bool:
+    """Whether a note (read as ``lines``) was written where no note was (:data:`_FRESH`)."""
+    return len(lines) > 1 and lines[1].endswith(_FRESH) and _note_spelling(note, lines) is not None
 
 
 _LATCH_NAME = re.compile(r"\d+-\d+\.json")
@@ -1097,13 +1111,16 @@ def _latch_sources(rootdir: str | Path) -> list[Path]:
     mine = gate_latch_path(rootdir)
     found = [mine]
     notes = _path_notes(rootdir, mine)
-    legacy = _note_of(_collapsed(rootdir), mine)
+    legacy: Path | None = _note_of(_collapsed(rootdir), mine)
     if legacy not in notes and not os.path.lexists(notes[0]):
         # a spelling with ``..`` not read since #99 changed its key: its note may still be under
-        # the collapsed key, so read that too until it has a note of its own. That note cannot be
-        # told from the own note of a folder now at the collapsed path, so it holds either way
-        # (an extra hold on the spelling's first read, never a looser gate)
+        # the collapsed key, so read that too until it has a note of its own. An unmarked note there
+        # cannot be told from the own note of a folder now at the collapsed path, so it holds either
+        # way (an extra hold on the spelling's first read, never a looser gate); a marked one
+        # (:data:`_FRESH`) is that folder's own and is skipped (#120)
         notes.append(legacy)
+    else:
+        legacy = None
     for note in notes:
         try:
             lines = note.read_text(encoding="utf-8").split("\n")
@@ -1113,6 +1130,8 @@ def _latch_sources(rootdir: str | Path) -> list[Path]:
             continue
         except (OSError, ValueError):  # unreadable, a directory, not UTF-8: damage
             found.append(note)
+            continue
+        if note == legacy and _fresh(note, lines):
             continue
         name = lines[0].strip()
         if not _LATCH_NAME.fullmatch(name):
@@ -1571,11 +1590,18 @@ def _notes_lock(gates: Path) -> Any:
 
 
 def _note(root: Path, mine: Path) -> None:
+    """Name ``mine`` in the note of each spelling of ``root``'s path. A note written where none was is
+    marked (:data:`_FRESH`); a rewritten one keeps its mark or its lack of one, so a key that an
+    earlier version may have written (for a spelling with ``..``, under its collapsed path) never
+    becomes one :func:`_latch_sources` skips."""
     with _notes_lock(mine.parent):
         for spelling in _spellings(root):
             note = _note_of(spelling, mine)
-            if not note.exists() or note.read_text(encoding="utf-8").split("\n")[:2] != [mine.name, spelling]:
-                _replace(note, f"{mine.name}\n{spelling}\n")
+            lines = note.read_text(encoding="utf-8").split("\n") if note.exists() else None
+            if lines is not None and lines[0] == mine.name and _note_spelling(note, lines) == spelling:
+                continue
+            fresh = not os.path.lexists(note) or (lines is not None and _fresh(note, lines))
+            _replace(note, f"{mine.name}\n{spelling}{_FRESH if fresh else ''}\n")
 
 
 def _redirect(root: Path, mine: Path, taken: set[str]) -> None:
@@ -1608,7 +1634,7 @@ def _redirect(root: Path, mine: Path, taken: set[str]) -> None:
             except OSError:
                 same = False
             if same:
-                _replace(note, f"{mine.name}\n{spelling}\n{name}\n")
+                _replace(note, f"{mine.name}\n{lines[1]}\n{name}\n")  # its spelling line, mark and all
 
 
 def _inert(note: Path, lines: Sequence[str], spelling: str | None) -> bool:
