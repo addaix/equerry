@@ -1095,11 +1095,6 @@ def _note_spelling(note: Path, lines: Sequence[str]) -> str | None:
     return spelling if spelling and _note_of(spelling, note) == note else None
 
 
-def _note_names(note: Path, lines: Sequence[str], name: str, spelling: str) -> bool:
-    """Whether a note (read as ``lines``) already names the latch ``name`` under ``spelling``."""
-    return lines[0] == name and _note_spelling(note, lines) == spelling
-
-
 def _fresh(note: Path, lines: Sequence[str]) -> bool:
     """Whether a note (read as ``lines``) was written where no note was (:data:`_FRESH`)."""
     return len(lines) > 1 and lines[1].endswith(_FRESH) and _note_spelling(note, lines) is not None
@@ -1603,8 +1598,9 @@ def _note(root: Path, mine: Path) -> None:
         for spelling in _spellings(root):
             note = _note_of(spelling, mine)
             lines = note.read_text(encoding="utf-8").split("\n") if note.exists() else None
-            if lines is not None and _note_names(note, lines, mine.name, spelling):
-                continue
+            if lines is not None and lines[0] == mine.name and _note_spelling(note, lines) == spelling:
+                continue  # names this latch under this spelling already
+            # lexists, not exists: anything at the key (a link that dangles by now) may be an earlier version's
             fresh = not os.path.lexists(note) or (lines is not None and _fresh(note, lines))
             _replace(note, f"{mine.name}\n{spelling}{_FRESH if fresh else ''}\n")
 

@@ -613,6 +613,18 @@ def test_a_folder_replaced_at_the_collapsed_path_keeps_its_notes_mark(tmp_path):
     assert desk_gate(written) is not None  # still skipped on the '..' spelling's first read
 
 
+def test_once_a_dotdot_spelling_has_its_own_note_the_collapsed_key_is_not_read(tmp_path):
+    from equerry.consent import _note_of
+
+    written, beside, _ = _dotdot_beside(tmp_path)
+    assert desk_gate(written) is not None  # its own note now
+    desk_gate(beside)
+    latch = gate_latch_path(beside)
+    collapsed = os.path.abspath(written)
+    _note_of(collapsed, latch).write_text(f"{latch.name}\n{collapsed}\n")  # unmarked, as an earlier version wrote it
+    assert desk_gate(written) is not None
+
+
 def test_a_dangling_link_as_a_note_is_damage(tmp_path):
     root = _desk(tmp_path / "desk", "off")
     desk_gate(root)
