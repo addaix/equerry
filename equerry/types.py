@@ -302,11 +302,6 @@ class OverriddenData(TypedDict):
 Confidence = Literal['low', 'moderate', 'high']
 
 
-class Expect(TypedDict):
-    text: str
-    check_at: str
-
-
 class VerbInvocation(TypedDict):
     item: NotRequired[str]
     verb: ResponseType
@@ -314,7 +309,6 @@ class VerbInvocation(TypedDict):
     args: NotRequired[Dict[str, Any]]
     text: NotRequired[str]
     until: NotRequired[str]
-    expect: NotRequired[Expect]
     by: str
     surface: Surface
     at: NotRequired[str]
@@ -439,6 +433,12 @@ class ExpectationOutcome(TypedDict):
     at: str
 
 
+class ResponseExpectation(TypedDict):
+    item: str
+    text: str
+    check_at: str
+
+
 class ConfidenceBasis(TypedDict):
     margin: NotRequired[Confidence]
     flips_if: NotRequired[str]
@@ -520,6 +520,8 @@ class OverriddenEvent(TypedDict):
 class Expectation(TypedDict):
     text: str
     check_at: str
+    key: str
+    revision: int
     by: str
     at: str
     outcome: NotRequired[ExpectationOutcome]

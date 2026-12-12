@@ -32,7 +32,7 @@ def decode_hint(param, hint):
 
 
 #: Subcommands whose ``{"ok": false}`` exits nonzero, so ``attempt ... && act`` never acts on a refusal.
-REFUSING = frozenset({"attempt"})
+REFUSING = frozenset({"attempt", "record-outcome"})
 REFUSED_EXIT = 3
 
 

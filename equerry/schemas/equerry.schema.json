@@ -1399,26 +1399,6 @@
             }
           ]
         },
-        "expect": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": [
-            "text",
-            "check_at"
-          ],
-          "description": "Optional, with a decision (accept, edit, respond, ignore; not later): what the principal expects to happen and when to look again. Stored on the item as its expectation. Not part of the idempotency key: the first recorded wins.",
-          "properties": {
-            "text": {
-              "type": "string",
-              "minLength": 1
-            },
-            "check_at": {
-              "type": "string",
-              "format": "date-time",
-              "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$"
-            }
-          }
-        },
         "by": {
           "type": "string"
         },
@@ -1791,10 +1771,12 @@
       "required": [
         "text",
         "check_at",
+        "key",
+        "revision",
         "by",
         "at"
       ],
-      "description": "What the person deciding expected to happen, recorded with the response, so the decision can later be compared with its result, not only with its reception. Optional: nothing asks for it.",
+      "description": "What the person deciding expected of the item's latest decision, attached by the store from the response's expectation, so the decision can later be compared with its result, not only with its reception. A later decision replaces it; the annotated events keep every one. Optional.",
       "properties": {
         "text": {
           "type": "string",
@@ -1805,6 +1787,15 @@
           "type": "string",
           "format": "date-time",
           "description": "When to look again: from then on it is listed as due until an outcome is recorded."
+        },
+        "key": {
+          "type": "string",
+          "description": "The idempotency key of the response it came with."
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "The item revision that response answered."
         },
         "by": {
           "type": "string",
@@ -1851,6 +1842,31 @@
         "at": {
           "type": "string",
           "format": "date-time"
+        }
+      }
+    },
+    "ResponseExpectation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "item",
+        "text",
+        "check_at"
+      ],
+      "description": "What the principal expects of a decision and when to look again, sent with the response (as expect) and stored beside it, never in it: expectations/<idempotency_key>.json, create-once, so a writer of record on an older version still applies the answer. Only with a decision (accept, edit, respond, ignore), never with later.",
+      "properties": {
+        "item": {
+          "type": "string",
+          "minLength": 1
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1
+        },
+        "check_at": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$"
         }
       }
     }

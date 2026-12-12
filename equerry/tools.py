@@ -248,9 +248,15 @@ def attempt(item_id: str, *, by: str, rootdir: str = "", machine: str = "") -> d
 
 def record_outcome(item_id: str, *, text: str, met: str, by: str, rootdir: str = "", machine: str = "") -> dict[str, Any]:
     """Record what came of a decision against its expectation (``met``: yes, partly, no or unclear), once;
-    on the writer of record. See :func:`equerry.verbs.record_outcome`."""
-    out = verbs.record_outcome(mk_desk(rootdir or None), item_id, text=text, met=met, by=by, machine=machine or None)
-    return {"item": out["item"]["id"], "expectation": out["item"]["expectation"]}
+    on the writer of record. ``{ok: False, error}`` (exit 3) when there is no such item, no expectation, or
+    another outcome already. See :func:`equerry.verbs.record_outcome`."""
+    if not _has_desk(rootdir):
+        return {"ok": False, "error": _NO_DESK}
+    try:
+        out = verbs.record_outcome(mk_desk(rootdir or None), item_id, text=text, met=met, by=by, machine=machine or None)
+    except (KeyError, ValueError) as exc:  # the message names the item, never the desk's path
+        return {"ok": False, "error": str(exc.args[0])}
+    return {"ok": True, "item": out["item"]["id"], "expectation": out["item"]["expectation"]}
 
 
 def expectations_due(*, rootdir: str = "") -> list[dict[str, Any]] | dict[str, Any]:
