@@ -551,7 +551,7 @@ def _consent_decided(item: Mapping[str, Any], inv: Mapping[str, Any]) -> tuple[b
         return True, None
     if verdict.get("setting") == "off":
         return True, f"{item.get('action_class', 'its class')} is off: no agent performs it"
-    if not options_bound(verdict, item):  # an option's action added or changed without the gate
+    if consent_actions(item) and not options_bound(verdict, item):  # an option's action changed without the gate
         return True, "an option's action changed since the gate routed it: route it again"
     if item.get("action_request") is None:  # resubmitted with an ask only: nothing to perform (#63)
         return True, None

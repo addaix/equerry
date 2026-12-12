@@ -144,7 +144,8 @@
                         "$ref": "#/$defs/Option"
                       }
                     ]
-                  }
+                  },
+                  "maxItems": 16
                 },
                 "recommendation": {
                   "type": [

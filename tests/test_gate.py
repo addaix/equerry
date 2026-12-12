@@ -376,3 +376,37 @@ def test_an_edit_is_judged_with_the_options_by_the_gate_at_apply(desk):
     narrowed = Gate(layers=[("host", {decide("comment").action_class: "off"})])  # narrowed after routing
     [event] = respond(desk, _answer(item, "edit", args={"title": "x"}), machine="m1", now=NOW, gate=narrowed)["events"]
     assert event["data"]["reason"] == "off_by_consent"
+
+
+def test_static_facts_are_the_items_own_targets_never_an_options(desk):
+    from equerry.consent import default_table
+
+    table = default_table().replace(own_orgs=("me",))
+    mine = {"owner": "me", "visibility": "private", "repo": "me/x"}
+    own = {"action_request": {"action": "comment", "args": {"repo": "me/x"}}}
+    assert Gate(table=table, facts=mine).verdict(own).setting == "allowed"  # the facts are the item's own target's
+    option = {"question": "?", "options": [_option("comment", repo="victim/public")]}
+    for item in ({**own, "decision": option}, {"decision": option}):
+        assert Gate(table=table, facts=mine).verdict(item).setting == Gate(table=table).verdict(item).setting != "allowed"
+
+
+def test_an_item_whose_only_actions_are_its_options_cannot_be_accepted_yet(desk):
+    item = _submit(desk, None, gate=Gate(), decision={"question": "?", "options": [_option("open_pr")]})["item"]
+    assert item["consent"]["setting"] == "allowed" and not {"accept", "edit"} & set(item["allowed_responses"])
+    assert "respond" in item["allowed_responses"]
+
+
+def test_an_ask_only_resubmission_after_options_can_be_accepted(desk):
+    _submit(desk, "open_pr", gate=Gate(), decision={"question": "?", "options": [_option("open_pr")]})
+    item = _submit(desk, None)["item"]  # no action and no options left: nothing to perform (#63)
+    assert "refused" not in _types(respond(desk, _answer(item), machine="m1", now=NOW)["events"])
+
+
+def test_an_item_has_at_most_sixteen_options(desk):
+    from equerry.contract import ValidationError
+
+    options = [_option(f"open_pr_{i}") for i in range(16)]
+    item = _submit(desk, None, decision={"question": "?", "options": options})["item"]
+    assert equerry.is_valid(item, "Item")
+    with pytest.raises(ValidationError):
+        _submit(desk, None, key="many", decision={"question": "?", "options": [*options, "one more"]})

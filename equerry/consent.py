@@ -806,9 +806,11 @@ class Gate:
 
     Each part is a seam with a safe default: ``table`` (the shipped default table),
     ``layers`` (narrowing layers, or a function of the item giving them, such as the
-    raising team's letter), ``facts`` (what the host resolved about the target, or a
-    function of the item; none leaves conditions on facts undecided, so the strictest
-    candidate class wins).
+    raising team's letter), ``facts`` (what the host resolved about the item's own target, or a
+    function of the item that finds the target in its ``action_request`` alone, since it is
+    called once per action with that action in place; none leaves conditions on facts
+    undecided, so the strictest candidate class wins, and an option is never judged with
+    facts resolved for the item's own target).
 
     >>> g = Gate()
     >>> fields = g.fields({"action_request": {"action": "set_secret"}, "allowed_responses": ["accept", "ignore"]})
@@ -852,9 +854,12 @@ class Gate:
                   + self.letter_layers(item))
         floors = [] if self.floor is None else [self.floor] if isinstance(self.floor, Table) else list(self.floor)
         blind = [] if self.floor_facts else [t for t in floors if t.source == "default"]  # judged without facts
-        verdicts = []
+        verdicts, own = [], item.get("action_request")
         for request in requests:  # each action with the facts about its own target, never another's
-            facts = self.facts({**item, "action_request": request}) if callable(self.facts) else self.facts
+            if callable(self.facts):  # it finds the target from the action_request it is given, and only there
+                facts = self.facts({**item, "action_request": request})
+            else:  # facts resolved for the item's own target say nothing about an option's: none, the strictest
+                facts = self.facts if request is own else None
             verdicts += [decide(request["action"], request.get("args"), table=t,
                                 facts=None if any(t is b for b in blind) else facts, layers=layers, today=self.today)
                          for t in [self.table] + floors]
@@ -908,6 +913,8 @@ class Gate:
             responses = [r for r in responses if r not in ACTING_RESPONSES] or list(BY_HAND_RESPONSES)
         request = item.get("action_request")
         bind = binding(request) if isinstance(request, Mapping) and request.get("action") else {}
+        if not bind:  # only options name actions: no response names the option chosen yet, so none is handed over
+            responses = [r for r in responses if r not in ACTING_RESPONSES] or list(BY_HAND_RESPONSES)
         fields = {"action_class": v.action_class, "reversibility": v.reversibility,
                   "route": route(v, confidence=decision.get("confidence")),
                   "consent": {**v.consent(), **bind, **options_binding(item)}, "allowed_responses": responses}
