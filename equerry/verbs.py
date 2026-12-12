@@ -435,6 +435,13 @@ def _ignore_problem(inv: Mapping[str, Any]) -> str:
     return ""
 
 
+def _expect_problem(inv: Mapping[str, Any]) -> str:
+    """What is wrong with a response's ``expect`` (only with a decision, never with ``later``), else ``""``."""
+    if inv.get("expect") is not None and inv.get("verb") == "later":
+        return "expect: an expectation goes with a decision (accept, edit, respond, ignore), not later"
+    return ""
+
+
 def record(desk: Desk, invocation: Mapping[str, Any], *, machine: str | None = None, now: str | None = None) -> dict[str, Any]:
     """Record a response from a principal surface, create-once, on any machine.
 
@@ -452,7 +459,7 @@ def record(desk: Desk, invocation: Mapping[str, Any], *, machine: str | None = N
     validate(inv, "VerbInvocation")
     if not inv.get("item"):
         raise ValueError("a response names its item")
-    if problem := _ignore_problem(inv):
+    if problem := _ignore_problem(inv) or _expect_problem(inv):
         raise ValueError(problem)
     key = inv["idempotency_key"]
     try:
@@ -537,7 +544,7 @@ def _refusal(item: Mapping[str, Any] | None, inv: Mapping[str, Any], gate: Gate 
         return "off_by_consent", off
     if inv["verb"] not in item.get("allowed_responses", ["accept", "edit", "respond", "ignore", "later"]):
         return "not_allowed", f"{inv['verb']} is not allowed on this item"
-    if problem := _ignore_problem(inv):  # a file that did not come through record (an older machine's sync)
+    if problem := _ignore_problem(inv) or _expect_problem(inv):  # a file that did not come through record
         return "not_allowed", problem
     if item["state"] not in AWAITING:
         return "not_allowed", f"the item is {item['state']}"
@@ -594,6 +601,9 @@ def _apply_one(desk: Desk, inv: Mapping[str, Any], log: EventLog, now: str, gate
             "revision": inv["revision"], "key": key, "from": item["state"]}}
         if inv["verb"] == "later" and inv.get("until") and inv["until"] != "on_change":
             new["remind_at"] = inv["until"]
+        if inv.get("expect"):  # the decider's expectation, to compare with the result later
+            new["expectation"] = {"text": inv["expect"]["text"], "check_at": inv["expect"]["check_at"],
+                                  "by": inv["by"], "at": inv.get("at", now)}
         try:
             desk.items.put(subject, new, if_match=version)
         except WriteConflict:
@@ -689,7 +699,54 @@ def respond(desk: Desk, invocation: Mapping[str, Any], *, machine: str | None = 
     return {"key": rec["key"], "created": rec["created"], "refused": None, "events": mine}
 
 
-__all__ = ["submit", "record", "apply", "respond", "reindex", "idempotency_key", "PRINCIPAL_SURFACES"]
+OUTCOMES = ("yes", "partly", "no", "unclear")
+
+
+def record_outcome(desk: Desk, item_id: str, *, text: str, met: str, by: str, machine: str | None = None,
+                   now: str | None = None) -> dict[str, Any]:
+    """Record what came of a decision against the expectation its response carried; on the writer of record.
+
+    ``met`` is one of :data:`OUTCOMES`. The item keeps its state and revision (an annotation);
+    one ``equerry.item.annotated`` event (``field: expectation``) carries the whole expectation.
+    An item with no expectation, or one whose outcome is already recorded, raises ``ValueError``:
+    an outcome is recorded once.
+
+    Returns ``{'item', 'event'}``.
+    """
+    check_writer(desk)
+    if met not in OUTCOMES:
+        raise ValueError(f"met is one of {', '.join(OUTCOMES)}, not {met!r}")
+    if not str(text or "").strip():
+        raise ValueError("an outcome says what happened")
+    now = now or utc_now()
+    log = _log(desk, machine)
+    with _writer(desk):
+        for _ in range(MAX_TRIES):
+            try:
+                item, version = desk.items.get_versioned(item_id)
+            except KeyError:
+                raise KeyError(f"no item {item_id!r}") from None
+            expectation = item.get("expectation")
+            if not isinstance(expectation, Mapping):
+                raise ValueError(f"the item {item_id!r} has no expectation to compare with")
+            if expectation.get("outcome"):
+                raise ValueError(f"the outcome of {item_id!r} is already recorded")
+            expectation = {**expectation, "outcome": {"text": text, "met": met, "by": by, "at": now}}
+            new = {**item, "expectation": expectation, "updated": now}
+            validate(new, "Item")
+            try:
+                desk.items.put(item_id, new, if_match=version)
+            except WriteConflict:
+                continue
+            event = cloudevent("equerry.item.annotated", {"field": "expectation", "value": expectation, "by": by},
+                               source=log.source, subject=item_id, id=f"outcome-{item_id}", time=now)
+            log.append(event)
+            return {"item": new, "event": event}
+    raise RuntimeError(f"recording the outcome kept conflicting on {item_id!r}")
+
+
+__all__ = ["submit", "record", "apply", "respond", "reindex", "idempotency_key", "record_outcome", "OUTCOMES",
+           "PRINCIPAL_SURFACES"]
 
 
 CLAIMS = "claims"  # the desk's create-once folder of handed-out actions: one per item, action and accepting answer

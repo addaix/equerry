@@ -148,7 +148,14 @@ class RevisedData(TypedDict):
 
 
 class AnnotatedData(TypedDict):
-    field: Literal['predicted_objection', 'review', 'attention', 'labels', 'remind_at']
+    field: Literal[
+        'predicted_objection',
+        'review',
+        'attention',
+        'labels',
+        'remind_at',
+        'expectation',
+    ]
     value: Any
     by: str
 
@@ -295,6 +302,11 @@ class OverriddenData(TypedDict):
 Confidence = Literal['low', 'moderate', 'high']
 
 
+class Expect(TypedDict):
+    text: str
+    check_at: str
+
+
 class VerbInvocation(TypedDict):
     item: NotRequired[str]
     verb: ResponseType
@@ -302,6 +314,7 @@ class VerbInvocation(TypedDict):
     args: NotRequired[Dict[str, Any]]
     text: NotRequired[str]
     until: NotRequired[str]
+    expect: NotRequired[Expect]
     by: str
     surface: Surface
     at: NotRequired[str]
@@ -419,6 +432,13 @@ Consent = TypedDict(
 )
 
 
+class ExpectationOutcome(TypedDict):
+    text: str
+    met: Literal['yes', 'partly', 'no', 'unclear']
+    by: str
+    at: str
+
+
 class ConfidenceBasis(TypedDict):
     margin: NotRequired[Confidence]
     flips_if: NotRequired[str]
@@ -446,6 +466,63 @@ LastResponse = TypedDict(
         'from': NotRequired[State],
     },
 )
+
+
+class RoutedData(TypedDict):
+    route: Literal['auto', 'shown', 'logged']
+    action_class: ActionClass
+    reversibility: Literal['two_way', 'one_way', 'unknown']
+    consent: Consent
+    risk: NotRequired[Literal['low', 'medium', 'high', 'uncalibrated']]
+    coverage: NotRequired[Literal['direct', 'adjacent', 'none']]
+    revision: int
+
+
+RespondedData = VerbInvocation
+
+
+class RoutedEvent(TypedDict):
+    specversion: Literal['1.0']
+    id: str
+    source: str
+    type: Literal['equerry.item.routed']
+    subject: str
+    time: str
+    datacontenttype: NotRequired[Literal['application/json']]
+    dataschema: NotRequired[str]
+    data: RoutedData
+
+
+class RespondedEvent(TypedDict):
+    specversion: Literal['1.0']
+    id: str
+    source: str
+    type: Literal['equerry.item.responded']
+    subject: str
+    time: str
+    datacontenttype: NotRequired[Literal['application/json']]
+    dataschema: NotRequired[str]
+    data: RespondedData
+
+
+class OverriddenEvent(TypedDict):
+    specversion: Literal['1.0']
+    id: str
+    source: str
+    type: Literal['equerry.item.overridden']
+    subject: str
+    time: str
+    datacontenttype: NotRequired[Literal['application/json']]
+    dataschema: NotRequired[str]
+    data: OverriddenData
+
+
+class Expectation(TypedDict):
+    text: str
+    check_at: str
+    by: str
+    at: str
+    outcome: NotRequired[ExpectationOutcome]
 
 
 class Item(TypedDict):
@@ -491,6 +568,7 @@ class Item(TypedDict):
     reminder: NotRequired[Reminder]
     attention: NotRequired[Attention]
     last_response: NotRequired[LastResponse]
+    expectation: NotRequired[Expectation]
     created: str
     updated: str
     ext: NotRequired[Dict[str, Dict[str, Any]]]
@@ -498,19 +576,6 @@ class Item(TypedDict):
 
 class SubmittedData(TypedDict):
     item: Item
-
-
-class RoutedData(TypedDict):
-    route: Literal['auto', 'shown', 'logged']
-    action_class: ActionClass
-    reversibility: Literal['two_way', 'one_way', 'unknown']
-    consent: Consent
-    risk: NotRequired[Literal['low', 'medium', 'high', 'uncalibrated']]
-    coverage: NotRequired[Literal['direct', 'adjacent', 'none']]
-    revision: int
-
-
-RespondedData = VerbInvocation
 
 
 class SubmittedEvent(TypedDict):
@@ -523,42 +588,6 @@ class SubmittedEvent(TypedDict):
     datacontenttype: NotRequired[Literal['application/json']]
     dataschema: NotRequired[str]
     data: SubmittedData
-
-
-class RoutedEvent(TypedDict):
-    specversion: Literal['1.0']
-    id: str
-    source: str
-    type: Literal['equerry.item.routed']
-    subject: str
-    time: str
-    datacontenttype: NotRequired[Literal['application/json']]
-    dataschema: NotRequired[str]
-    data: RoutedData
-
-
-class RespondedEvent(TypedDict):
-    specversion: Literal['1.0']
-    id: str
-    source: str
-    type: Literal['equerry.item.responded']
-    subject: str
-    time: str
-    datacontenttype: NotRequired[Literal['application/json']]
-    dataschema: NotRequired[str]
-    data: RespondedData
-
-
-class OverriddenEvent(TypedDict):
-    specversion: Literal['1.0']
-    id: str
-    source: str
-    type: Literal['equerry.item.overridden']
-    subject: str
-    time: str
-    datacontenttype: NotRequired[Literal['application/json']]
-    dataschema: NotRequired[str]
-    data: OverriddenData
 
 
 Event = Union[

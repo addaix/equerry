@@ -98,6 +98,26 @@ def open_items(desk: Desk, *, now: datetime | None = None, include_later: bool =
     return items[:limit] if limit is not None else items
 
 
+def expectations_due(desk: Desk, *, now: datetime | None = None) -> list[dict[str, Any]]:
+    """The items whose expectation is due (``check_at`` reached) and has no outcome yet, whatever their state,
+    the longest due first: what to compare with its result now. Each: ``{item, title, url, text, check_at, by,
+    at}``. An item whose ``check_at`` cannot be read is listed too, at the end, so it is never silently lost."""
+    now = _aware(now or datetime.now(timezone.utc))
+    due = []
+    for item in _readable(desk):
+        expectation = item.get("expectation")
+        if not isinstance(expectation, Mapping) or expectation.get("outcome"):
+            continue
+        check_at = _moment(expectation.get("check_at") or "")
+        if check_at is not None and check_at > now:
+            continue
+        due.append(({"item": item.get("id"), "title": item.get("title"), "url": item.get("url"),
+                     **{k: expectation.get(k) for k in ("text", "check_at", "by", "at")}},
+                    check_at.timestamp() if check_at else float("inf")))
+    due.sort(key=lambda pair: (pair[1], str(pair[0]["item"])))
+    return [row for row, _ in due]
+
+
 class UnreadableItem(ValueError):
     """The item's file exists but cannot be read as an item."""
 

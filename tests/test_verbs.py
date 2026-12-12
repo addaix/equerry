@@ -355,3 +355,105 @@ def test_a_stored_dismissal_with_a_bad_reason_is_refused_when_applied(desk):
     apply(desk, machine="m1")
     assert desk.items[item["id"]]["state"] == "input-required"
     assert any(e["type"] == "equerry.item.refused" and e["data"]["reason"] == "not_allowed" for e in _events(desk))
+
+
+# --- the expected outcome, recorded with the decision (#107) -------------------------------------------------
+
+from equerry.items import expectations_due  # noqa: E402
+from equerry.verbs import record_outcome  # noqa: E402
+
+EXPECT = {"text": "The parser stops failing on empty files.", "check_at": "2026-11-17T06:00:00Z"}
+
+
+def test_a_decision_may_carry_an_expectation_the_item_keeps(desk):
+    item = _raise(desk)["item"]
+    out = respond(desk, _answer(item, expect=EXPECT), machine="m1", now=NOW, gate=None)
+    assert out["refused"] is None
+    stored = desk.items[item["id"]]
+    assert stored["expectation"] == {**EXPECT, "by": "principal", "at": NOW}
+    assert stored["revision"] == item["revision"]
+    equerry.validate(stored, "Item")
+    responded = [e for e in _events(desk) if e["type"] == "equerry.item.responded"]
+    assert responded[-1]["data"]["expect"] == EXPECT  # the event is the record
+
+
+def test_without_an_expectation_nothing_changes(desk):
+    item = _raise(desk)["item"]
+    respond(desk, _answer(item), machine="m1", now=NOW, gate=None)
+    assert "expectation" not in desk.items[item["id"]]
+    key = idempotency_key(item["id"], item["revision"], "accept")
+    assert record(desk, _answer(item, expect=EXPECT), machine="m1", now=NOW)["key"] == key  # not part of the key
+
+
+def test_later_carries_no_expectation(desk):
+    item = _raise(desk)["item"]
+    with pytest.raises(ValueError, match="not later"):
+        record(desk, _answer(item, "later", until="2026-11-11T06:00:00Z", expect=EXPECT), machine="m1", now=NOW)
+    bad = {**_answer(item, "later", until="2026-11-11T06:00:00Z", expect=EXPECT), "idempotency_key": "k" * 32}
+    desk.responses.add(bad["idempotency_key"], bad)  # a file another machine synced without record's check
+    out = apply(desk, machine="m1", now=NOW, gate=None)
+    assert out["events"][0]["type"] == "equerry.item.refused" and "not later" in out["events"][0]["data"]["detail"]
+    assert "expectation" not in desk.items[item["id"]]
+
+
+@pytest.mark.parametrize("expect", [{"text": "", "check_at": "2026-11-17T06:00:00Z"}, {"text": "x"},
+                                    {"text": "x", "check_at": "next week"}, {"text": "x", "check_at": "2026-11-17T06:00:00Z", "y": 1}])
+def test_a_malformed_expectation_is_the_callers_bug(desk, expect):
+    item = _raise(desk)["item"]
+    with pytest.raises(equerry.contract.ValidationError):
+        record(desk, _answer(item, expect=expect), machine="m1", now=NOW)
+
+
+def test_a_due_expectation_is_listed_until_its_outcome_is_recorded(desk):
+    first = _raise(desk)["item"]
+    second = _raise(desk, dedupe_key="https://example.com/acme/widget/pull/43")["item"]
+    respond(desk, _answer(first, expect=EXPECT), machine="m1", now=NOW, gate=None)
+    respond(desk, _answer(second, "respond", text="Wait.", expect={**EXPECT, "check_at": "2026-11-12T06:00:00Z"}),
+            machine="m1", now=NOW, gate=None)
+    from datetime import datetime, timezone
+
+    at = lambda text: datetime.fromisoformat(text.replace("Z", "+00:00")).astimezone(timezone.utc)  # noqa: E731
+    assert expectations_due(desk, now=at("2026-11-11T06:00:00Z")) == []
+    assert [r["item"] for r in expectations_due(desk, now=at("2026-11-12T06:00:00Z"))] == [second["id"]]
+    due = expectations_due(desk, now=at("2026-11-20T06:00:00Z"))
+    assert [r["item"] for r in due] == [second["id"], first["id"]]  # the longest due first
+    assert due[1]["text"] == EXPECT["text"] and due[1]["title"] == first["title"]
+
+    out = record_outcome(desk, first["id"], text="It did.", met="yes", by="principal", machine="m1",
+                         now="2026-11-18T06:00:00Z")
+    stored = desk.items[first["id"]]
+    assert stored["expectation"]["outcome"] == {"text": "It did.", "met": "yes", "by": "principal",
+                                               "at": "2026-11-18T06:00:00Z"}
+    assert stored["state"] == "completed" and stored["revision"] == first["revision"]
+    assert out["event"]["type"] == "equerry.item.annotated" and out["event"]["data"]["field"] == "expectation"
+    assert [e for e in _events(desk) if e["id"] == out["event"]["id"]]
+    assert [r["item"] for r in expectations_due(desk, now=at("2026-11-20T06:00:00Z"))] == [second["id"]]
+
+
+def test_an_outcome_is_recorded_once_and_only_against_an_expectation(desk):
+    item = _raise(desk)["item"]
+    with pytest.raises(KeyError):
+        record_outcome(desk, "itm-none", text="x", met="yes", by="principal", now=NOW)
+    respond(desk, _answer(item), machine="m1", now=NOW, gate=None)
+    with pytest.raises(ValueError, match="no expectation"):
+        record_outcome(desk, item["id"], text="x", met="yes", by="principal", now=NOW)
+    other = _raise(desk, dedupe_key="https://example.com/acme/widget/pull/44")["item"]
+    respond(desk, _answer(other, expect=EXPECT), machine="m1", now=NOW, gate=None)
+    for bad in ({"met": "mostly"}, {"text": "  "}):
+        with pytest.raises(ValueError):
+            record_outcome(desk, other["id"], **{"text": "x", "met": "no", "by": "principal", **bad}, now=NOW)
+    record_outcome(desk, other["id"], text="It did not.", met="no", by="principal", now=NOW)
+    with pytest.raises(ValueError, match="already recorded"):
+        record_outcome(desk, other["id"], text="Changed my mind.", met="yes", by="principal", now=NOW)
+    assert desk.items[other["id"]]["expectation"]["outcome"]["met"] == "no"
+
+
+def test_an_outcome_is_recorded_on_the_writer_of_record_only(desk, monkeypatch):
+    from equerry import verbs
+
+    item = _raise(desk)["item"]
+    respond(desk, _answer(item, expect=EXPECT), machine="m1", now=NOW, gate=None)
+    monkeypatch.setattr(verbs, "_desk_writer", lambda desk: "another-machine")
+    with pytest.raises(verbs.NotWriterOfRecord):
+        record_outcome(desk, item["id"], text="x", met="yes", by="principal", now=NOW)
+    assert "outcome" not in desk.items[item["id"]]["expectation"]

@@ -44,6 +44,7 @@ Writers: **raiser** (the producer that submitted it), **store** (the desk's writ
 | `reminder` | `{intent, verbatim, trigger, channel, done_when, echo, snoozes}` | no | the bosun (as raiser, `raised_by: secretary`) | see "A reminder" below |
 | `attention` | `{seen_at, seen_revision, shown_count}` | no | surfaces, via the store | the shown-ledger, per revision |
 | `last_response` | `{type, by, at, surface, revision}` | no | store, from a verb | a copy for snapshots; the events are the record |
+| `expectation` | `{text, check_at, by, at, outcome?: {text, met, by, at}}` | no | store, from a response's `expect`; `outcome` from `record_outcome` | what the decider expected, compared with the result later (below) |
 | `created`, `updated` | date-time (UTC) | yes | store | `2026-11-09T14:03:00Z` |
 | `ext` | `{<source>: {…}}` | no | adapter | `ext.openloops.pattern`; nothing equerry reads |
 
@@ -81,6 +82,8 @@ A response is a `VerbInvocation` (`equerry.item.responded` data): `item` (the it
 | `respond` | `text` | `working` | `responded`, `state_changed` | the text goes to the producer, who resolves the item or re-raises it with a new revision |
 | `ignore` | none, or `{reason: "not_for_me"}` | `rejected` | `responded`, `state_changed` | no effect; the refusal is labelled data for the representative; `not_for_me` says the item should never have reached the principal, and is what the decision stats' `precision` counts: of the answers, the share not labelled so, unknown until one is (any other reason or key in `args` is refused, at `record` and again at `apply`). It is chosen with the dismissal: a plain dismissal cannot be relabelled |
 | `later` | `until`: a date-time or `on_change` | unchanged | `responded`, `annotated` (`remind_at`) | hidden until `remind_at` (the tick writes `woke`) or until the revision changes |
+
+**Expected outcome.** A decision (`accept`, `edit`, `respond`, `ignore`; not `later`) may carry `expect: {text, check_at}`: what the principal expects to happen and when to look again. It is optional, so it adds no step to a response. The store copies it to the item as `expectation` (with the response's `by` and `at`; a later decision's expectation replaces it, and the responded events keep every one). It is not part of the idempotency key: the first recorded wins. From `check_at` on, `expectations_due` (`python -m equerry expectations-due`) lists it until `record_outcome` (`python -m equerry record-outcome ITEM TEXT MET BY`, `MET` one of `yes`, `partly`, `no`, `unclear`; on the writer of record, once) writes `expectation.outcome` and one `annotated` event (`field: expectation`). The item keeps its state and revision. This is what lets a decision be judged by its result, where a team's coverage line (`TeamOutcome`) records only how a deliverable was received.
 
 The interface report's verbs map onto these: `choose(option)` and `approve` are `accept` with `{option}`; `request_changes(text)` and `reply(text)` are `respond`; `dismiss` is `ignore`; `delegate` and `spot_check` wait for v2.
 

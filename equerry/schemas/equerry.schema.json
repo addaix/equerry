@@ -517,6 +517,9 @@
             }
           }
         },
+        "expectation": {
+          "$ref": "#/$defs/Expectation"
+        },
         "created": {
           "type": "string",
           "format": "date-time"
@@ -801,7 +804,8 @@
             "review",
             "attention",
             "labels",
-            "remind_at"
+            "remind_at",
+            "expectation"
           ]
         },
         "value": {},
@@ -1395,6 +1399,26 @@
             }
           ]
         },
+        "expect": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "text",
+            "check_at"
+          ],
+          "description": "Optional, with a decision (accept, edit, respond, ignore; not later): what the principal expects to happen and when to look again. Stored on the item as its expectation. Not part of the idempotency key: the first recorded wins.",
+          "properties": {
+            "text": {
+              "type": "string",
+              "minLength": 1
+            },
+            "check_at": {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$"
+            }
+          }
+        },
         "by": {
           "type": "string"
         },
@@ -1760,6 +1784,75 @@
         }
       },
       "description": "The consent table's verdict on an action: its setting, where the setting came from, and the classification rule."
+    },
+    "Expectation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "text",
+        "check_at",
+        "by",
+        "at"
+      ],
+      "description": "What the person deciding expected to happen, recorded with the response, so the decision can later be compared with its result, not only with its reception. Optional: nothing asks for it.",
+      "properties": {
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The expected result, in the decider's words."
+        },
+        "check_at": {
+          "type": "string",
+          "format": "date-time",
+          "description": "When to look again: from then on it is listed as due until an outcome is recorded."
+        },
+        "by": {
+          "type": "string",
+          "description": "Who expected it (the response's by)."
+        },
+        "at": {
+          "type": "string",
+          "format": "date-time",
+          "description": "When it was recorded (the response's time)."
+        },
+        "outcome": {
+          "$ref": "#/$defs/ExpectationOutcome"
+        }
+      }
+    },
+    "ExpectationOutcome": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "text",
+        "met",
+        "by",
+        "at"
+      ],
+      "description": "What came of a decision, recorded against its expectation (equerry.verbs.record_outcome).",
+      "properties": {
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "description": "What happened."
+        },
+        "met": {
+          "enum": [
+            "yes",
+            "partly",
+            "no",
+            "unclear"
+          ],
+          "description": "Whether the expectation was met."
+        },
+        "by": {
+          "type": "string"
+        },
+        "at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
     }
   }
 }

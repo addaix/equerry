@@ -246,5 +246,20 @@ def attempt(item_id: str, *, by: str, rootdir: str = "", machine: str = "") -> d
     out = verbs.attempt(desk, item_id, by=by, gate=gate, machine=machine or None)
     return {"ok": out["ok"], "reason": out["reason"], "action": out["action"], "before": out["before"]}
 
-TOOLS = [validate_file, kinds, list_items, get_item, submit, record, apply, respond, attempt, decision_stats, team_log, team_roster, consent_decide,
-         gate_check]
+def record_outcome(item_id: str, *, text: str, met: str, by: str, rootdir: str = "", machine: str = "") -> dict[str, Any]:
+    """Record what came of a decision against its expectation (``met``: yes, partly, no or unclear), once;
+    on the writer of record. See :func:`equerry.verbs.record_outcome`."""
+    out = verbs.record_outcome(mk_desk(rootdir or None), item_id, text=text, met=met, by=by, machine=machine or None)
+    return {"item": out["item"]["id"], "expectation": out["item"]["expectation"]}
+
+
+def expectations_due(*, rootdir: str = "") -> list[dict[str, Any]] | dict[str, Any]:
+    """The decisions whose expectation is due and has no outcome yet, the longest due first.
+    See :func:`equerry.items.expectations_due`."""
+    if not _has_desk(rootdir):
+        return {"ok": False, "error": _NO_DESK}
+    return items.expectations_due(mk_desk(rootdir or None))
+
+
+TOOLS = [validate_file, kinds, list_items, get_item, submit, record, apply, respond, attempt, record_outcome,
+         expectations_due, decision_stats, team_log, team_roster, consent_decide, gate_check]
