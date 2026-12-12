@@ -56,7 +56,7 @@ A draft for the principal's own use, built from the principal's own template. Co
 - [ ] The activity declaration number (numéro de déclaration d'activité) exists, or the principal has decided training is sold without one and therefore without public funding.
 - [ ] BPF: the annual pedagogical and financial report is filed in its campaign; in 2026 the campaign ran from 1 April to 31 May [23]. The next year's dates confirmed each spring from Centre Inffo or the administration (to verify each year).
 - [ ] BPF data captured as each training is delivered, not reconstructed in May: trainees, hours, revenue by funding source (the exact fields to verify against the year's form).
-- [ ] Qualiopi: held before any training is sold with public or pooled funding (OPCO, CPF, France Travail, regions); required since 1 January 2022 [24]. Without it, the funding route is the client's own budget.
+- [ ] Qualiopi: held before any training is invoiced, as the training organisation, with public or pooled funding (OPCO, CPF, France Travail, regions); required since 1 January 2022 [24]. A subcontractor of a certified organisation does not need it for OPCO-funded work; for CPF it does, unless it is on the micro-social regime under the micro ceiling (Code du travail R6333-6-3, which also waives the certifier's habilitation). Without either, the funding route is the client's own budget.
 - [ ] Per contract: the funding route chosen and written; the training agreement sent to legal for review.
 - [ ] The AI Act's AI-literacy duty on client organisations noted as a selling point and an obligation, with legal's source (equerry-legal's sources [37]).
 
