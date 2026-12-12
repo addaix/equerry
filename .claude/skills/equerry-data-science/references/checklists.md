@@ -6,7 +6,7 @@ Each checklist is something the `checker` sub-agent can verify a deliverable aga
 
 - [ ] **Decision**: the decision the model serves, and what changes if it is right or wrong.
 - [ ] **Target and unit**: what is predicted, for which unit (a row, a user, a session, a time step), at which moment, with which information available then.
-- [ ] **Metric**: one primary metric that matches the decision's costs, plus its interval (bootstrap or repeated splits), computed by script.
+- [ ] **Metric**: one primary metric that matches the decision's costs, plus its interval, computed by script: a bootstrap of the test rows, or nested cross-validation (the spread of plain repeated cross-validation understates the uncertainty [5]).
 - [ ] **Splits written before the first fit**: train, validation, test; grouped or time-ordered when rows are not independent; the test set touched once [1].
 - [ ] **Leakage listed**: features computed after the prediction moment, duplicates across splits, preprocessing fitted on all data (fit every transform inside the pipeline, on training folds only [2]).
 - [ ] **Baseline**: a trivial one (majority, mean, last value) and a classical one (linear or tree ensemble), on the same splits.
@@ -18,7 +18,7 @@ Each checklist is something the `checker` sub-agent can verify a deliverable aga
 ## 2. Review of a plan, notebook or model (modelling concern)
 
 1. **Question before model.** The decision and target are stated before the method.
-2. **Baseline present.** A classical baseline on the same splits; the challenger beats it by more than the interval.
+2. **Baseline present.** A classical baseline on the same splits; the challenger's gain is the paired difference on the same test rows (a paired bootstrap, or the corrected resampled t-test over repeated splits [6]) and its interval excludes zero, never two separate intervals compared.
 3. **No leakage.** Transforms fitted inside cross-validation; no future information; no duplicates across splits.
 4. **Uncertainty reported.** Every headline number has an interval or a spread over seeds and splits.
 5. **Held-out, once.** The test set was not used to choose anything.
@@ -31,12 +31,12 @@ Each checklist is something the `checker` sub-agent can verify a deliverable aga
 
 After `differentiable-classical-ml.md` §1 to §4.
 
-- [ ] **Classical fit first**: each stage fitted classically; its score on the held-out set recorded as the baseline.
+- [ ] **Classical fit first**: each stage fitted classically; its test score recorded as the baseline.
 - [ ] **Mapping per stage**: the module, the warm start, frozen or free, and the relaxation and its temperature where one is needed (mapping table, §2).
 - [ ] **Step-zero equality**: the module chain reproduces the classical pipeline's held-out outputs within a stated tolerance before any training.
-- [ ] **Pull towards the start**: λ for ‖θ − θ₀‖² per free block, or a stated reason for none {L2-SP}.
+- [ ] **Pull towards the start**: λ for ‖θ − θ₀‖² per free block, or a stated reason for none {30}.
 - [ ] **Staged unfreezing**: the order in which blocks are freed and their learning rates.
-- [ ] **Early stopping on held-out data**: never on the training loss (warm starts can generalise worse {Ash and Adams}).
+- [ ] **Tuned on validation, scored on test once**: early stopping, λ, τ and the unfreezing order are chosen on the validation split, never on the training loss (warm starts can generalise worse {37}) and never on the test set, which gives the final score once.
 - [ ] **Drift reported per block** beside the gain: principal angles to the PCA subspace, centroid displacement in units of cluster spread, ‖θ − θ₀‖ / ‖θ₀‖.
 - [ ] **Verdict as a pair**: gain with its interval, drift per block; a large drift is called a different model.
 - [ ] **Tool named**: Hummingbird for an exact tensor copy of fitted trees; hand-written modules otherwise.

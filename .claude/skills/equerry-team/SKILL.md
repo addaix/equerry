@@ -1,7 +1,7 @@
 ---
 name: equerry-team
 description: "Run an ask through a team of the equerry organisation: check the letter runs, frame the ask neutrally, force an escalation the domain's line requires, have the team's lead judge coverage from artefacts, run the commands the lead cannot, verify the work outside the model, have the checker write eval cases, distil a small primitive from checked work and admit it after quick checks, without waiting for the principal. Use for any ask to a team (legal, finance, people, bizdev, marketing, product, engineering, ventures, data science): 'ask legal', 'have finance look at', 'what would marketing say', 'run this past the team', 'which team handles this', 'is this covered', and whenever a <team>-lead sub-agent is about to be called. The leads themselves preload equerry-lead, not this skill."
-metadata: {equerry: {team: all, class: mechanic, origin: human, origin_ask: "docs/teams.md", version: "4", status: active}}
+metadata: {equerry: {team: all, class: mechanic, origin: human, origin_ask: "docs/teams.md", version: "5", status: active}}
 ---
 
 # equerry-team: assess, act, verify, distil
@@ -138,7 +138,7 @@ A lead asks with `run: <command>` or the ask needs the output; you run it and pa
 
 Anything else (a verb that writes, sends, installs or deletes; a script that opens files or the network) is not a lead's read: if the ask needs that action, take it yourself under the consent table, or put it in your reply, and tell the lead in one line.
 
-**Work a lead plans but no read can do** (a fit or an evaluation on a dataset, a long computation, a build): send it to a worker session with a shell through the host's dispatch skill, with the lead's plan as its brief and one work folder named in the brief. The worker writes its results there; the `checker` and the lead read them there, since nothing else outlives the worker's session. Then continue the same lead with the results under `Pasted:`. The worker is the host's, not the team's: it is not a primitive and joins no roster.
+**Work a lead plans but no read can do** (a fit or an evaluation on a dataset, a long computation): send it to a worker session with a shell through the host's dispatch skill, with the lead's plan as its brief. It is an action of yours, so it goes under the consent table like any other: the run's own classes apply (money spent on compute or data, personal or client data), and the lead's open `Consult:` lines are answered before it starts. The brief names one work folder, by default `<Team records>/<team>/work/<ask id>/`, never inside a code repository; the worker writes its results there, and the `checker` and the lead read them there, since nothing else outlives the worker's session. Then continue the same lead with the results under `Pasted:`, or, when it is gone, a fresh call with the same prompt, the plan and the folder (as at step 6). A build is not such work: it is a dispatch brief for the engineering team. The worker is the host's, not the team's: it is not a primitive and joins no roster.
 
 ## Appending a log line
 

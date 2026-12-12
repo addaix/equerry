@@ -18,16 +18,16 @@ Read this before any ask that proposes a neural model for tabular or signal data
 ```
 
 1. **Fit classically.** Each step is fitted the usual way (closed form or a convex solver). This is the baseline and the warm start θ₀.
-2. **Map to modules.** Each fitted step becomes a module with the same parameters, so the chain's output equals the classical pipeline's at step zero. Check that equality numerically before training (tolerance 1e-5 on held-out data).
+2. **Map to modules.** Each fitted step becomes a module with the same parameters, so the chain's output equals the classical pipeline's at step zero. Check that equality numerically before training (tolerance 1e-5 on validation data). Where a stage is approximated (random Fourier or Nyström features for a kernel) or relaxed (soft trees, soft kNN at a finite τ), the equality is against the pipeline with that approximation or relaxation, which becomes the baseline, and the tolerance is stated for it; the gap to the original pipeline is reported once.
 3. **Train the chain.** Optimise all parameters on the task loss, starting from θ₀. The gain is joint optimisation: PCA picks the directions the downstream model needs, not those of largest variance; the kernel's bandwidth fits the decision boundary, and so on.
 
-**The closest precedent** is a translation of fitted scikit-learn pipelines into networks that were then fine-tuned [1]: warm starts beat cold starts, gains grew with data, and on a mid-sized dataset only the most constrained of its four trainability levels helped. Those levels are the practical drift dial (§3).
+**The closest precedent** is a translation of fitted scikit-learn pipelines into networks that were then fine-tuned [1]: warm starts beat cold starts and gains grew with data; on its smallest dataset only the most constrained of its four levels of tree parametrisation improved the result. Those levels concern the trees only; for a whole pipeline the dial is §3.
 
 ## 2. Classical → neural mapping
 
 | Classical step | Module | Warm start from | Relaxation needed | Notes |
 |---|---|---|---|---|
-| Standard scaler | fixed affine layer (or batch norm [2]) | μ, σ | none | usually frozen; freeing it changes little |
+| Standard scaler | fixed affine layer (or batch norm [2], in eval mode: in training mode it normalises by each batch and breaks the step-zero equality) | μ, σ | none | usually frozen; freeing it changes little |
 | Linear / multilinear regression, logistic regression | linear layer (+ sigmoid / softmax) | OLS or ridge coefficients | none | exact equivalence |
 | LDA | linear layer; Deep LDA as the end-to-end form [3] | the discriminant directions | none | |
 | PCA | linear autoencoder, or a linear layer initialised to the components | the top-k eigenvectors | none | an unregularised linear AE learns the PCA *subspace* only [4]; with L2 regularisation the decoder's left singular vectors are the principal directions [5], and non-uniform L2 recovers them ordered and axis-aligned, though slowly under gradient descent [6] |
@@ -48,12 +48,12 @@ Joint training moves parameters away from θ₀, and the classical reading (thes
 3. **Stage the unfreezing**: train the head first, then unfreeze earlier blocks one at a time with smaller learning rates (gradual unfreezing [32]; linear probe then fine-tune [33]).
 4. **Measure the drift** and report it beside the score: principal angles between the trained projection and the PCA subspace; centroid displacement in units of cluster spread; weight distance ‖θ − θ₀‖ / ‖θ₀‖ per block.
 
-A result is reported as a pair: the gain on held-out data, and the drift per block. A gain bought with large drift is a different model, not a tuned classical one, and is said to be so.
+Early stopping, λ, τ and the unfreezing order are chosen on the validation split; the test set gives the final score once. A result is reported as a pair: the gain on the test set, and the drift per block. A gain bought with large drift is a different model, not a tuned classical one, and is said to be so.
 
 ## 4. When it is worth it, and when not
 
 - **Tabular data**: on medium-sized tables (about 10k rows) tuned tree ensembles still beat deep models [34], and no family wins everywhere [35]; on small tables a pretrained tabular foundation model (TabPFN) now beats tuned tree ensembles [36]. Start from the classical pipeline, keep the strongest of these as a second baseline, and treat end-to-end training as a challenger that must beat both on the same splits.
-- **Warm starts can generalise worse** than a fresh start: a network trained on part of the data, then trained on further as the data grow, generalises worse than one trained from scratch on all of it [37] (a neural warm start, not a classical one). Use a held-out set, early stopping and the pull towards θ₀; never judge on the training loss.
+- **Warm starts can generalise worse** than a fresh start: a network trained on part of the data, then trained on further as the data grow, generalises worse than one trained from scratch on all of it [37] (a neural warm start, not a classical one). Use a validation split for early stopping, the pull towards θ₀, and the test set once for the score; never judge on the training loss.
 - **Relaxations have a temperature**: too high and the soft model is not the classical one at step zero; too low and gradients vanish. Anneal τ, and check the step-zero equality at the chosen τ.
 - **Interpretable by construction** is the other route: neural additive models [38] keep one shape function per feature instead of warm-starting a classical pipeline.
 - **Worth it when** the pipeline's stages were fitted to proxy objectives (variance, reconstruction, within-cluster distance) that differ from the task's, when the data are large enough to move many parameters, or when the stages must adapt together to a new domain.
