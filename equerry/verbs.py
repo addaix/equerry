@@ -67,6 +67,12 @@ TERMINAL = frozenset({"completed", "failed", "canceled", "rejected"})
 AWAITING = frozenset({"input-required"})
 DECISION_FIELDS = ("ask", "decision", "action_request", "action_class")
 EXPECTATIONS = "expectations"  # create-once, beside responses/: what the principal expects of a decision, by its key
+#: Create-once, written by the writer of record: the expectations that can never be attached again (attached, or their
+#: response is not, and never again will be, its item's latest decision), so ``apply`` reads only the others.
+EXPECTATIONS_SETTLED = "expectations-settled"
+#: Create-once, written by the writer of record: the expectations whose item fails the ``Item`` schema, each refused
+#: (logged) once; they are tried again on every ``apply``, in case the item is mended.
+EXPECTATIONS_REFUSED = "expectations-refused"
 UNREADABLE_GRACE_S = 3600  # a response file unreadable for longer than this is refused, not awaited
 STORE_FIELDS = ("id", "revision", "state", "created", "updated", "last_response", "attention", "expectation")
 PRINCIPAL_FIELDS = ("remind_at",)  # the principal's later sets it; a raiser's value counts on creation and revision
@@ -729,10 +735,26 @@ def _attach_expectations(desk: Desk, log: EventLog, now: str) -> list[dict[str, 
     """Put each stored expectation on its item while its response is the item's latest decision, once;
     an expectation that arrives after its response (a sync copies folders in any order) is attached then.
     One ``annotated`` event (``field: expectation``, id ``expect-<key>``) per attachment, appended
-    before the item is written, so a crash between the two leaves the event, never the item alone."""
+    before the item is written, so a crash between the two leaves the event, never the item alone.
+
+    An expectation that can never be attached again is marked settled (:data:`EXPECTATIONS_SETTLED`) and
+    not read again: so ``apply`` reads only the expectations still waiting, never every one ever written.
+    One whose item fails the ``Item`` schema is refused once (``equerry.item.refused``, id
+    ``expect-refused-<key>``, :data:`EXPECTATIONS_REFUSED`) and tried again on every ``apply``."""
     events = []
     store = _expectations(desk)
+    settled = CreateOnceFiles(desk.rootdir / EXPECTATIONS_SETTLED)
+    done = set(settled)  # one listing: a settled key's file is never read
+
+    def settle(key: str, why: str) -> None:
+        try:
+            settled.add(key, {"settled": why})
+        except KeyConflict:
+            pass  # settled already, for another reason
+
     for key in store:
+        if key in done:
+            continue
         try:
             expect = store[key]
             if errors(expect, "ResponseExpectation"):
@@ -742,12 +764,21 @@ def _attach_expectations(desk: Desk, log: EventLog, now: str) -> list[dict[str, 
             continue  # not readable yet, or its item is gone
         last = item.get("last_response") or {}
         current = item.get("expectation") or {}
-        if last.get("key") != key or last.get("type") == "later" or current.get("key") == key:
+        if current.get("key") == key:
+            settle(key, "attached")
+            continue
+        if last.get("key") != key:
+            if key in desk.applied:  # applied (or refused), and another answer is the latest: never again
+                settle(key, "superseded")
+            continue  # else its response is not applied yet
+        if last.get("type") == "later":
+            settle(key, "later")
             continue
         expectation = {"text": expect["text"], "check_at": expect["check_at"], "key": key,
                        "revision": last["revision"], "by": last["by"], "at": last["at"]}
         new = {**item, "expectation": expectation, "updated": now}
-        if errors(new, "Item"):
+        if problems := errors(new, "Item"):
+            events += _refuse_expectation(desk, key, item, last, problems[0], log, now)
             continue
         event = cloudevent("equerry.item.annotated", {"field": "expectation", "value": expectation, "by": last["by"]},
                            source=log.source, subject=item["id"], id=f"expect-{key}", time=now)
@@ -756,8 +787,28 @@ def _attach_expectations(desk: Desk, log: EventLog, now: str) -> list[dict[str, 
             desk.items.put(item["id"], new, if_match=version)
         except WriteConflict:
             continue  # retried on the next apply
+        settle(key, "attached")
         events.append(event)
     return events
+
+
+def _refuse_expectation(desk: Desk, key: str, item: Mapping[str, Any], last: Mapping[str, Any], problem: str,
+                        log: EventLog, now: str) -> list[dict[str, Any]]:
+    """Log, once per key, that an expectation cannot be attached because its item fails the ``Item`` schema.
+    The event goes first: a crash before the mark logs it again on the next ``apply``, which readers dedupe."""
+    refused = CreateOnceFiles(desk.rootdir / EXPECTATIONS_REFUSED)
+    if key in refused:
+        return []
+    data = {"reason": "not_allowed", "idempotency_key": key, "by": str(last.get("by") or "unknown"),
+            "detail": f"expectation not attached: the item fails the Item schema ({problem})"}
+    event = cloudevent("equerry.item.refused", data, source=log.source, subject=item["id"],
+                       id=f"expect-refused-{key}", time=now)
+    log.append(event)
+    try:
+        refused.add(key, {"refused": "the item fails the Item schema"})
+    except KeyConflict:
+        pass  # marked already (a hand edit): the event is logged either way
+    return [event]
 
 
 def respond(desk: Desk, invocation: Mapping[str, Any], *, machine: str | None = None, now: str | None = None,

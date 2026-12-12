@@ -616,3 +616,71 @@ def test_record_outcome_off_the_writer_is_an_answer_not_a_traceback(desk, monkey
     monkeypatch.setattr(verbs, "_desk_writer", lambda desk: "another-machine")
     out = tools.record_outcome(item["id"], text="x", met="yes", by="principal", rootdir=str(desk.rootdir))
     assert out["ok"] is False and "writer of record" in out["error"]
+
+
+# --- follow-ups after review (#124) --------------------------------------------------------------------------
+
+
+def _reads_of_expectations(monkeypatch):
+    """The keys whose expectation file ``apply`` reads, in order."""
+    from equerry.store import CreateOnceFiles
+
+    read, real = [], CreateOnceFiles.__getitem__
+
+    def spy(self, key):
+        if self.rootdir.name == "expectations":
+            read.append(key)
+        return real(self, key)
+
+    monkeypatch.setattr(CreateOnceFiles, "__getitem__", spy)
+    return read
+
+
+def test_an_attached_expectation_is_settled_and_never_read_again(desk, monkeypatch):
+    item, out = _decided(desk)
+    assert (desk.rootdir / "expectations-settled" / f"{out['key']}.json").exists()
+    read = _reads_of_expectations(monkeypatch)
+    apply(desk, machine="m1", now=NOW, gate=None)
+    assert read == []
+
+
+def test_a_superseded_expectation_is_settled_and_never_read_again(desk, monkeypatch):
+    item = _raise(desk)["item"]
+    first = respond(desk, _answer(item, "respond", text="Wait."), machine="m1", now=NOW, gate=None)
+    again = _raise(desk, ask="Approve the merge now.")["item"]
+    respond(desk, _answer(again), machine="m1", now=NOW, gate=None)  # the latest decision now
+    record(desk, _answer(item, "respond", text="Wait.", expect=EXPECT), machine="m1", now=NOW)  # arrives late
+    read = _reads_of_expectations(monkeypatch)
+    assert apply(desk, machine="m1", now=NOW, gate=None)["events"] == []
+    assert read == [first["key"]]  # read once, found superseded
+    assert apply(desk, machine="m1", now=NOW, gate=None)["events"] == []
+    assert read == [first["key"]]  # and never again
+    assert "expectation" not in desk.items[item["id"]]
+
+
+def test_an_expectation_waiting_for_its_answer_is_read_until_it_is_attached(desk, monkeypatch):
+    item = _raise(desk)["item"]
+    rec = record(desk, _answer(item, expect=EXPECT), machine="m1", now=NOW)
+    (desk.rootdir / "responses" / f"{rec['key']}.json").rename(desk.rootdir / "parked.json")  # not synced yet
+    read = _reads_of_expectations(monkeypatch)
+    apply(desk, machine="m1", now=NOW, gate=None)
+    assert read == [rec["key"]] and not (desk.rootdir / "expectations-settled" / f"{rec['key']}.json").exists()
+    (desk.rootdir / "parked.json").rename(desk.rootdir / "responses" / f"{rec['key']}.json")
+    apply(desk, machine="m1", now=NOW, gate=None)
+    assert desk.items[item["id"]]["expectation"]["key"] == rec["key"]
+
+
+def test_an_item_that_fails_its_schema_refuses_the_expectation_once(desk):
+    item = _raise(desk)["item"]
+    out = respond(desk, _answer(item), machine="m1", now=NOW, gate=None)
+    stored = desk.items[item["id"]]
+    desk.items[item["id"]] = {**stored, "revision": 0}  # broken for a reason unrelated to the expectation
+    record(desk, _answer(item, expect=EXPECT), machine="m1", now=NOW)
+    first = apply(desk, machine="m1", now=NOW, gate=None)["events"]
+    assert [(e["type"], e["id"]) for e in first] == [("equerry.item.refused", f"expect-refused-{out['key']}")]
+    assert "Item schema" in first[0]["data"]["detail"]
+    equerry.validate(first[0], "Event")
+    assert apply(desk, machine="m1", now=NOW, gate=None)["events"] == []  # once
+    desk.items[item["id"]] = stored  # mended
+    attached = apply(desk, machine="m1", now=NOW, gate=None)["events"]
+    assert [e["id"] for e in attached] == [f"expect-{out['key']}"]
