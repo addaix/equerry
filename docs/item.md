@@ -25,7 +25,7 @@ Writers: **raiser** (the producer that submitted it), **store** (the desk's writ
 | `why_now` | string, ≤ ~15 words | yes | raiser | "Third similar ask this month; gates passed." |
 | `if_ignored` | string | no | raiser | "The next IP question is answered by hand again." |
 | `said` | `{at, basis}` | no | raiser | `{at: "2026-11-09T14:02Z", basis: "transcript"}`: the claim's own time, never restamped |
-| `decision` | `{question, options[], recommendation, confidence, confidence_basis}` or null | no | raiser | options are strings or `{id, label, effect, action_class, reversibility}` (Task); `confidence` is `low`, `moderate` or `high`, the weakest of `confidence_basis` `{margin, flips_if, facts_read, run_cap}`, never a score; the gate requires `high` for `route: auto` and never widens a route on it |
+| `decision` | `{question, options[], recommendation, confidence, confidence_basis}` or null | no | raiser | options are strings or `{id, label, effect, action_class, reversibility, action_request}` (Task; an option's `action_request` routes the item by its strictest option: [consent-table.md](consent-table.md)); `confidence` is `low`, `moderate` or `high`, the weakest of `confidence_basis` `{margin, flips_if, facts_read, run_cap}`, never a score; the gate requires `high` for `route: auto` and never widens a route on it |
 | `action_request` | `{action, args}` | no | raiser | `{action: "merge_pr", args: {url: …}}`; absent when accepting only acknowledges |
 | `allowed_responses` | subset of the five verbs | no (all five) | raiser; gate may narrow | `["accept", "respond", "ignore", "later"]` |
 | `action_class` | consent class | no | gate, by rule | `create_agent_primitive` (see [consent-table.md](consent-table.md)) |

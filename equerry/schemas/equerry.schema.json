@@ -620,6 +620,23 @@
             "one_way",
             "unknown"
           ]
+        },
+        "action_request": {
+          "description": "What choosing this option would hand to an agent, when it is an action: the gate routes the item by the strictest of its own action_request and its options' (an agent performs only the item's action_request until a response can name the option chosen).",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "action"
+          ],
+          "properties": {
+            "action": {
+              "type": "string",
+              "description": "A verb the acting session understands: merge_pr, admit_primitive, send_message ..."
+            },
+            "args": {
+              "type": "object"
+            }
+          }
         }
       }
     },

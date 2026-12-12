@@ -843,18 +843,22 @@ class Gate:
     floor_facts: bool = True
 
     def verdict(self, item: Mapping[str, Any]) -> Verdict | None:
-        """The verdict on the item's ``action_request``; ``None`` when it has none."""
-        request = item.get("action_request")
-        if not isinstance(request, Mapping) or not request.get("action"):
+        """The verdict on the item's actions: its ``action_request`` and each of its options' (the strictest of
+        them); ``None`` when it has none."""
+        requests = actions(item)
+        if not requests:
             return None
         layers = (list((self.layers(item) if callable(self.layers) else self.layers) or ()) + list(self.held_layers)
                   + self.letter_layers(item))
-        facts = self.facts(item) if callable(self.facts) else self.facts
         floors = [] if self.floor is None else [self.floor] if isinstance(self.floor, Table) else list(self.floor)
         blind = [] if self.floor_facts else [t for t in floors if t.source == "default"]  # judged without facts
-        return strictest(decide(request["action"], request.get("args"), table=t,
+        verdicts = []
+        for request in requests:  # each action with the facts about its own target, never another's
+            facts = self.facts({**item, "action_request": request}) if callable(self.facts) else self.facts
+            verdicts += [decide(request["action"], request.get("args"), table=t,
                                 facts=None if any(t is b for b in blind) else facts, layers=layers, today=self.today)
-                         for t in [self.table] + floors)
+                         for t in [self.table] + floors]
+        return strictest(verdicts)
 
     def letter_layers(self, item: Mapping[str, Any]) -> list[tuple[str, Mapping[str, Any]]]:
         """The ``letter:<team>`` layers for the teams the item's labels name (``team:<team>``). A label is the
@@ -902,14 +906,38 @@ class Gate:
         responses = list(allowed if allowed is not None else item.get("allowed_responses") or default_responses())
         if v.setting == "off":
             responses = [r for r in responses if r not in ACTING_RESPONSES] or list(BY_HAND_RESPONSES)
+        request = item.get("action_request")
+        bind = binding(request) if isinstance(request, Mapping) and request.get("action") else {}
         fields = {"action_class": v.action_class, "reversibility": v.reversibility,
                   "route": route(v, confidence=decision.get("confidence")),
-                  "consent": {**v.consent(), **binding(item["action_request"])}, "allowed_responses": responses}
+                  "consent": {**v.consent(), **bind}, "allowed_responses": responses}
         return fields, v
 
     def fields(self, item: Mapping[str, Any], *, allowed: Sequence[str] | None = None) -> dict[str, Any] | None:
         """The gate's fields for ``item``, or ``None``: see :meth:`route_item`."""
         return self.route_item(item, allowed=allowed)[0]
+
+
+def actions(item: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    """The actions an item can hand to an agent: its ``action_request``, then each option's (``decision.options``
+    entries that are objects with an ``action_request``), those that name an action. The gate routes the item by
+    the strictest of them, so an option that would do more than the item's own action is never let through by it.
+
+    >>> actions({"action_request": {"action": "open_pr"}, "decision": {"question": "?", "options": [
+    ...     "plain", {"id": "b", "label": "B", "action_request": {"action": "merge_pr"}}]}})
+    [{'action': 'open_pr'}, {'action': 'merge_pr'}]
+    """
+    out = []
+    request = item.get("action_request")
+    if isinstance(request, Mapping) and request.get("action"):
+        out.append(request)
+    decision = item.get("decision")
+    options = decision.get("options") if isinstance(decision, Mapping) else None
+    for option in options if isinstance(options, list) else ():
+        request = option.get("action_request") if isinstance(option, Mapping) else None
+        if isinstance(request, Mapping) and request.get("action"):
+            out.append(request)
+    return out
 
 
 def team_labels(item: Mapping[str, Any]) -> list[str]:

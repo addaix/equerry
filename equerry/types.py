@@ -96,6 +96,7 @@ class Option(TypedDict):
     effect: NotRequired[str]
     action_class: NotRequired[ActionClass]
     reversibility: NotRequired[Literal['two_way', 'one_way', 'unknown']]
+    action_request: NotRequired[ActionRequest]
 
 
 class Window(TypedDict):

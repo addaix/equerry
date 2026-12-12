@@ -57,6 +57,7 @@ from equerry.consent import ACTING_RESPONSES, FROM_DESK, GATE_FIELDS, GATE_FILE,
 from equerry.consent import bound as consent_bound
 from equerry.consent import TEAM_LABEL, act_refusal, binding, team_labels
 from equerry.consent import routed_data as consent_routed_data
+from equerry.consent import actions as consent_actions
 from equerry.contract import ValidationError, errors, validate
 from equerry.events import EventLog, cloudevent, machine_id, utc_now
 from equerry.store import CreateOnceFiles, Desk, KeyConflict, WriteConflict, file_name
@@ -241,7 +242,8 @@ def _warm_facts(gate: Gate, item: Mapping[str, Any], *, args: Any = None) -> Non
     try:
         if args is not None:
             item = {**item, "action_request": {**item["action_request"], "args": args}}
-        gate.facts(item)
+        for request in consent_actions(item):  # each option's target too, as the verdict reads them
+            gate.facts({**item, "action_request": request})
     except Exception:  # the verdict inside the lock asks again and reads a failure as "not resolved"
         pass
 
