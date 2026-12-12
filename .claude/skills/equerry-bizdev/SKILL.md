@@ -92,3 +92,4 @@ Borrow before hiring: ask the navigator first.
 - `references/checklists.md`: (1) pipeline review with MEDDICC, (2) proposal and SOW outline, (3) rate-card review, (4) French training compliance, (5) new-client event.
 - `references/evals.json`: the seed eval set (three golden asks with the expected verdict and escalation decision), the team's no-regression baseline for G4 and G6.
 - The private references of an instance (its offers, its rate card, its client list) live in `<Teams>/bizdev/references/`, never here.
+- **When choosing where to find clients, which prospects to contact first, or whether a channel, event or partnership is worth the principal's time**, read the instance's go-to-market and channel-evidence references when the roster lists them, and cite them. None listed: say so in the coverage block, and take any channel's odds from a sourced study, never from a success story.

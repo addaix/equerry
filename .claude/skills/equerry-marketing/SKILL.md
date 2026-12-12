@@ -92,3 +92,4 @@ Borrow before hiring: ask the navigator first.
 - `references/checklists.md`: (1) launch checklist, (2) customer-evidence log, (3) monthly scorecard.
 - `references/evals.json`: the seed eval set (three golden asks with the expected verdict and escalation decision), the team's no-regression baseline for G4 and G6.
 - The private references of an instance (its offers' positioning pages, its evidence log, its channel accounts) live in `<Teams>/marketing/references/`, never here.
+- **When choosing where to find clients, or what to publish** (posts, video, talks, webinars, ads, platforms, events), read the instance's channel-evidence reference when the roster lists it, and cite it; rank channels by clients per hour of the principal's time. For an expert service, content mostly makes referrals and outreach convert; treat it as a lead source only on evidence.
