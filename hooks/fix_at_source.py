@@ -43,11 +43,14 @@ The event log (setting ``event_log``; ``$FIX_AT_SOURCE_LOG`` overrides it) is th
 documented output for readers such as a weekly look. One JSON line per event, metadata
 only, never prompt text: ``{"v": 1, "ts", "session", "cwd", "event"}``, where ``event`` is
 ``trigger-prompt``, ``trigger-fix-commit``, ``stop-block`` or ``writeback-seen`` (logged
-at a stop once per resolved trigger). A ``trigger-prompt`` also carries ``strength``:
-``strong`` (a correction, which arms the Stop check) or ``weak`` (a standing-instruction
-phrasing, which only injects the line); events logged before the field have none.
-"Corrections written back" is ``writeback-seen`` over the triggers that can be resolved:
-fix commits and strong prompts.
+at a stop for the latest resolved trigger). A ``trigger-prompt`` also carries ``strength``:
+``strong`` (a correction's phrasing, which arms the Stop check when the transcript shows the
+human typed it) or ``weak`` (a standing-instruction phrasing, which only injects the line and
+never arms it); events logged before the field have none. "Corrections written back" is
+read as ``writeback-seen`` over the triggers that can be resolved (fix commits and strong
+prompts): an approximation, since one ``Write-back:`` line resolves every trigger before it
+and a strong prompt that was not the human typing (a slash command's arguments, a scheduled
+turn) is counted but never arms the stop.
 
 The digest (setting ``digest``) is append-only JSON lines, one per rule landed without
 the principal: ``{"v": 1, "at", "repo", "pr", "rule", "origin", "why", "revert",
@@ -354,18 +357,19 @@ def _log_file(settings):
 
 def log(event, name, *, log_file, fields=None):
     """Append one metadata line (schema in the module docstring); never content. ``fields``
-    adds metadata keys an event carries beyond the common ones (``strength``)."""
+    adds metadata keys an event carries beyond the common ones (``strength``); it never
+    replaces a common one."""
     log_file = Path(log_file)
     try:
         log_file.parent.mkdir(parents=True, exist_ok=True)
         with open(log_file, "a", encoding="utf-8") as f:
-            f.write(json.dumps(dict({
+            f.write(json.dumps(dict(fields or {}, **{
                 "v": LOG_SCHEMA_VERSION,
                 "ts": time.strftime("%Y-%m-%dT%H:%M:%S"),
                 "session": event.get("session_id"),
                 "cwd": event.get("cwd"),
                 "event": name,
-            }, **(fields or {}))) + "\n")
+            })) + "\n")
     except OSError:
         pass
 
