@@ -6,10 +6,14 @@ Run: ``python3 hooks/test_fix_at_source.py`` (stdlib ``unittest``; no dependenci
 import io
 import json
 import os
+import re
+import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
+from unittest import mock
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -418,6 +422,273 @@ class Held(unittest.TestCase):
         run, _ = self.fake_gh([], code=1)
         with self.assertRaises(RuntimeError):
             fas.held_overdue(settings=_settings(), run=run)
+
+
+def _git_at_least(major, minor):
+    try:
+        found = re.search(r"(\d+)\.(\d+)", subprocess.run(["git", "--version"], capture_output=True, text=True).stdout)
+    except OSError:
+        return False
+    return bool(found) and (int(found.group(1)), int(found.group(2))) >= (major, minor)
+
+
+class Retire(unittest.TestCase):
+    def setUp(self):
+        d = Path(tempfile.mkdtemp())
+        self.settings = _settings(digest=str(d / "landed.jsonl"), event_log=str(d / "events.jsonl"))
+        self.digest, self.log = d / "landed.jsonl", d / "events.jsonl"
+
+    def ago(self, days, *, local=False):
+        when = fas._now() - fas.timedelta(days=days)
+        return fas._local_naive(when) if local else when.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def write(self, path, rows):
+        path.write_text("".join(json.dumps(r) + "\n" for r in rows) + "not json\n")
+
+    def git_repo(self, commits, *, remote="git@github.com:acme/_private.git"):
+        """A checkout with ``commits`` (message, days ago) and ``remote`` as its origin."""
+        repo = Path(tempfile.mkdtemp())
+        env = dict(os.environ, GIT_AUTHOR_NAME="a", GIT_AUTHOR_EMAIL="a@example.com", GIT_COMMITTER_NAME="a",
+                   GIT_COMMITTER_EMAIL="a@example.com", GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+        git = lambda *a, **kw: subprocess.run(["git", "-C", str(repo), *a], check=True, capture_output=True,  # noqa: E731
+                                              text=True, env=dict(env, **kw))
+        git("init", "-q")
+        if remote:
+            git("remote", "add", "origin", remote)
+        for message, days in commits:
+            when = (fas._now() - fas.timedelta(days=days)).astimezone(fas.timezone(fas.timedelta(hours=-5)))
+            stamp = when.strftime("%Y-%m-%dT%H:%M:%S%z")
+            git("commit", "-q", "--allow-empty", "--cleanup=verbatim", "-m", message, GIT_AUTHOR_DATE=stamp,
+                GIT_COMMITTER_DATE=stamp)
+        self.git = git
+        return repo
+
+    def test_old_write_backs_with_the_triggers_since(self):
+        self.write(self.digest, [
+            {"at": self.ago(100), "repo": "acme/skills", "pr": "u-old", "rule": "link issues", "origin": "skill gap"},
+            {"at": self.ago(100), "repo": "acme/skills", "pr": "u-old", "rule": "link issues", "origin": "again"},
+            {"at": self.ago(10), "repo": "acme/skills", "pr": "u-new", "rule": "recent", "origin": "x"},
+            {"at": self.ago(-3), "repo": "acme/skills", "pr": "u-future", "rule": "f", "origin": "x"},
+            {"repo": "acme/skills", "pr": "u-no-at", "rule": "f", "origin": "x"},
+            {"at": 5, "repo": "acme/skills", "pr": "u-bad-at", "rule": "f", "origin": "x"},
+            [1, 2], None, "a string",
+        ])
+        self.write(self.log, [
+            {"ts": self.ago(120, local=True), "event": "trigger-prompt", "cwd": "/w/skills"},  # before it landed
+            {"ts": self.ago(50, local=True), "event": "trigger-prompt", "strength": "strong", "cwd": "/w/skills"},
+            {"ts": self.ago(40, local=True), "event": "trigger-prompt", "strength": "weak", "cwd": "/w/skills"},
+            {"ts": self.ago(30, local=True), "event": "trigger-fix-commit", "cwd": "/w/other"},
+            {"ts": self.ago(20, local=True), "event": "writeback-seen", "cwd": "/w/skills"},
+        ])
+        out = fas.retirement_candidates(settings=self.settings)
+        self.assertEqual([(r["url"], r["source"], r["triggers_since"], r["origin"]) for r in out],
+                         [("u-old", "digest", 2, "skill gap")])
+        self.assertEqual(out[0]["age_days"], 100)
+        self.assertEqual(fas.retirement_candidates(settings=dict(self.settings, retire_days=5))[-1]["url"], "u-new")
+
+    @unittest.skipUnless(hasattr(time, "tzset"), "needs time.tzset")
+    def test_the_cutoff_and_the_trigger_count_use_the_log_s_local_time(self):
+        for tz in ("UTC", "America/New_York", "Asia/Kolkata"):
+            with self.subTest(tz=tz), mock.patch.dict(os.environ, {"TZ": tz}):
+                time.tzset()
+                try:
+                    self.write(self.digest, [
+                        {"at": self.ago(90), "repo": "a/b", "pr": "u-90", "rule": "r", "origin": "o"},
+                        {"at": self.ago(89), "repo": "a/b", "pr": "u-89", "rule": "r", "origin": "o"},
+                    ])
+                    landed = fas._now() - fas.timedelta(days=90)
+                    self.write(self.log, [
+                        {"ts": fas._local_naive(landed - fas.timedelta(minutes=1)), "event": "trigger-prompt"},
+                        {"ts": fas._local_naive(landed + fas.timedelta(minutes=1)), "event": "trigger-prompt"},
+                    ])
+                    out = fas.retirement_candidates(settings=self.settings)
+                    self.assertEqual([(r["url"], r["triggers_since"]) for r in out], [("u-90", 1)])
+                finally:
+                    os.environ.pop("TZ", None)
+                    time.tzset()
+
+    def test_a_rule_exactly_retire_days_old_is_listed_and_a_trigger_at_its_landing_counts(self):
+        fixed = fas.datetime(2026, 12, 1, 12, 0, 0, tzinfo=fas.timezone.utc)
+        with mock.patch.object(fas, "_now", return_value=fixed):
+            at = fixed - fas.timedelta(days=90)
+            self.write(self.digest, [{"at": at.strftime("%Y-%m-%dT%H:%M:%SZ"), "repo": "a/b", "pr": "u", "rule": "r",
+                                      "origin": "o"}])
+            self.write(self.log, [{"ts": fas._local_naive(at), "event": "trigger-prompt"}])
+            (row,) = fas.retirement_candidates(settings=self.settings)
+        self.assertEqual((row["url"], row["triggers_since"]), ("u", 1))
+
+    def test_origin_commits_are_read_from_local_checkouts_and_only_true_origin_lines_count(self):
+        repo = self.git_repo([
+            ("Write back the link rule\r\n\r\nOrigin: a bare reference in a reply\r\n", 200),
+            ("Push to origin: main\n\nmentions Origin: in the middle of a line", 200),
+            ("Lower case\n\norigin: not the marker", 200),
+            ("Indented\n\n  Origin: quoted, not the marker", 200),
+            ("Too recent\n\nOrigin: young", 10),
+            ("Second rule\n\nsee Origin: mid-line\norigin: lower case\nOrigin: the marker line", 150),
+        ])
+        out = fas.retirement_candidates(settings=self.settings, repos=[str(repo)])
+        self.assertEqual([(r["repo"], r["rule"], r["origin"], r["age_days"]) for r in out],
+                         [("acme/_private", "Write back the link rule", "a bare reference in a reply", 200),
+                          ("acme/_private", "Second rule", "the marker line", 150)])
+        self.assertTrue(out[0]["at"].endswith("Z"))
+        self.assertRegex(out[0]["url"], r"^https://github\.com/acme/_private/commit/[0-9a-f]{40}$")
+        self.assertEqual(fas.retirement_candidates(settings=self.settings), [])  # no checkout named: none read
+
+    def test_the_trigger_count_reads_the_log_as_the_hook_writes_it(self):
+        for tz in ("UTC", "America/New_York", "Asia/Kolkata"):
+            with self.subTest(tz=tz), mock.patch.dict(os.environ, {"TZ": tz}):
+                time.tzset()
+                try:
+                    self.log.unlink(missing_ok=True) if self.log.exists() else None
+                    real = fas._now()
+                    fas.log({"cwd": "/w"}, "trigger-fix-commit", log_file=self.log)  # before the rule landed
+                    landed = (real + fas.timedelta(minutes=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+                    self.write(self.digest, [{"at": landed, "repo": "a/b", "pr": "u", "rule": "r", "origin": "o"}])
+                    with mock.patch.object(fas, "_now", return_value=real + fas.timedelta(days=91)):
+                        (row,) = fas.retirement_candidates(settings=self.settings)
+                    self.assertEqual(row["triggers_since"], 0)
+                finally:
+                    os.environ.pop("TZ", None)
+                    time.tzset()
+
+    def test_a_commit_that_lands_a_digest_row_counts_once_and_merges_are_skipped(self):
+        repo = self.git_repo([("Link issues in replies (#5)\n\nOrigin: a bare reference", 120),
+                              ("Same subject as the digest\n\nOrigin: o", 120)])
+        self.git("checkout", "-q", "-b", "side")
+        self.git("commit", "-q", "--allow-empty", "-m", "side work")
+        self.git("checkout", "-q", "-")
+        self.git("merge", "-q", "--no-ff", "side", "-m", "Merge side\n\nOrigin: in a merge body",
+                 GIT_AUTHOR_DATE="2026-01-01T00:00:00+0000", GIT_COMMITTER_DATE="2026-01-01T00:00:00+0000")
+        self.write(self.digest, [
+            {"at": self.ago(120), "repo": "acme/_private", "pr": "https://github.com/acme/_private/pull/5",
+             "rule": "link issues", "origin": "o"},
+            {"at": self.ago(120), "repo": "acme/_private", "pr": "u2", "rule": "Same subject as the digest",
+             "origin": "o"},
+            {"at": self.ago(120), "repo": "a/b", "pr": ["not", "a", "string"], "rule": "odd", "origin": "o"},
+            {"at": self.ago(120), "repo": "a/b", "rule": ["odd"], "origin": "o"},
+        ])
+        out = fas.retirement_candidates(settings=self.settings, repos=[str(repo)])
+        self.assertEqual(sorted(r["source"] for r in out), ["digest"] * 4)
+
+    def test_a_git_setting_or_variable_never_changes_what_is_read(self):
+        other = self.git_repo([("Other\n\nOrigin: elsewhere", 100)], remote="https://github.com/acme/other")
+        repo = self.git_repo([("Rule\n\nOrigin: o", 100)])
+        self.git("config", "grep.patternType", "fixed")  # in repo, the checkout made last
+        with mock.patch.dict(os.environ, {"GIT_DIR": str(other / ".git")}):
+            (row,) = fas.retirement_candidates(settings=self.settings, repos=[str(repo)])
+        self.assertEqual((row["repo"], row["origin"]), ("acme/_private", "o"))
+        (repo / "sub").mkdir()
+        with self.assertRaisesRegex(RuntimeError, "not the top folder"):
+            fas.retirement_candidates(settings=self.settings, repos=[str(repo / "sub")])
+
+    def test_the_default_branch_is_read_and_a_shallow_clone_is_refused(self):
+        repo = self.git_repo([("Old rule\n\nOrigin: landed", 100), ("Newer\n\nOrigin: also landed", 95)])
+        clones = Path(tempfile.mkdtemp())
+        env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_AUTHOR_NAME="a",
+                   GIT_AUTHOR_EMAIL="a@example.com", GIT_COMMITTER_NAME="a", GIT_COMMITTER_EMAIL="a@example.com",
+                   GIT_AUTHOR_DATE="2026-01-01T00:00:00+0000", GIT_COMMITTER_DATE="2026-01-01T00:00:00+0000")
+        sh = lambda *a: subprocess.run(["git", *a], check=True, capture_output=True, env=env)  # noqa: E731
+        sh("clone", "-q", str(repo), str(clones / "full"))
+        sh("-C", str(clones / "full"), "checkout", "-q", "-b", "feature")
+        sh("-C", str(clones / "full"), "commit", "-q", "--allow-empty", "-m", "Not landed\n\nOrigin: a feature branch")
+        rows = fas.retirement_candidates(settings=self.settings, repos=[str(clones / "full")])
+        self.assertEqual(sorted(r["origin"] for r in rows), ["also landed", "landed"])
+        sh("clone", "-q", "--depth", "1", "file://" + str(repo), str(clones / "shallow"))
+        with self.assertRaisesRegex(RuntimeError, "shallow"):
+            fas.retirement_candidates(settings=self.settings, repos=[str(clones / "shallow")])
+
+    @unittest.skipUnless(shutil.which("ssh-keygen") and _git_at_least(2, 34), "needs ssh-keygen and git 2.34+ to sign")
+    def test_a_signed_commit_is_read_when_the_log_shows_signatures(self):
+        repo, keys = self.git_repo([]), Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, keys, True)
+        key = keys / "signing-key"
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)], check=True,
+                       stdin=subprocess.DEVNULL, timeout=60)
+        (keys / "allowed").write_text("a@example.com " + (keys / "signing-key.pub").read_text())
+        for k, v in (("gpg.format", "ssh"), ("user.signingkey", str(key)), ("log.showSignature", "true"),
+                     ("gpg.ssh.allowedSignersFile", str(keys / "allowed"))):
+            self.git("config", k, v)
+        stamp = "2026-01-01T10:00:00+0000"
+        self.git("commit", "-q", "-S", "--allow-empty", "-m", "Signed rule\n\nOrigin: signed",
+                 GIT_AUTHOR_DATE=stamp, GIT_COMMITTER_DATE=stamp)
+        self.assertIn("ignature", self.git("log", "-1").stdout)  # the log does print signature notes here
+        (row,) = fas.retirement_candidates(settings=self.settings, repos=[str(repo)])
+        self.assertEqual(row["origin"], "signed")
+
+    def test_paths_with_spaces_and_two_rules_in_one_pr(self):
+        repo = self.git_repo([("Rule\n\nOrigin: o", 100)])
+        spaced = Path(tempfile.mkdtemp()) / "with space"
+        repo.rename(spaced)
+        (row,) = fas.retirement_candidates(settings=self.settings, repos=[str(spaced)])
+        self.assertEqual(row["origin"], "o")
+        self.write(self.digest, [{"at": self.ago(100 - i), "repo": "a/b", "pr": "u", "rule": r, "origin": "o"}
+                                 for i, r in enumerate(("rule one", "rule two", "rule two"))])  # a retried add
+        self.assertEqual([r["rule"] for r in fas.retirement_candidates(settings=self.settings)],
+                         ["rule one", "rule two"])
+        self.assertIsNone(fas._GITHUB_REMOTE.search("https://evil.example/notgithub.com/o/n"))
+        self.assertEqual(fas._GITHUB_REMOTE.search("https://x:t@github.com/o/n.git").group(1), "o/n")
+
+    def test_a_path_with_a_tilde_is_expanded(self):
+        repo = self.git_repo([("Rule\n\nOrigin: o", 100)])
+        with mock.patch.dict(os.environ, {"HOME": str(repo.parent)}):
+            (row,) = fas.retirement_candidates(settings=self.settings, repos=["~/" + repo.name])
+        self.assertEqual(row["origin"], "o")
+
+    def test_bad_inputs_are_an_exit_code_not_a_traceback(self):
+        def no_git(cmd, **kw):
+            raise FileNotFoundError("git")
+        self.write(self.log, [[1, 2], {"ts": self.ago(1, local=True), "event": "trigger-fix-commit"}])
+        cases = [(["retire", "--repo", "/x"], self.settings, no_git),
+                 (["retire"], dict(self.settings, retire_repos=[None]), subprocess.run),
+                 (["retire", "--repo", ""], self.settings, subprocess.run),
+                 (["retire"], dict(self.settings, retire_days=10 ** 9), subprocess.run)]
+        for argv, settings, run in cases:
+            with self.subTest(argv=argv), mock.patch.object(sys, "stderr", io.StringIO()) as err:
+                self.assertEqual(fas.cli(argv, settings=settings, run=run, stdout=io.StringIO()), 2)
+                self.assertIn("retire: ", err.getvalue())
+        self.assertEqual(fas.retirement_candidates(settings=self.settings), [])  # a list in the log is skipped
+
+    def test_a_checkout_off_github_is_named_by_its_path(self):
+        repo = self.git_repo([("Rule\n\nOrigin: o", 100)], remote=None)
+        (row,) = fas.retirement_candidates(settings=self.settings, repos=[str(repo)])
+        self.assertEqual(row["repo"], str(repo))
+        self.assertRegex(row["url"], r"^[0-9a-f]{40}$")
+
+    def test_a_checkout_that_cannot_be_read_is_an_error_not_an_empty_list(self):
+        missing = str(Path(tempfile.mkdtemp()) / "gone")
+        with self.assertRaises(RuntimeError):
+            fas.retirement_candidates(settings=self.settings, repos=[missing])
+        err = io.StringIO()
+        with mock.patch.object(sys, "stderr", err):
+            self.assertEqual(fas.cli(["retire", "--repo", missing], settings=self.settings, stdout=io.StringIO()), 2)
+        self.assertIn("retire: ", err.getvalue())
+        self.assertIn("not the top folder", err.getvalue())
+
+    def test_retire_repos_is_the_default_and_repo_replaces_it(self):
+        named = self.git_repo([("A\n\nOrigin: from settings", 100)])
+        given = self.git_repo([("B\n\nOrigin: from the flag", 100)])
+        settings = dict(self.settings, retire_repos=[str(named)])
+        out = io.StringIO()
+        fas.cli(["retire"], settings=settings, stdout=out)
+        self.assertEqual([json.loads(x)["origin"] for x in out.getvalue().splitlines()], ["from settings"])
+        out = io.StringIO()
+        fas.cli(["retire", "--repo", str(given)], settings=settings, stdout=out)
+        self.assertEqual([json.loads(x)["origin"] for x in out.getvalue().splitlines()], ["from the flag"])
+
+    def test_the_command_only_reads(self):
+        self.write(self.digest, [{"at": self.ago(100), "repo": "a/b", "pr": "u", "rule": "r", "origin": "o"}])
+        before = self.digest.read_text()
+        out = io.StringIO()
+        self.assertEqual(fas.cli(["retire"], settings=self.settings, stdout=out), 0)
+        self.assertEqual(json.loads(out.getvalue())["url"], "u")
+        self.assertEqual(self.digest.read_text(), before)
+        self.assertFalse(self.log.exists())
+
+    def test_retire_days_and_retire_repos_are_settings(self):
+        self.assertEqual(fas.DEFAULTS["retire_days"], 90)
+        self.assertFalse(fas._valid("retire_days", "90"))
+        self.assertEqual(fas.DEFAULTS["retire_repos"], [])
+        self.assertFalse(fas._valid("retire_repos", "~/repo"))
 
 
 class Cli(unittest.TestCase):
