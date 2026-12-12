@@ -29,6 +29,7 @@ Light form, to stay in this session: `claude plugin install <plugin> --scope loc
 4. Create its repo with `gh repo create <owner>/<name> --private`, and push.
 5. Add `projects/<name>.yaml` (schema `equerry/project-entry/v1`, `path` as `$PP/...`) to the registry.
 6. `python -m equerry projects check projects/`, then commit both repos.
+7. If the card lists `channels`, or a tool that can send a message (email, chat, a post), the first build of the send path gets an adversarial review in a fresh context before first use, by an agent that did not write it (a subagent briefed to refute, not the builder): approval bound to the exact text that goes out, never a field the sending agent can set; the gate's own inputs (approvals, allow lists, its config) out of the sender's reach; and every way to reach the sender (command, MCP tool, import, scheduled job) passing through the gate. Fix what it finds, and only then announce the project as ready. Tests the builder wrote do not count: in a first real project they all passed while the "approval" was a field the agent could set itself.
 
 ## Park or finish
 
