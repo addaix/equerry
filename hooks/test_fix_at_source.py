@@ -706,8 +706,8 @@ class Retire(unittest.TestCase):
         upstream = self.git_repo([("Landed\n\nOrigin: pushed", 100)])
         repo = self.git_repo([], remote=str(upstream))
         self.git("fetch", "-q", "origin")
-        self.git("update-ref", "-d", "refs/remotes/origin/HEAD")  # as a fetch leaves it before git 2.48
-        self.git("checkout", "-q", "-b", "master", "origin/master")
+        self.git("update-ref", "--no-deref", "-d", "refs/remotes/origin/HEAD")  # as a fetch leaves it before git 2.48
+        self.git("checkout", "-q", "-B", "master", "origin/master")
         self.commit("Unpushed\n\nOrigin: only here", 100)
         rows, said = self.retire(repo)
         self.assertEqual([r["origin"] for r in rows], ["pushed"])
