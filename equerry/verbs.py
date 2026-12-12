@@ -67,6 +67,12 @@ TERMINAL = frozenset({"completed", "failed", "canceled", "rejected"})
 AWAITING = frozenset({"input-required"})
 DECISION_FIELDS = ("ask", "decision", "action_request", "action_class")
 EXPECTATIONS = "expectations"  # create-once, beside responses/: what the principal expects of a decision, by its key
+#: Create-once, written by the writer of record: the expectations that can never be attached again (attached, or their
+#: response is not, and never again will be, its item's latest decision), so ``apply`` reads only the others.
+EXPECTATIONS_SETTLED = "expectations-settled"
+#: Create-once, written by the writer of record: the expectations whose item fails the ``Item`` schema, each refused
+#: (logged) once; they are tried again on every ``apply``, in case the item is mended.
+EXPECTATIONS_REFUSED = "expectations-refused"
 UNREADABLE_GRACE_S = 3600  # a response file unreadable for longer than this is refused, not awaited
 STORE_FIELDS = ("id", "revision", "state", "created", "updated", "last_response", "attention", "expectation")
 PRINCIPAL_FIELDS = ("remind_at",)  # the principal's later sets it; a raiser's value counts on creation and revision
@@ -622,7 +628,11 @@ def _response_events(inv: Mapping[str, Any], item_id: str, before: str, after: M
     return events
 
 
-def _apply_one(desk: Desk, inv: Mapping[str, Any], log: EventLog, now: str, gate: Gate | None = None) -> list[dict[str, Any]]:
+def _apply_one(desk: Desk, inv: Mapping[str, Any], log: EventLog, now: str,
+               gate: Gate | None = None) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Apply one response: its events, and what its ``applied/<key>`` mark says besides ``at``: ``refused``,
+    or ``after``, the key of the answer it replaced as the item's latest (``None`` when it was the first),
+    which ``last_response.after`` keeps for a replay after a crash (an item an older version wrote lacks it)."""
     key, subject = inv["idempotency_key"], inv["item"]
     for _ in range(MAX_TRIES):
         try:
@@ -630,18 +640,20 @@ def _apply_one(desk: Desk, inv: Mapping[str, Any], log: EventLog, now: str, gate
         except KeyError:
             item, version = None, None
         last = (item or {}).get("last_response") or {}
+        if last.get("after") == key and key:  # applied before a crash, and another answer since: done
+            return [], {}
         if last.get("key") == key:  # applied before a crash: write its events again (they dedupe)
             events = _response_events(inv, subject, last.get("from", item["state"]), item, log, now)
             log.extend(events)
-            return events
+            return events, ({"after": last["after"]} if "after" in last else {})
         refusal = _refusal(item, inv, gate)
         if refusal:
             events = [_refused(inv, *refusal, log, now)]
             log.extend(events)
-            return events
+            return events, {"refused": True}
         new = {**item, "state": _next_state(item, inv["verb"]), "updated": now, "last_response": {
             "type": inv["verb"], "by": inv["by"], "at": inv.get("at", now), "surface": inv["surface"],
-            "revision": inv["revision"], "key": key, "from": item["state"]}}
+            "revision": inv["revision"], "key": key, "from": item["state"], "after": last.get("key")}}
         if inv["verb"] == "later" and inv.get("until") and inv["until"] != "on_change":
             new["remind_at"] = inv["until"]
         if inv["verb"] != "later":  # a new decision: an earlier one's expectation leaves the item (its events stay)
@@ -652,7 +664,7 @@ def _apply_one(desk: Desk, inv: Mapping[str, Any], log: EventLog, now: str, gate
             continue
         events = _response_events(inv, subject, item["state"], new, log, now)
         log.extend(events)
-        return events
+        return events, {"after": last.get("key")}
     raise RuntimeError(f"response {key} kept conflicting on {subject!r}")
 
 
@@ -718,8 +730,9 @@ def apply(desk: Desk, *, machine: str | None = None, now: str | None = None, gat
     with _writer(desk):
         pending, events = _pending(desk, log, now)
         for inv in pending:
-            events += _apply_one(desk, inv, log, now, gate)
-            desk.applied.add(inv["idempotency_key"], {"at": now})
+            done, mark = _apply_one(desk, inv, log, now, gate)
+            events += done
+            desk.applied.add(inv["idempotency_key"], {"at": now, **mark})
             applied.append(inv["idempotency_key"])
         events += _attach_expectations(desk, log, now)
     return {"applied": applied, "events": events}
@@ -729,25 +742,57 @@ def _attach_expectations(desk: Desk, log: EventLog, now: str) -> list[dict[str, 
     """Put each stored expectation on its item while its response is the item's latest decision, once;
     an expectation that arrives after its response (a sync copies folders in any order) is attached then.
     One ``annotated`` event (``field: expectation``, id ``expect-<key>``) per attachment, appended
-    before the item is written, so a crash between the two leaves the event, never the item alone."""
+    before the item is written, so a crash between the two leaves the event, never the item alone.
+
+    An expectation that can never be attached again is marked settled (:data:`EXPECTATIONS_SETTLED`) and
+    not read again: so ``apply`` reads only the expectations still waiting, never every one ever written.
+    One whose item fails the ``Item`` schema is refused once (``equerry.item.refused``, id
+    ``refused-expectation-<key>``, which no other event's id can be, :data:`EXPECTATIONS_REFUSED`) and tried again
+    on every ``apply``."""
     events = []
     store = _expectations(desk)
+    settled = CreateOnceFiles(desk.rootdir / EXPECTATIONS_SETTLED)
+    done = set(settled)  # one listing: a settled key's file is never read
+    marks: dict[str, dict[str, Any]] = {}  # the applied marks read, once each
+
+    def settle(key: str, why: str) -> None:
+        try:
+            settled.add(key, {"settled": why})
+        except KeyConflict:
+            pass  # settled already, for another reason
+
     for key in store:
+        if key in done:
+            continue
         try:
             expect = store[key]
             if errors(expect, "ResponseExpectation"):
                 continue  # not one this version reads (another version's, or a hand edit): left alone
+        except (KeyError, ValueError, TypeError, OSError):
+            continue  # not readable yet
+        try:
             item, version = desk.items.get_versioned(expect["item"])
         except (KeyError, ValueError, TypeError, OSError):
-            continue  # not readable yet, or its item is gone
+            if _applied(desk, key).get("refused"):
+                settle(key, "refused")  # its response was refused: it never reaches an item
+            continue  # else its item is not readable yet, or is gone
         last = item.get("last_response") or {}
         current = item.get("expectation") or {}
-        if last.get("key") != key or last.get("type") == "later" or current.get("key") == key:
+        if current.get("key") == key:
+            settle(key, "attached")
+            continue
+        if last.get("key") != key:
+            if why := _superseded(desk, key, last, marks=marks):
+                settle(key, why)
+            continue  # else its response is not applied yet, or the item file is older than the applied marks
+        if last.get("type") == "later":
+            settle(key, "later")
             continue
         expectation = {"text": expect["text"], "check_at": expect["check_at"], "key": key,
                        "revision": last["revision"], "by": last["by"], "at": last["at"]}
         new = {**item, "expectation": expectation, "updated": now}
-        if errors(new, "Item"):
+        if problems := errors(new, "Item"):
+            events += _refuse_expectation(desk, key, item, last, problems[0], log, now)
             continue
         event = cloudevent("equerry.item.annotated", {"field": "expectation", "value": expectation, "by": last["by"]},
                            source=log.source, subject=item["id"], id=f"expect-{key}", time=now)
@@ -756,8 +801,64 @@ def _attach_expectations(desk: Desk, log: EventLog, now: str) -> list[dict[str, 
             desk.items.put(item["id"], new, if_match=version)
         except WriteConflict:
             continue  # retried on the next apply
+        settle(key, "attached")
         events.append(event)
     return events
+
+
+def _applied(desk: Desk, key: str) -> dict[str, Any]:
+    """The ``applied/<key>`` mark, ``{}`` when there is none or it cannot be read."""
+    try:
+        mark = desk.applied[key]
+    except (KeyError, ValueError, OSError):
+        return {}
+    return mark if isinstance(mark, dict) else {}
+
+
+def _superseded(desk: Desk, key: str, last: Mapping[str, Any], *, marks: dict | None = None) -> str:
+    """Why the response ``key``, which is not its item's latest, can never be (``"refused"`` or ``"superseded"``),
+    else ``""``. Superseded: the applied marks lead back from the item's latest answer, each to the one it
+    replaced (``after``), to this one; no clock is compared. Else it is not applied yet, or the item file is
+    older than the marks (a sync, a restore), or a mark is missing or has no ``after`` (an answer an older
+    version applied), and it waits. ``marks`` caches the marks read, across the expectations of one ``apply``."""
+    marks = {} if marks is None else marks
+
+    def mark(k: str) -> dict[str, Any]:
+        if k not in marks:
+            marks[k] = _applied(desk, k)
+        return marks[k]
+
+    mine = mark(key)
+    if not mine:
+        return ""
+    if mine.get("refused"):
+        return "refused"
+    seen, answer = set(), str(last.get("key") or "")
+    while answer and answer not in seen:
+        seen.add(answer)
+        answer = str(mark(answer).get("after") or "")
+        if answer == key:
+            return "superseded"
+    return ""
+
+
+def _refuse_expectation(desk: Desk, key: str, item: Mapping[str, Any], last: Mapping[str, Any], problem: str,
+                        log: EventLog, now: str) -> list[dict[str, Any]]:
+    """Log, once per key, that an expectation cannot be attached because its item fails the ``Item`` schema.
+    The event goes first: a crash before the mark logs it again on the next ``apply``, which readers dedupe."""
+    refused = CreateOnceFiles(desk.rootdir / EXPECTATIONS_REFUSED)
+    if key in refused:
+        return []
+    data = {"reason": "not_allowed", "idempotency_key": key, "by": str(last.get("by") or "unknown"),
+            "detail": f"expectation not attached: the item fails the Item schema ({problem})"}
+    event = cloudevent("equerry.item.refused", data, source=log.source, subject=item["id"],
+                       id=f"refused-expectation-{key}", time=now)
+    log.append(event)
+    try:
+        refused.add(key, {"refused": "the item fails the Item schema"})
+    except KeyConflict:
+        pass  # marked already (a hand edit): the event is logged either way
+    return [event]
 
 
 def respond(desk: Desk, invocation: Mapping[str, Any], *, machine: str | None = None, now: str | None = None,

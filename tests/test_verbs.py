@@ -616,3 +616,250 @@ def test_record_outcome_off_the_writer_is_an_answer_not_a_traceback(desk, monkey
     monkeypatch.setattr(verbs, "_desk_writer", lambda desk: "another-machine")
     out = tools.record_outcome(item["id"], text="x", met="yes", by="principal", rootdir=str(desk.rootdir))
     assert out["ok"] is False and "writer of record" in out["error"]
+
+
+# --- follow-ups after review (#124) --------------------------------------------------------------------------
+
+
+def _reads_of_expectations(monkeypatch):
+    """The keys whose expectation file ``apply`` reads, in order."""
+    from equerry.store import CreateOnceFiles
+
+    read, real = [], CreateOnceFiles.__getitem__
+
+    def spy(self, key):
+        if self.rootdir.name == "expectations":
+            read.append(key)
+        return real(self, key)
+
+    monkeypatch.setattr(CreateOnceFiles, "__getitem__", spy)
+    return read
+
+
+def test_an_attached_expectation_is_settled_and_never_read_again(desk, monkeypatch):
+    item, out = _decided(desk)
+    assert (desk.rootdir / "expectations-settled" / f"{out['key']}.json").exists()
+    read = _reads_of_expectations(monkeypatch)
+    apply(desk, machine="m1", now=NOW, gate=None)
+    assert read == []
+
+
+def test_a_superseded_expectation_is_settled_and_never_read_again(desk, monkeypatch):
+    item = _raise(desk)["item"]
+    first = respond(desk, _answer(item, "respond", text="Wait."), machine="m1", now=NOW, gate=None)
+    again = _raise(desk, ask="Approve the merge now.")["item"]
+    respond(desk, _answer(again), machine="m1", now=NOW, gate=None)  # the latest decision now
+    record(desk, _answer(item, "respond", text="Wait.", expect=EXPECT), machine="m1", now=NOW)  # arrives late
+    read = _reads_of_expectations(monkeypatch)
+    assert apply(desk, machine="m1", now=NOW, gate=None)["events"] == []
+    assert read == [first["key"]]  # read once, found superseded
+    assert apply(desk, machine="m1", now=NOW, gate=None)["events"] == []
+    assert read == [first["key"]]  # and never again
+    assert "expectation" not in desk.items[item["id"]]
+
+
+def test_an_expectation_waiting_for_its_answer_is_read_until_it_is_attached(desk, monkeypatch):
+    item = _raise(desk)["item"]
+    respond(desk, _answer(item, "later", until="2026-11-11T06:00:00Z"), machine="m1", now=NOW, gate=None)  # answered once
+    rec = record(desk, _answer(item, expect=EXPECT), machine="m1", now=NOW)
+    (desk.rootdir / "responses" / f"{rec['key']}.json").rename(desk.rootdir / "parked.json")  # not synced yet
+    read = _reads_of_expectations(monkeypatch)
+    apply(desk, machine="m1", now=NOW, gate=None)
+    assert read == [rec["key"]] and not (desk.rootdir / "expectations-settled" / f"{rec['key']}.json").exists()
+    (desk.rootdir / "parked.json").rename(desk.rootdir / "responses" / f"{rec['key']}.json")
+    apply(desk, machine="m1", now=NOW, gate=None)
+    assert desk.items[item["id"]]["expectation"]["key"] == rec["key"]
+
+
+def test_an_item_that_fails_its_schema_refuses_the_expectation_once(desk):
+    item = _raise(desk)["item"]
+    out = respond(desk, _answer(item), machine="m1", now=NOW, gate=None)
+    stored = desk.items[item["id"]]
+    desk.items[item["id"]] = {**stored, "revision": 0}  # broken for a reason unrelated to the expectation
+    record(desk, _answer(item, expect=EXPECT), machine="m1", now=NOW)
+    first = apply(desk, machine="m1", now=NOW, gate=None)["events"]
+    assert [(e["type"], e["id"]) for e in first] == [("equerry.item.refused", f"refused-expectation-{out['key']}")]
+    assert "Item schema" in first[0]["data"]["detail"]
+    equerry.validate(first[0], "Event")
+    assert apply(desk, machine="m1", now=NOW, gate=None)["events"] == []  # once
+    desk.items[item["id"]] = stored  # mended
+    attached = apply(desk, machine="m1", now=NOW, gate=None)["events"]
+    assert [e["id"] for e in attached] == [f"expect-{out['key']}"]
+
+
+def test_an_item_file_older_than_the_applied_marks_never_settles_its_expectation(desk):
+    item = _raise(desk)["item"]
+    respond(desk, _answer(item, "respond", text="Wait."), machine="m1", now=NOW, gate=None)
+    stale = desk.items[item["id"]]  # as a sync or a restore may leave it
+    again = _raise(desk, ask="Approve the merge now.")["item"]
+    later = "2026-11-10T07:00:00Z"
+    out = respond(desk, _answer(again), machine="m1", now=later, gate=None)
+    record(desk, _answer(again, expect=EXPECT), machine="m1", now=later)
+    current = desk.items[item["id"]]
+    desk.items[item["id"]] = stale
+    assert apply(desk, machine="m1", now=later, gate=None)["events"] == []
+    assert not (desk.rootdir / "expectations-settled" / f"{out['key']}.json").exists()
+    desk.items[item["id"]] = current  # the item file catches up
+    apply(desk, machine="m1", now=later, gate=None)
+    assert desk.items[item["id"]]["expectation"]["key"] == out["key"]
+
+
+def test_a_lost_settled_mark_is_written_again_with_no_new_event(desk):
+    item, out = _decided(desk)
+    mark = desk.rootdir / "expectations-settled" / f"{out['key']}.json"
+    mark.unlink()  # a crash between the item write and the mark
+    assert apply(desk, machine="m1", now=NOW, gate=None)["events"] == []
+    assert json.loads(mark.read_text()) == {"settled": "attached"}
+
+
+def test_an_expectation_beside_a_later_or_a_refused_answer_is_settled(desk):
+    item = _raise(desk)["item"]
+    later = respond(desk, _answer(item, "later", until="2026-11-11T06:00:00Z"), machine="m1", now=NOW, gate=None)
+    again = _raise(desk, ask="Approve the merge now.")["item"]
+    stale = respond(desk, _answer(item), machine="m1", now=NOW, gate=None)  # revision 1 after the re-raise
+    assert again["revision"] == 2 and desk.items[item["id"]]["last_response"]["key"] == later["key"]
+    expectations, settled = desk.rootdir / "expectations", desk.rootdir / "expectations-settled"
+    for key in (later["key"], stale["key"]):  # hand-written: record refuses an expectation with later
+        (expectations / f"{key}.json").write_text(json.dumps({**EXPECT, "item": item["id"]}))
+    apply(desk, machine="m1", now=NOW, gate=None)
+    assert json.loads((settled / f"{later['key']}.json").read_text()) == {"settled": "later"}
+    assert "expectation" not in desk.items[item["id"]]  # never attached to a later
+    assert desk.applied[stale["key"]] == {"at": NOW, "refused": True}  # refused when applied
+    assert json.loads((settled / f"{stale['key']}.json").read_text()) == {"settled": "refused"}
+    junk = "0123456789abcdef0123456789abcdef"  # a response file that never reads: refused once it is old
+    (desk.rootdir / "responses" / f"{junk}.json").write_text("[]")
+    os.utime(desk.rootdir / "responses" / f"{junk}.json", (0, 0))
+    (expectations / f"{junk}.json").write_text(json.dumps({**EXPECT, "item": "itm-gone"}))
+    apply(desk, machine="m1", now=NOW, gate=None)
+    assert desk.applied[junk].get("refused") is True
+    apply(desk, machine="m1", now=NOW, gate=None)
+    assert json.loads((settled / f"{junk}.json").read_text()) == {"settled": "refused"}  # no item, and never one
+
+
+def test_respond_request_is_verb_invocation_with_item_and_an_optional_expect():
+    defs = equerry.schema()["$defs"]
+    request, invocation = defs["RespondRequest"], defs["VerbInvocation"]
+    assert {k: v for k, v in request["properties"].items() if k != "expect"} == invocation["properties"]
+    assert set(request["required"]) == set(invocation["required"]) - {"idempotency_key"} | {"item"}
+    assert request["additionalProperties"] is False and request["properties"]["expect"] == {"$ref": "#/$defs/Expect"}
+    assert defs["Expect"]["properties"] == {k: v for k, v in defs["ResponseExpectation"]["properties"].items()
+                                            if k != "item"}
+
+
+def test_what_a_surface_sends_with_an_expectation_validates_and_is_recorded(desk):
+    item = _raise(desk)["item"]
+    sent = _answer(item, expect=EXPECT)
+    equerry.validate(sent, "RespondRequest")
+    assert equerry.errors(sent, "VerbInvocation")  # the stored form has no expect
+    assert equerry.errors({k: v for k, v in sent.items() if k != "item"}, "RespondRequest")
+    assert equerry.errors({**sent, "expect": {**EXPECT, "item": item["id"]}}, "RespondRequest")
+    rec = record(desk, sent, machine="m1", now=NOW)
+    assert rec["refused"] is None and rec["expect_ignored"] is False
+
+
+def test_answers_applied_in_one_call_settle_by_their_order_not_their_time(desk):
+    item = _raise(desk)["item"]
+    first = respond(desk, _answer(item, "later", until="2026-11-11T06:00:00Z"), machine="m1", now=NOW, gate=None)
+    second = record(desk, _answer(item, expect=EXPECT), machine="m1", now=NOW)
+    expectation = desk.rootdir / "expectations" / f"{second['key']}.json"
+    expectation.rename(desk.rootdir / "parked.json")  # arrives later
+    apply(desk, machine="m1", now=NOW, gate=None)  # the same at as the first's mark
+    assert desk.applied[second["key"]] == {"at": NOW, "after": first["key"]}
+    current = desk.items[item["id"]]
+    desk.items[item["id"]] = {**current, "last_response": {**current["last_response"], "key": first["key"]}}  # stale
+    (desk.rootdir / "parked.json").rename(expectation)
+    assert apply(desk, machine="m1", now=NOW, gate=None)["events"] == []
+    assert not (desk.rootdir / "expectations-settled" / f"{second['key']}.json").exists()  # it waits
+    desk.items[item["id"]] = current  # the item file catches up
+    apply(desk, machine="m1", now=NOW, gate=None)
+    assert desk.items[item["id"]]["expectation"]["key"] == second["key"]
+
+
+def test_a_later_answer_supersedes_whatever_the_clocks_say(desk):
+    item = _raise(desk)["item"]
+    mine = respond(desk, _answer(item, "respond", text="Wait."), machine="m1", now="2026-11-10T09:00:00Z", gate=None)
+    again = _raise(desk, ask="Approve the merge now.")["item"]
+    respond(desk, _answer(again), machine="m1", now="2026-11-10T08:00:00Z", gate=None)  # another machine, behind
+    record(desk, _answer(item, "respond", text="Wait.", expect=EXPECT), machine="m1", now=NOW)  # arrives late
+    apply(desk, machine="m1", now="2026-11-10T07:00:00Z", gate=None)  # a clock behind the first
+    settled = desk.rootdir / "expectations-settled" / f"{mine['key']}.json"
+    assert json.loads(settled.read_text()) == {"settled": "superseded"}
+
+
+def test_a_mark_with_no_after_leaves_the_expectation_waiting(desk):
+    item = _raise(desk)["item"]
+    mine = respond(desk, _answer(item, "respond", text="Wait."), machine="m1", now=NOW, gate=None)
+    again = _raise(desk, ask="Approve the merge now.")["item"]
+    other = respond(desk, _answer(again), machine="m1", now=NOW, gate=None)
+    mark = desk.rootdir / "applied" / f"{other['key']}.json"
+    mark.write_text(json.dumps({"at": NOW}))  # as an older version wrote it
+    record(desk, _answer(item, "respond", text="Wait.", expect=EXPECT), machine="m1", now=NOW)
+    apply(desk, machine="m1", now=NOW, gate=None)
+    assert not (desk.rootdir / "expectations-settled" / f"{mine['key']}.json").exists()
+
+
+def test_a_chain_of_several_answers_leads_back_to_a_superseded_one(desk):
+    item = _raise(desk)["item"]
+    mine = respond(desk, _answer(item, "respond", text="Wait."), machine="m1", now=NOW, gate=None)
+    for n in range(3):  # three answers after it, each re-raised first
+        again = _raise(desk, ask=f"Approve the merge now ({n}).")["item"]
+        respond(desk, _answer(again, "respond", text=f"Not yet {n}."), machine="m1", now=NOW, gate=None)
+    record(desk, _answer(item, "respond", text="Wait.", expect=EXPECT), machine="m1", now=NOW)
+    apply(desk, machine="m1", now=NOW, gate=None)
+    settled = desk.rootdir / "expectations-settled" / f"{mine['key']}.json"
+    assert json.loads(settled.read_text()) == {"settled": "superseded"}
+
+
+def test_a_cycle_in_the_marks_ends_the_walk(desk):
+    item = _raise(desk)["item"]
+    mine = respond(desk, _answer(item, "respond", text="Wait."), machine="m1", now=NOW, gate=None)
+    again = _raise(desk, ask="Approve the merge now.")["item"]
+    other = respond(desk, _answer(again), machine="m1", now=NOW, gate=None)
+    applied = desk.rootdir / "applied"
+    (applied / f"{other['key']}.json").write_text(json.dumps({"at": NOW, "after": "x"}))  # hand-made: other -> x -> other
+    (applied / "x.json").write_text(json.dumps({"at": NOW, "after": other["key"]}))
+    record(desk, _answer(item, "respond", text="Wait.", expect=EXPECT), machine="m1", now=NOW)
+    apply(desk, machine="m1", now=NOW, gate=None)  # returns
+    assert not (desk.rootdir / "expectations-settled" / f"{mine['key']}.json").exists()
+
+
+def test_a_replay_after_a_crash_keeps_the_answer_it_replaced(desk):
+    item = _raise(desk)["item"]
+    first = respond(desk, _answer(item, "later", until="2026-11-11T06:00:00Z"), machine="m1", now=NOW, gate=None)
+    second = respond(desk, _answer(item), machine="m1", now=NOW, gate=None)
+    assert desk.items[item["id"]]["last_response"]["after"] == first["key"]
+    mark = desk.rootdir / "applied" / f"{second['key']}.json"
+    mark.unlink()  # a crash between the item write and the mark
+    apply(desk, machine="m1", now=NOW, gate=None)
+    assert json.loads(mark.read_text()) == {"at": NOW, "after": first["key"]}
+
+
+def test_the_walk_reads_each_applied_mark_once_per_apply(desk, monkeypatch):
+    from equerry import verbs
+
+    item = _raise(desk)["item"]
+    keys = [respond(desk, _answer(item, "respond", text="Wait."), machine="m1", now=NOW, gate=None)["key"]]
+    for n in range(3):
+        again = _raise(desk, ask=f"Approve the merge now ({n}).")["item"]
+        keys.append(respond(desk, _answer(again, "respond", text=f"Not yet {n}."), machine="m1", now=NOW, gate=None)["key"])
+    for key in keys[:3]:  # three late expectations on one chain
+        (desk.rootdir / "expectations" / f"{key}.json").write_text(json.dumps({**EXPECT, "item": item["id"]}))
+    read, real = [], verbs._applied
+    monkeypatch.setattr(verbs, "_applied", lambda desk, key: read.append(key) or real(desk, key))
+    apply(desk, machine="m1", now=NOW, gate=None)
+    assert len(read) == len(set(read))  # each mark read once, whatever the number of expectations
+    settled = desk.rootdir / "expectations-settled"
+    assert all(json.loads((settled / f"{k}.json").read_text()) == {"settled": "superseded"} for k in keys[:3])
+
+
+def test_an_answer_redone_after_a_crash_and_another_answer_is_not_applied_twice(desk):
+    item = _raise(desk)["item"]
+    respond(desk, _answer(item, "later", until="2026-11-11T06:00:00Z"), machine="m1", now=NOW, gate=None)
+    crashed = respond(desk, _answer(item, "later", until="2026-11-12T06:00:00Z", at="2026-11-10T06:00:00Z"),
+                      machine="m1", now=NOW, gate=None)
+    (desk.rootdir / "applied" / f"{crashed['key']}.json").unlink()  # a crash before its mark
+    newer = respond(desk, _answer(item, "later", until="2026-11-13T06:00:00Z", at="2026-11-10T05:59:00Z"),
+                    machine="m1", now=NOW, gate=None)  # answered earlier: applied before the crashed one is redone
+    assert desk.items[item["id"]]["last_response"]["key"] == newer["key"]
+    assert desk.items[item["id"]]["remind_at"] == "2026-11-13T06:00:00Z"  # the crashed one did not win again
+    assert desk.applied[newer["key"]]["after"] == crashed["key"]
