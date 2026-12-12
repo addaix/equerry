@@ -545,7 +545,9 @@ def _utc_text(text):
     return when.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-_GITHUB_REMOTE = re.compile(r"(?:^|[@/])github\.com[:/]+([^/\s]+/[^/\s]+?)(?:\.git)?/?$", re.I)
+_GITHUB_REMOTE = re.compile(r"(?:^|[@/])(?:ssh\.)?github\.com(?::443)?[:/]+([^/\s]+/[^/\s]+?)(?:\.git)?/?$", re.I)
+#: The host names of GitHub's ssh service: the usual one, and the one on port 443.
+_GITHUB_HOSTS = ("github.com", "ssh.github.com")
 #: An ssh remote whose host may be an alias in ``~/.ssh/config`` (``git@github-work:o/r.git``): the scp form
 #: ``[user@]host:owner/name`` and ``ssh://[user@]host[:port]/owner/name``.
 _SSH_REMOTE = re.compile(r"^(?:ssh://(?:[^@/\s]+@)?([^:/\s]+)(?::\d+)?/|(?:[^@/\s]+@)?([^:/\s]+):)"
@@ -555,30 +557,40 @@ _DEFAULT_BRANCHES = ("refs/remotes/origin/main", "refs/remotes/origin/master", "
 
 
 def _ssh_hostname(host, *, run):
-    """The host name ssh connects to for ``host`` (an alias resolved by ``ssh -G``), lower-cased; ``""`` when
-    ssh is missing or says nothing."""
+    """The host name ssh connects to for ``host`` (an alias resolved by ``ssh -G``, which runs the
+    ``Match exec`` lines of the ssh config, so it is given at most 10 seconds), lower-cased; ``""`` when
+    ssh is missing, slow or says nothing."""
     try:
-        r = run(["ssh", "-G", host], capture_output=True, text=True, timeout=10, stdin=subprocess.DEVNULL)
+        r = run(["ssh", "-G", "--", host], capture_output=True, text=True, timeout=10, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.SubprocessError):
         return ""
     for line in (r.stdout or "").splitlines() if r.returncode == 0 else ():
         key, _, value = line.partition(" ")
-        if key.lower() == "hostname":
+        if key == "hostname":
             return value.strip().lower()
     return ""
 
 
-def _github_repo(url, *, run):
-    """``owner/name`` when the remote ``url`` is on GitHub, else ``None``. An ssh host that is not
-    ``github.com`` is an alias when ``ssh -G`` resolves it to ``github.com``; any other host is not GitHub,
-    so its commits are named by their sha and never matched to a digest row."""
+def _github_repo(url, *, run, hosts=None, say=None):
+    """``owner/name`` when the remote ``url`` is on GitHub, else ``None``. An ssh host that is not GitHub's
+    by name is an alias when ``ssh -G`` resolves it to GitHub's (asked once per host when ``hosts``, a dict,
+    is given); any other host is not GitHub, which ``say`` reports, so its commits are named by their sha
+    and never matched to a digest row."""
     url = (url or "").strip()
     found = _GITHUB_REMOTE.search(url)
     if found:
         return found.group(1)
     found = _SSH_REMOTE.match(url)
-    if found and _ssh_hostname(found.group(1) or found.group(2), run=run) == "github.com":
+    if not found:
+        return None
+    host = found.group(1) or found.group(2)
+    hosts = {} if hosts is None else hosts
+    if host not in hosts:
+        hosts[host] = _ssh_hostname(host, run=run)
+    if hosts[host] in _GITHUB_HOSTS:
         return found.group(3)
+    if say:
+        say(f"{url}: ssh host {host} is not GitHub's ({hosts[host] or 'ssh -G did not say'}), so its commits match no row")
     return None
 
 
@@ -589,7 +601,8 @@ def _branch(path, *, run, say):
     for ref in ("refs/remotes/origin/HEAD", *_DEFAULT_BRANCHES):
         if _git(path, "rev-parse", "--verify", "-q", ref + "^{commit}", run=run).returncode == 0:
             if ref != "refs/remotes/origin/HEAD":
-                say(f"{path}: no origin/HEAD, so {ref.split('/', 2)[2]} is read (git remote set-head origin -a sets it)")
+                hint = " (git remote set-head origin -a sets it)" if ref.startswith("refs/remotes/") else ""
+                say(f"{path}: no origin/HEAD, so {ref.split('/', 2)[2]} is read{hint}")
             return ref
     if _git(path, "rev-parse", "--verify", "-q", "HEAD^{commit}", run=run).returncode == 0:
         say(f"{path}: no origin/HEAD, main or master, so the current branch (HEAD) is read")
@@ -608,17 +621,16 @@ def _git(path, *args, run):
     return run(["git", "-C", path, *args], capture_output=True, text=True, env=env)
 
 
-def origin_commits(*, repos, before=None, run=subprocess.run, say=None):
+def origin_commits(*, repos, run=subprocess.run, say=None):
     """Commits with an ``Origin:`` line (a write-back on a private repository) in the local
     checkouts ``repos`` (their default branch: ``origin/HEAD``, else main or master, else the current
-    one, which ``say`` reports, by default on stderr), landed
-    (committed) before ``before`` when given, through ``git log --grep``; merges are skipped and ``run`` is
-    injectable. Each: at (ISO, UTC), repo (``owner/name`` when the checkout's origin is on
+    one, which ``say`` reports, by default on stderr), through ``git log --grep``; merges are skipped and
+    ``run`` is injectable. Each: at (ISO, UTC), repo (``owner/name`` when the checkout's origin is on
     GitHub, else its path), url (the commit's page, else its sha), rule (the subject), origin.
     A commit read through two checkouts of one repository is listed once.
     A path that is not the top of a full (not shallow) checkout raises ``RuntimeError``."""
     say = say or _say
-    out, seen = [], set()
+    out, seen, hosts = [], set(), {}
     for given in repos:
         if not isinstance(given, str) or not given.strip():
             raise RuntimeError(f"not a checkout path: {given!r}")
@@ -633,13 +645,12 @@ def origin_commits(*, repos, before=None, run=subprocess.run, say=None):
         branch = _branch(path, run=run, say=say)
         if branch is None:
             continue
-        until = ["--before", before.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S +0000")] if before else []
         r = _git(path, "log", branch, "-z", "--no-merges", "--no-show-signature", "--basic-regexp", "--grep", "^Origin:",
-                 *until, "--format=%H%n%cI%n%B", run=run)
+                 "--format=%H%n%cI%n%B", run=run)
         if r.returncode != 0:
             raise RuntimeError(f"git log in {given}: " + ((r.stderr or "").strip() or "failed"))
         remote = _git(path, "remote", "get-url", "origin", run=run)
-        named = _github_repo(remote.stdout, run=run) if remote.returncode == 0 else None
+        named = _github_repo(remote.stdout, run=run, hosts=hosts, say=say) if remote.returncode == 0 else None
         repo = named or path
         for record in (r.stdout or "").split("\0"):
             fields = record.lstrip("\n").split("\n", 2)
@@ -647,9 +658,9 @@ def origin_commits(*, repos, before=None, run=subprocess.run, say=None):
                 continue
             sha, date, message = fields
             found = ORIGIN_LINE.search(message)
-            if not found or (repo.lower(), sha) in seen:
+            if not found or sha in seen:
                 continue
-            seen.add((repo.lower(), sha))
+            seen.add(sha)
             out.append({"at": _utc_text(date), "repo": repo,
                         "url": f"https://github.com/{repo}/commit/{sha}" if named else sha,
                         "rule": message.split("\n", 1)[0].strip(), "origin": found.group(1).strip()})
@@ -674,12 +685,22 @@ def _same_rule(commit, row):
 def _not_landing(commits, digest):
     """The ``commits`` that land no ``digest`` row: each row (rows repeated by a retried add count
     once) takes at most one commit. Pairs are taken closest in time first, whatever the order of the
-    rows, so two rows and two commits of one rule pair up by time."""
-    rows = {}
+    rows, so two rows and two commits of one rule pair up by time; a row or a commit with no time
+    pairs after every timed one."""
+    rows, by_repo = {}, {}
     for row in digest:
         rows.setdefault(json.dumps([row.get("url"), row.get("rule")], default=str), row)
-    pairs = sorted((abs(_parse_time(c.get("at")) - _parse_time(r.get("at"))), str(c.get("at")), str(c.get("url")), i, j)
-                   for i, r in enumerate(rows.values()) for j, c in enumerate(commits) if _same_rule(c, r))
+    for j, c in enumerate(commits):
+        if isinstance(c.get("repo"), str):
+            by_repo.setdefault(c["repo"].lower(), []).append((j, c, _parse_time(c.get("at"))))
+    never, pairs = datetime.min.replace(tzinfo=timezone.utc), []
+    for i, r in enumerate(rows.values()):
+        when = _parse_time(r.get("at"))
+        for j, c, at in by_repo.get(str(r.get("repo")).lower(), ()):
+            if _same_rule(c, r):
+                untimed = when == never or at == never
+                pairs.append((untimed, abs(at - when), str(c.get("at")), str(c.get("url")), i, j))
+    pairs.sort()
     taken_rows, taken = set(), set()
     for *_, i, j in pairs:
         if i not in taken_rows and j not in taken:

@@ -447,7 +447,7 @@ class Retire(unittest.TestCase):
         d = Path(tempfile.mkdtemp())
         self.settings = _settings(digest=str(d / "landed.jsonl"), event_log=str(d / "events.jsonl"))
         self.digest, self.log = d / "landed.jsonl", d / "events.jsonl"
-        self.said = []
+        self.said, self.asked = [], []  # what retire says; the hosts ssh -G was asked about
         patcher = mock.patch.object(fas, "_say", self.said.append)  # what retire says goes here, not to stderr
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -748,21 +748,26 @@ class Retire(unittest.TestCase):
         """A ``run`` that answers ``ssh -G <alias>`` from ``hosts`` and runs everything else."""
         def run(cmd, **kw):
             if cmd[:2] == ["ssh", "-G"]:
-                return subprocess.CompletedProcess(cmd, 0, f"user git\nhostname {hosts.get(cmd[2], cmd[2])}\n", "")
+                self.assertEqual((cmd[2], kw.get("timeout")), ("--", 10))
+                self.asked.append(cmd[3])
+                return subprocess.CompletedProcess(cmd, 0, f"user git\nhostname {hosts.get(cmd[3], cmd[3])}\n", "")
             return subprocess.run(cmd, **kw)
         return run
 
     def test_a_host_alias_and_another_case_still_match_the_digest(self):
         row = {"at": self.ago(100), "repo": "acme/_private", "pr": "u", "rule": "Rule", "origin": "o"}
         self.write(self.digest, [row])
-        run = self.ssh_says({"github-work": "GitHub.com"})
+        run = self.ssh_says({"github-work": "GitHub.com", "gh443": "ssh.github.com"})
         for remote in ("git@github-work:acme/_private.git", "git@github.com:Acme/_Private.git",
                        "ssh://git@github-work:22/acme/_private.git", "github-work:acme/_private",
-                       "https://GitHub.com/acme/_private"):
+                       "https://GitHub.com/acme/_private", "ssh://git@ssh.github.com:443/acme/_private.git",
+                       "git@gh443:acme/_private.git"):
             with self.subTest(remote=remote):
                 repo = self.git_repo([("Rule\n\nOrigin: o", 100)], remote=remote)
+                self.asked = []
                 rows, _ = self.retire(repo, run=run)
                 self.assertEqual([r["source"] for r in rows], ["digest"])
+                self.assertNotIn("ssh.github.com", self.asked)  # known by name, never asked
 
     def test_a_host_that_is_not_github_is_named_by_its_path(self):
         run = self.ssh_says({"gitserver": "git.example.org"})
@@ -775,25 +780,57 @@ class Retire(unittest.TestCase):
                 self.assertRegex(row["url"], r"^[0-9a-f]{40}$")  # never a made-up GitHub page
 
     def test_ssh_that_cannot_run_means_not_github(self):
-        def run(cmd, **kw):
-            if cmd[0] == "ssh":
-                raise FileNotFoundError("ssh")
-            return subprocess.run(cmd, **kw)
-        self.assertIsNone(fas._github_repo("git@github-work:o/n.git", run=run))
-        self.assertEqual(fas._github_repo("git@github.com:o/n.git", run=run), "o/n")
+        for error in (FileNotFoundError("ssh"), subprocess.TimeoutExpired("ssh", 10)):
+            def run(cmd, **kw):
+                if cmd[0] == "ssh":
+                    raise error
+                return subprocess.run(cmd, **kw)
+            said = []
+            self.assertIsNone(fas._github_repo("git@github-work:o/n.git", run=run, say=said.append))
+            self.assertIn("ssh -G did not say", said[0])
+            self.assertEqual(fas._github_repo("git@github.com:o/n.git", run=run), "o/n")
+        failed = subprocess.CompletedProcess([], 255, "hostname github.com\n", "")
+        self.assertIsNone(fas._github_repo("git@gh:o/n.git", run=lambda cmd, **kw: failed))
+
+    def test_an_alias_is_resolved_once(self):
+        self.asked = []
+        run = self.ssh_says({"github-work": "github.com"})
+        repos = [self.git_repo([("Rule\n\nOrigin: o", 100 + n)], remote="git@github-work:acme/_private.git")
+                 for n in range(2)]
+        fas.retirement_candidates(settings=self.settings, repos=[str(r) for r in repos], run=run)
+        self.assertEqual(self.asked, ["github-work"])
 
     def test_two_checkouts_of_one_repository_list_a_commit_once(self):
         repo = self.git_repo([("Rule\n\nOrigin: o", 100)])
         clones = Path(tempfile.mkdtemp())
         subprocess.run(["git", "clone", "-q", str(repo), str(clones / "copy")], check=True, capture_output=True,
                        env=dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1"))
-        subprocess.run(["git", "-C", str(clones / "copy"), "remote", "set-url", "origin", "git@github.com:acme/_private.git"],
+        subprocess.run(["git", "-C", str(clones / "copy"), "remote", "set-url", "origin", "git@github.com:Acme/_Private.git"],
                        check=True, capture_output=True)
         rows = fas.retirement_candidates(settings=self.settings, repos=[str(repo), str(clones / "copy")])
         self.assertEqual(len(rows), 1)
         self.write(self.digest, [{"at": self.ago(100), "repo": "acme/_private", "pr": "u", "rule": "Rule", "origin": "o"}])
         rows = fas.retirement_candidates(settings=self.settings, repos=[str(repo), str(clones / "copy")])
         self.assertEqual([r["source"] for r in rows], ["digest"])  # the row lands the commit, both copies of it
+
+    def test_two_checkouts_off_github_list_a_commit_once(self):
+        upstream = self.git_repo([("Rule\n\nOrigin: o", 100)], remote="/srv/git/acme/_private.git")
+        clones = Path(tempfile.mkdtemp())
+        for name in ("b", "c"):
+            subprocess.run(["git", "clone", "-q", str(upstream), str(clones / name)], check=True, capture_output=True,
+                           env=dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1"))
+        rows = fas.retirement_candidates(settings=self.settings, repos=[str(clones / "b"), str(clones / "c")])
+        self.assertEqual(len(rows), 1)
+
+    def test_a_row_with_no_time_pairs_after_the_timed_ones(self):
+        repo = self.git_repo([("Rule\n\nOrigin: a", 200), ("Rule\n\nOrigin: b", 100)])
+        timed = {"at": self.ago(100), "repo": "acme/_private", "pr": "u1", "rule": "Rule", "origin": "o"}
+        untimed = dict(timed, at=None, pr="u2")
+        self.write(self.digest, [untimed, timed])
+        commits = lambda: [r for r in self.retire(repo)[0] if r["source"] == "commit"]  # noqa: E731
+        self.assertEqual(commits(), [])  # each row took one: the timed row its closest, the untimed the other
+        self.write(self.digest, [untimed])
+        self.assertEqual(len(commits()), 1)
 
     def test_a_local_branch_named_origin_head_is_not_read(self):
         upstream = self.git_repo([("Landed\n\nOrigin: pushed", 100)])
