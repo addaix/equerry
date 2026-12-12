@@ -677,10 +677,78 @@ def test_an_item_that_fails_its_schema_refuses_the_expectation_once(desk):
     desk.items[item["id"]] = {**stored, "revision": 0}  # broken for a reason unrelated to the expectation
     record(desk, _answer(item, expect=EXPECT), machine="m1", now=NOW)
     first = apply(desk, machine="m1", now=NOW, gate=None)["events"]
-    assert [(e["type"], e["id"]) for e in first] == [("equerry.item.refused", f"expect-refused-{out['key']}")]
+    assert [(e["type"], e["id"]) for e in first] == [("equerry.item.refused", f"refused-expectation-{out['key']}")]
     assert "Item schema" in first[0]["data"]["detail"]
     equerry.validate(first[0], "Event")
     assert apply(desk, machine="m1", now=NOW, gate=None)["events"] == []  # once
     desk.items[item["id"]] = stored  # mended
     attached = apply(desk, machine="m1", now=NOW, gate=None)["events"]
     assert [e["id"] for e in attached] == [f"expect-{out['key']}"]
+
+
+def test_an_item_file_older_than_the_applied_marks_never_settles_its_expectation(desk):
+    item = _raise(desk)["item"]
+    respond(desk, _answer(item, "respond", text="Wait."), machine="m1", now=NOW, gate=None)
+    stale = desk.items[item["id"]]  # as a sync or a restore may leave it
+    again = _raise(desk, ask="Approve the merge now.")["item"]
+    later = "2026-11-10T07:00:00Z"
+    out = respond(desk, _answer(again), machine="m1", now=later, gate=None)
+    record(desk, _answer(again, expect=EXPECT), machine="m1", now=later)
+    current = desk.items[item["id"]]
+    desk.items[item["id"]] = stale
+    assert apply(desk, machine="m1", now=later, gate=None)["events"] == []
+    assert not (desk.rootdir / "expectations-settled" / f"{out['key']}.json").exists()
+    desk.items[item["id"]] = current  # the item file catches up
+    apply(desk, machine="m1", now=later, gate=None)
+    assert desk.items[item["id"]]["expectation"]["key"] == out["key"]
+
+
+def test_a_lost_settled_mark_is_written_again_with_no_new_event(desk):
+    item, out = _decided(desk)
+    mark = desk.rootdir / "expectations-settled" / f"{out['key']}.json"
+    mark.unlink()  # a crash between the item write and the mark
+    assert apply(desk, machine="m1", now=NOW, gate=None)["events"] == []
+    assert json.loads(mark.read_text()) == {"settled": "attached"}
+
+
+def test_an_expectation_beside_a_later_or_a_refused_answer_is_settled(desk):
+    item = _raise(desk)["item"]
+    later = respond(desk, _answer(item, "later", until="2026-11-11T06:00:00Z"), machine="m1", now=NOW, gate=None)
+    again = _raise(desk, ask="Approve the merge now.")["item"]
+    stale = respond(desk, _answer(item), machine="m1", now=NOW, gate=None)  # revision 1 after the re-raise
+    assert again["revision"] == 2 and desk.items[item["id"]]["last_response"]["key"] == later["key"]
+    expectations, settled = desk.rootdir / "expectations", desk.rootdir / "expectations-settled"
+    for key in (later["key"], stale["key"]):  # hand-written: record refuses an expectation with later
+        (expectations / f"{key}.json").write_text(json.dumps({**EXPECT, "item": item["id"]}))
+    apply(desk, machine="m1", now=NOW, gate=None)
+    assert json.loads((settled / f"{later['key']}.json").read_text()) == {"settled": "later"}
+    assert json.loads((settled / f"{stale['key']}.json").read_text()) == {"settled": "superseded"}
+    junk = "0123456789abcdef0123456789abcdef"  # a response file that never reads: refused once it is old
+    (desk.rootdir / "responses" / f"{junk}.json").write_text("[]")
+    os.utime(desk.rootdir / "responses" / f"{junk}.json", (0, 0))
+    (expectations / f"{junk}.json").write_text(json.dumps({**EXPECT, "item": "itm-gone"}))
+    apply(desk, machine="m1", now=NOW, gate=None)
+    assert desk.applied[junk].get("refused") is True
+    apply(desk, machine="m1", now=NOW, gate=None)
+    assert json.loads((settled / f"{junk}.json").read_text()) == {"settled": "refused"}  # no item, and never one
+
+
+def test_respond_request_is_verb_invocation_with_item_and_an_optional_expect():
+    defs = equerry.schema()["$defs"]
+    request, invocation = defs["RespondRequest"], defs["VerbInvocation"]
+    assert {k: v for k, v in request["properties"].items() if k != "expect"} == invocation["properties"]
+    assert set(request["required"]) == set(invocation["required"]) - {"idempotency_key"} | {"item"}
+    assert request["additionalProperties"] is False and request["properties"]["expect"] == {"$ref": "#/$defs/Expect"}
+    assert defs["Expect"]["properties"] == {k: v for k, v in defs["ResponseExpectation"]["properties"].items()
+                                            if k != "item"}
+
+
+def test_what_a_surface_sends_with_an_expectation_validates_and_is_recorded(desk):
+    item = _raise(desk)["item"]
+    sent = _answer(item, expect=EXPECT)
+    equerry.validate(sent, "RespondRequest")
+    assert equerry.errors(sent, "VerbInvocation")  # the stored form has no expect
+    assert equerry.errors({k: v for k, v in sent.items() if k != "item"}, "RespondRequest")
+    assert equerry.errors({**sent, "expect": {**EXPECT, "item": item["id"]}}, "RespondRequest")
+    rec = record(desk, sent, machine="m1", now=NOW)
+    assert rec["refused"] is None and rec["expect_ignored"] is False

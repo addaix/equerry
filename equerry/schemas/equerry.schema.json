@@ -1893,14 +1893,14 @@
     "RespondRequest": {
       "type": "object",
       "required": [
+        "item",
         "verb",
         "revision",
         "by",
-        "surface",
-        "idempotency_key"
+        "surface"
       ],
       "additionalProperties": false,
-      "description": "What a principal surface sends to respond: a VerbInvocation, plus an optional expect with a decision (never with later). equerry.verbs.record stores the invocation without expect, and the expectation beside it. Keep its other properties the same as VerbInvocation's (a test checks).",
+      "description": "What a principal surface sends to respond: a VerbInvocation with item required and idempotency_key optional (equerry.verbs.record computes it when missing), plus an optional expect with a decision (record refuses it with later, which this schema cannot say). record stores the invocation without expect, and the expectation beside it. Keep its properties the same as VerbInvocation's (tests/test_verbs.py checks).",
       "properties": {
         "item": {
           "type": "string",

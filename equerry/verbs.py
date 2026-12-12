@@ -740,7 +740,8 @@ def _attach_expectations(desk: Desk, log: EventLog, now: str) -> list[dict[str, 
     An expectation that can never be attached again is marked settled (:data:`EXPECTATIONS_SETTLED`) and
     not read again: so ``apply`` reads only the expectations still waiting, never every one ever written.
     One whose item fails the ``Item`` schema is refused once (``equerry.item.refused``, id
-    ``expect-refused-<key>``, :data:`EXPECTATIONS_REFUSED`) and tried again on every ``apply``."""
+    ``refused-expectation-<key>``, which no other event's id can be, :data:`EXPECTATIONS_REFUSED`) and tried again
+    on every ``apply``."""
     events = []
     store = _expectations(desk)
     settled = CreateOnceFiles(desk.rootdir / EXPECTATIONS_SETTLED)
@@ -759,18 +760,23 @@ def _attach_expectations(desk: Desk, log: EventLog, now: str) -> list[dict[str, 
             expect = store[key]
             if errors(expect, "ResponseExpectation"):
                 continue  # not one this version reads (another version's, or a hand edit): left alone
+        except (KeyError, ValueError, TypeError, OSError):
+            continue  # not readable yet
+        try:
             item, version = desk.items.get_versioned(expect["item"])
         except (KeyError, ValueError, TypeError, OSError):
-            continue  # not readable yet, or its item is gone
+            if _applied(desk, key).get("refused"):
+                settle(key, "refused")  # its response was refused: it never reaches an item
+            continue  # else its item is not readable yet, or is gone
         last = item.get("last_response") or {}
         current = item.get("expectation") or {}
         if current.get("key") == key:
             settle(key, "attached")
             continue
         if last.get("key") != key:
-            if key in desk.applied:  # applied (or refused), and another answer is the latest: never again
-                settle(key, "superseded")
-            continue  # else its response is not applied yet
+            if why := _superseded(desk, key, last):
+                settle(key, why)
+            continue  # else its response is not applied yet, or the item file is older than the applied marks
         if last.get("type") == "later":
             settle(key, "later")
             continue
@@ -792,6 +798,28 @@ def _attach_expectations(desk: Desk, log: EventLog, now: str) -> list[dict[str, 
     return events
 
 
+def _applied(desk: Desk, key: str) -> dict[str, Any]:
+    """The ``applied/<key>`` mark, ``{}`` when there is none or it cannot be read."""
+    try:
+        mark = desk.applied[key]
+    except (KeyError, ValueError, OSError):
+        return {}
+    return mark if isinstance(mark, dict) else {}
+
+
+def _superseded(desk: Desk, key: str, last: Mapping[str, Any]) -> str:
+    """Why the response ``key``, which is not its item's latest, can never be (``"refused"`` or ``"superseded"``),
+    else ``""``: not applied yet, or the item file is older than the applied marks (a sync, a restore), so the
+    answer it shows was applied before this one."""
+    mine = _applied(desk, key)
+    if not mine:
+        return ""
+    if mine.get("refused"):
+        return "refused"
+    theirs = _applied(desk, str(last.get("key") or ""))
+    return "superseded" if theirs and str(theirs.get("at", "")) >= str(mine.get("at", "")) else ""
+
+
 def _refuse_expectation(desk: Desk, key: str, item: Mapping[str, Any], last: Mapping[str, Any], problem: str,
                         log: EventLog, now: str) -> list[dict[str, Any]]:
     """Log, once per key, that an expectation cannot be attached because its item fails the ``Item`` schema.
@@ -802,7 +830,7 @@ def _refuse_expectation(desk: Desk, key: str, item: Mapping[str, Any], last: Map
     data = {"reason": "not_allowed", "idempotency_key": key, "by": str(last.get("by") or "unknown"),
             "detail": f"expectation not attached: the item fails the Item schema ({problem})"}
     event = cloudevent("equerry.item.refused", data, source=log.source, subject=item["id"],
-                       id=f"expect-refused-{key}", time=now)
+                       id=f"refused-expectation-{key}", time=now)
     log.append(event)
     try:
         refused.add(key, {"refused": "the item fails the Item schema"})
