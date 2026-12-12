@@ -92,6 +92,7 @@ DEFAULTS = {
     "always_hold": ["secret_or_account_change", "grant_permission", "spend", "publish", "message_person"],
     "hold_days": 7,
     "retire_days": 90,
+    "retire_repos": [],  # local checkouts whose ``Origin:`` commits ``retire`` also lists
     "held_label": "write-back:held",
     "held_author": "@me",  # "" searches every author the label reaches
     "recall_rules": None,
@@ -461,6 +462,8 @@ def digest_rows(*, settings, days=None):
             row = json.loads(line)
         except ValueError:
             continue
+        if not isinstance(row, dict):
+            continue
         if since is None or _parse_time(row.get("at")) >= since:
             rows.append(row)
     return rows
@@ -542,56 +545,68 @@ def _utc_text(text):
     return when.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def origin_commits(*, settings, before, run=subprocess.run):
-    """Commits with an ``Origin:`` line (a write-back on a private repository) authored before
-    ``before``, through ``gh search commits`` (default branches only; ``run`` is injectable).
-    Each: at (ISO), repo, url, rule (the subject), origin."""
-    cmd = ["gh", "search", "commits", "Origin:", "--author-date", "<" + before.strftime("%Y-%m-%d"),
-           "--limit", "200", "--json", "sha,url,repository,commit"]
-    if settings.get("held_author"):
-        cmd += ["--author", settings["held_author"]]
-    r = run(cmd, capture_output=True, text=True)
-    if r.returncode != 0:
-        raise RuntimeError((r.stderr or "gh search commits failed").strip())
+_GITHUB_REMOTE = re.compile(r"github\.com[:/]+([^/\s]+/[^/\s]+?)(?:\.git)?/?$")
+
+
+def origin_commits(*, repos, before, run=subprocess.run):
+    """Commits with an ``Origin:`` line (a write-back on a private repository) in the local
+    checkouts ``repos`` (their current branch), committed before ``before``, through
+    ``git log --grep``; ``run`` is injectable. Each: at (ISO, UTC), repo (``owner/name`` when the
+    checkout's origin is on GitHub, else its path), url (the commit's page, else its sha), rule
+    (the subject), origin."""
     out = []
-    for c in json.loads(r.stdout or "[]"):
-        message = (c.get("commit") or {}).get("message") or ""
-        found = ORIGIN_LINE.search(message)
-        if not found:
-            continue  # the search also matches "origin" anywhere in the text
-        out.append({"at": _utc_text(((c.get("commit") or {}).get("author") or {}).get("date")),
-                    "repo": (c.get("repository") or {}).get("fullName"),
-                    "url": c.get("url"), "rule": message.split("\n", 1)[0], "origin": found.group(1).strip()})
+    for path in repos:
+        path = str(_expand(path))
+        cmd = ["git", "-C", path, "log", "--grep", "^Origin:", "--before", before.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S +0000"),
+               "--format=%H%x1f%aI%x1f%B%x1e"]
+        r = run(cmd, capture_output=True, text=True)
+        if r.returncode != 0:
+            raise RuntimeError(f"git log in {path}: " + ((r.stderr or "").strip() or "failed"))
+        remote = run(["git", "-C", path, "remote", "get-url", "origin"], capture_output=True, text=True)
+        found_remote = _GITHUB_REMOTE.search((remote.stdout or "").strip()) if remote.returncode == 0 else None
+        repo = found_remote.group(1) if found_remote else path
+        for record in (r.stdout or "").split("\x1e"):
+            fields = record.strip("\n").split("\x1f")
+            if len(fields) != 3:
+                continue
+            sha, date, message = fields
+            found = ORIGIN_LINE.search(message)
+            if not found:
+                continue
+            out.append({"at": _utc_text(date), "repo": repo,
+                        "url": f"https://github.com/{repo}/commit/{sha}" if found_remote else sha,
+                        "rule": message.split("\n", 1)[0].strip(), "origin": found.group(1).strip()})
     return out
 
 
-def retirement_candidates(*, settings, commits=False, run=subprocess.run):
-    """Write-backs older than ``retire_days``, oldest first, each with what the event log says
-    since it landed: ``triggers_since`` (triggers a write-back can resolve, anywhere) and
-    ``triggers_since_here`` (in a folder named like its repository). Rules come from the
-    digest, and with ``commits`` also from ``Origin:`` commits (:func:`origin_commits`).
+def retirement_candidates(*, settings, repos=(), run=subprocess.run):
+    """Write-backs older than ``retire_days``, oldest first, each with ``triggers_since``: how many
+    triggers a write-back can resolve the event log has seen since it landed, in every folder.
+    The log does not tie a trigger to a rule, so that count is context for the whole setup, not
+    evidence about one rule. Rules come from the digest (rules landed without the principal) and
+    from ``Origin:`` commits in the checkouts ``repos`` (:func:`origin_commits`); a rule the
+    principal stated on a public repository has neither, so it is not listed.
 
-    Read-only: it proposes, and a person decides each deletion. Few or no triggers since is a
-    hint that the incident stopped mattering, or that the rule works; the person tells which."""
+    Read-only: it proposes, and a person decides each deletion."""
     cutoff = _now() - timedelta(days=settings["retire_days"])
     rows = [dict(row, source="digest", url=row.get("pr")) for row in digest_rows(settings=settings)]
-    if commits:
-        rows += [dict(c, source="commit") for c in origin_commits(settings=settings, before=cutoff, run=run)]
+    rows += [dict(c, source="commit") for c in origin_commits(repos=repos, before=cutoff, run=run)]
     events = [e for e in _events(settings=settings) if _resolvable(e)]
-    out = []
+    out, seen = [], set()
     for row in rows:
         at = _parse_time(row.get("at"))
         if at > cutoff or at == datetime.min.replace(tzinfo=timezone.utc):
             continue
+        key = row.get("url") or (row.get("repo"), row.get("rule"), row.get("at"))
+        if key in seen:
+            continue
+        seen.add(key)
         since = _local_naive(at)
-        name = str(row.get("repo") or "").rsplit("/", 1)[-1]
-        later = [e for e in events if str(e.get("ts", "")) >= since]
         out.append({"source": row["source"], "at": row.get("at"), "age_days": (_now() - at).days,
                     "repo": row.get("repo"), "url": row.get("url"), "rule": row.get("rule"),
-                    "origin": row.get("origin"), "triggers_since": len(later),
-                    "triggers_since_here": sum(bool(name) and Path(str(e.get("cwd") or "")).name == name
-                                               for e in later)})
-    return sorted(out, key=lambda x: x["at"])
+                    "origin": row.get("origin"),
+                    "triggers_since": sum(str(e.get("ts", "")) >= since for e in events)})
+    return sorted(out, key=lambda x: str(x["at"]))
 
 
 def cli(argv, *, settings=None, run=subprocess.run, stdout=sys.stdout):
@@ -612,7 +627,8 @@ def cli(argv, *, settings=None, run=subprocess.run, stdout=sys.stdout):
     sub.add_parser("held", help="held write-back PRs older than hold_days, as JSON lines")
     rt = sub.add_parser("retire", help="write-backs older than retire_days, with triggers since, as JSON lines "
                                        "(read-only: a person decides each deletion)")
-    rt.add_argument("--commits", action="store_true", help="also Origin: commits, through gh search commits")
+    rt.add_argument("--repo", action="append", dest="repos",
+                    help="a local checkout whose Origin: commits to list (repeatable; default: retire_repos)")
     a = ap.parse_args(argv)
     if a.cmd == "settings":
         unknown = sorted(set(load_settings()) - set(DEFAULTS))
@@ -633,7 +649,13 @@ def cli(argv, *, settings=None, run=subprocess.run, stdout=sys.stdout):
         for pr in held_overdue(settings=settings, run=run):
             stdout.write(json.dumps(pr) + "\n")
     elif a.cmd == "retire":
-        for row in retirement_candidates(settings=settings, commits=a.commits, run=run):
+        repos = settings["retire_repos"] if a.repos is None else a.repos
+        try:
+            rows = retirement_candidates(settings=settings, repos=repos, run=run)
+        except (RuntimeError, OSError) as e:
+            sys.stderr.write(f"retire: {e}\n")
+            return 2
+        for row in rows:
             stdout.write(json.dumps(row) + "\n")
     return 0
 
