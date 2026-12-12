@@ -546,7 +546,9 @@ def _utc_text(text):
 
 
 _GITHUB_REMOTE = re.compile(
-    r"^(?:[a-z][a-z0-9+.-]*://)?(?:[^@/\s]+@)?(?:ssh\.)?github\.com(?::\d+)?[:/]+([^/\s]+/[^/\s]+?)(?:\.git)?/?$", re.I)
+    r"^(?:(?:https?|ssh|git|git\+ssh|ssh\+git)://(?:[^@/\s]+@)?(?:ssh\.)?github\.com(?::\d+)?/"  # a URL
+    r"|(?:[^@/\s]+@)?(?:ssh\.)?github\.com:)"  # or scp-like: [user@]host:path (no colon: a local path)
+    r"/*([^/\s]+/[^/\s]+?)(?:\.git)?/?$", re.I)
 #: The host names of GitHub's ssh service: the usual one, and the one on port 443.
 _GITHUB_HOSTS = ("github.com", "ssh.github.com")
 #: An ssh remote whose host may be an alias in ``~/.ssh/config`` (``git@github-work:o/r.git``): the scp form
@@ -683,14 +685,22 @@ def _same_rule(commit, row):
 
 
 def _not_landing(commits, digest):
-    """The ``commits`` that land no ``digest`` row, each commit once: each row (rows repeated by a retried
-    add count once) takes at most one commit of its repository, closest in time first, whatever the order
-    of the rows; a commit read through another name (a fork, a mirror) is dropped when a row took it under
-    one name, and listed once otherwise."""
+    """The ``commits`` that land no ``digest`` row, each commit once: copies read through two checkouts of
+    one repository count once; each row (rows repeated by a retried add count once) takes at most one
+    commit of its repository, closest in time first, whatever the order of the rows; a commit read through
+    another name (a fork, a mirror) is dropped when a row took it under one name, and listed once otherwise,
+    under the name that sorts first."""
+    sha = lambda c: str(c.get("url") or "").rsplit("/", 1)[-1]  # noqa: E731
+    unique, seen = [], set()
+    for c in commits:
+        key = (str(c.get("repo")).lower(), sha(c))
+        if key not in seen:
+            seen.add(key)
+            unique.append(c)
     rows, by_repo = {}, {}
     for row in digest:
         rows.setdefault(json.dumps([row.get("url"), row.get("rule")], default=str), row)
-    for j, c in enumerate(commits):
+    for j, c in enumerate(unique):
         if isinstance(c.get("repo"), str):
             by_repo.setdefault(c["repo"].lower(), []).append((j, c, _parse_time(c.get("at"))))
     pairs = []
@@ -705,13 +715,13 @@ def _not_landing(commits, digest):
         if i not in taken_rows and j not in taken:
             taken_rows.add(i)
             taken.add(j)
-    sha = lambda c: str(c.get("url") or "").rsplit("/", 1)[-1]  # noqa: E731
-    landed, out = {sha(commits[j]) for j in taken}, []
-    for j, c in enumerate(commits):
+    landed, left = {sha(unique[j]) for j in taken}, {}
+    for j, c in enumerate(unique):
         if j not in taken and sha(c) not in landed:
-            landed.add(sha(c))
-            out.append(c)
-    return out
+            mine = left.get(sha(c))
+            if mine is None or str(c.get("repo")).lower() < str(mine[1].get("repo")).lower():
+                left[sha(c)] = (mine[0] if mine else j, c)
+    return [c for _, c in sorted(left.values(), key=lambda x: x[0])]
 
 
 def retirement_candidates(*, settings, repos=(), run=subprocess.run, say=None):

@@ -763,13 +763,14 @@ class Retire(unittest.TestCase):
         for remote in ("git@github-work:acme/_private.git", "git@github.com:Acme/_Private.git",
                        "ssh://git@github-work:22/acme/_private.git", "github-work:acme/_private",
                        "https://GitHub.com/acme/_private", "ssh://git@ssh.github.com:443/acme/_private.git",
-                       "git@gh443:acme/_private.git"):
+                       "git@gh443:acme/_private.git", "ssh://git@github.com:22/acme/_private",
+                       "git+ssh://git@github.com/acme/_private", "https://user:tok@github.com/acme/_private.git/"):
             with self.subTest(remote=remote):
                 repo = self.git_repo([("Rule\n\nOrigin: o", 100)], remote=remote)
                 self.asked = []
                 rows, _ = self.retire(repo, run=run)
                 self.assertEqual([r["source"] for r in rows], ["digest"])
-                self.assertNotIn("ssh.github.com", self.asked)  # known by name, never asked
+                self.assertFalse({"github.com", "ssh.github.com"} & set(self.asked))  # known by name, never asked
 
     def test_a_host_that_is_not_github_is_named_by_its_path(self):
         run = self.ssh_says({"gitserver": "git.example.org"})
@@ -777,7 +778,8 @@ class Retire(unittest.TestCase):
                        "ssh://host/~user/repo", "/srv/git/acme/_private.git", "https://gitlab.com/acme/_private.git",
                        "https://evil.org/github.com/acme/_private.git", "ssh://git@evil.org/github.com/acme/_private",
                        "file:///srv/github.com/acme/_private.git", "/srv/mirrors/github.com/acme/_private.git",
-                       "git@notgithub.com:acme/_private.git", "git@ssh.github.com.evil.org:acme/_private.git"):
+                       "git@notgithub.com:acme/_private.git", "git@ssh.github.com.evil.org:acme/_private.git",
+                       "github.com/acme/_private", "git@github.com/acme/_private", "file://github.com/acme/_private"):
             with self.subTest(remote=remote):
                 repo = self.git_repo([("Rule\n\nOrigin: o", 100)], remote=remote)
                 (row,), said = self.retire(repo, run=run)
@@ -831,6 +833,35 @@ class Retire(unittest.TestCase):
         for order in ([str(clones / "fork"), str(upstream)], [str(upstream), str(clones / "fork")]):
             rows = fas.retirement_candidates(settings=self.settings, repos=order)
             self.assertEqual([r["source"] for r in rows], ["digest"], order)
+
+    def test_two_checkouts_of_one_repository_pair_like_one(self):
+        repo = self.git_repo([("Rule\n\nOrigin: a", 200), ("Rule\n\nOrigin: b", 100)])
+        clones = Path(tempfile.mkdtemp())
+        subprocess.run(["git", "clone", "-q", str(repo), str(clones / "copy")], check=True, capture_output=True,
+                       env=dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1"))
+        subprocess.run(["git", "-C", str(clones / "copy"), "remote", "set-url", "origin", "git@github.com:acme/_private"],
+                       check=True, capture_output=True)
+        self.write(self.digest, [{"at": self.ago(d), "repo": "acme/_private", "pr": f"u{d}", "rule": "Rule", "origin": "o"}
+                                 for d in (210, 190)])
+        rows = fas.retirement_candidates(settings=self.settings, repos=[str(repo), str(clones / "copy")])
+        self.assertEqual([r["source"] for r in rows], ["digest", "digest"])  # as with one checkout
+
+    def test_a_fork_commit_with_no_row_is_listed_under_one_name_whatever_the_order(self):
+        upstream = self.git_repo([("Rule\n\nOrigin: o", 100)])
+        clones = Path(tempfile.mkdtemp())
+        subprocess.run(["git", "clone", "-q", str(upstream), str(clones / "fork")], check=True, capture_output=True,
+                       env=dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1"))
+        subprocess.run(["git", "-C", str(clones / "fork"), "remote", "set-url", "origin", "git@github.com:zed/_private"],
+                       check=True, capture_output=True)
+        for order in ([str(clones / "fork"), str(upstream)], [str(upstream), str(clones / "fork")]):
+            rows = fas.retirement_candidates(settings=self.settings, repos=order)
+            self.assertEqual([r["repo"] for r in rows], ["acme/_private"], order)
+
+    def test_a_repository_path_that_cannot_be_one_is_an_error_line(self):
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(sys, "stderr", err):
+            code = fas.cli(["retire", "--repo", "a\0b"], settings=self.settings, stdout=out)
+        self.assertEqual(code, 2)
 
     def test_two_checkouts_off_github_list_a_commit_once(self):
         upstream = self.git_repo([("Rule\n\nOrigin: o", 100)], remote="/srv/git/acme/_private.git")
