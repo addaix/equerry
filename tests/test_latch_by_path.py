@@ -575,6 +575,44 @@ def test_a_redirect_keeps_a_notes_mark_or_its_lack_of_one(tmp_path):
         assert lines[:3] == [gate_latch_path(real).name, str(linked) + ("\0" if marked else ""), old]
 
 
+def test_a_marked_note_that_names_no_latch_at_the_collapsed_key_is_still_damage(tmp_path):
+    from equerry.consent import _note_of
+
+    written, beside, _ = _dotdot_beside(tmp_path)
+    desk_gate(beside)
+    collapsed = os.path.abspath(written)
+    _note_of(collapsed, gate_latch_path(beside)).write_text(f"garbage\n{collapsed}\0\n")
+    with pytest.raises(GateError):
+        desk_gate(written)
+
+
+def test_a_mark_whose_spelling_does_not_match_the_key_is_no_mark(tmp_path):
+    from equerry.consent import _note_of
+
+    written, beside, _ = _dotdot_beside(tmp_path)
+    desk_gate(beside)
+    latch = gate_latch_path(beside)
+    _note_of(os.path.abspath(written), latch).write_text(f"{latch.name}\n{tmp_path / 'elsewhere'}\0\n")
+    with pytest.raises(GateError, match="looser"):
+        desk_gate(written)  # read as an older note: it holds
+
+
+def test_a_folder_replaced_at_the_collapsed_path_keeps_its_notes_mark(tmp_path):
+    from equerry.consent import _note_of
+
+    written, beside, _ = _dotdot_beside(tmp_path)
+    desk_gate(beside)
+    for reset in (False, True):  # a take-over redirects the note; after a reset, the read rewrites it
+        if reset:
+            gate_latch_path(beside).unlink()
+        beside.rename(tmp_path / f"aside-{reset}")
+        _desk(beside, "off")
+        desk_gate(beside)
+    note = _note_of(os.path.abspath(written), gate_latch_path(beside))
+    assert note.read_text().split("\n")[:2] == [gate_latch_path(beside).name, os.path.abspath(written) + "\0"]
+    assert desk_gate(written) is not None  # still skipped on the '..' spelling's first read
+
+
 def test_a_dangling_link_as_a_note_is_damage(tmp_path):
     root = _desk(tmp_path / "desk", "off")
     desk_gate(root)

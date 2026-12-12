@@ -1095,6 +1095,11 @@ def _note_spelling(note: Path, lines: Sequence[str]) -> str | None:
     return spelling if spelling and _note_of(spelling, note) == note else None
 
 
+def _note_names(note: Path, lines: Sequence[str], name: str, spelling: str) -> bool:
+    """Whether a note (read as ``lines``) already names the latch ``name`` under ``spelling``."""
+    return lines[0] == name and _note_spelling(note, lines) == spelling
+
+
 def _fresh(note: Path, lines: Sequence[str]) -> bool:
     """Whether a note (read as ``lines``) was written where no note was (:data:`_FRESH`)."""
     return len(lines) > 1 and lines[1].endswith(_FRESH) and _note_spelling(note, lines) is not None
@@ -1111,7 +1116,8 @@ def _latch_sources(rootdir: str | Path) -> list[Path]:
     mine = gate_latch_path(rootdir)
     found = [mine]
     notes = _path_notes(rootdir, mine)
-    legacy: Path | None = _note_of(_collapsed(rootdir), mine)
+    skip_marked = None  # the collapsed key's note, skipped when this version wrote it fresh (#120)
+    legacy = _note_of(_collapsed(rootdir), mine)
     if legacy not in notes and not os.path.lexists(notes[0]):
         # a spelling with ``..`` not read since #99 changed its key: its note may still be under
         # the collapsed key, so read that too until it has a note of its own. An unmarked note there
@@ -1119,8 +1125,7 @@ def _latch_sources(rootdir: str | Path) -> list[Path]:
         # way (an extra hold on the spelling's first read, never a looser gate); a marked one
         # (:data:`_FRESH`) is that folder's own and is skipped (#120)
         notes.append(legacy)
-    else:
-        legacy = None
+        skip_marked = legacy
     for note in notes:
         try:
             lines = note.read_text(encoding="utf-8").split("\n")
@@ -1131,11 +1136,11 @@ def _latch_sources(rootdir: str | Path) -> list[Path]:
         except (OSError, ValueError):  # unreadable, a directory, not UTF-8: damage
             found.append(note)
             continue
-        if note == legacy and _fresh(note, lines):
-            continue
         name = lines[0].strip()
         if not _LATCH_NAME.fullmatch(name):
             found.append(note)
+            continue
+        if note == skip_marked and _fresh(note, lines):
             continue
         named = mine.with_name(name)
         found.append(named)
@@ -1598,7 +1603,7 @@ def _note(root: Path, mine: Path) -> None:
         for spelling in _spellings(root):
             note = _note_of(spelling, mine)
             lines = note.read_text(encoding="utf-8").split("\n") if note.exists() else None
-            if lines is not None and lines[0] == mine.name and _note_spelling(note, lines) == spelling:
+            if lines is not None and _note_names(note, lines, mine.name, spelling):
                 continue
             fresh = not os.path.lexists(note) or (lines is not None and _fresh(note, lines))
             _replace(note, f"{mine.name}\n{spelling}{_FRESH if fresh else ''}\n")
