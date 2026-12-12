@@ -402,11 +402,18 @@ def test_an_ask_only_resubmission_after_options_can_be_accepted(desk):
     assert "refused" not in _types(respond(desk, _answer(item), machine="m1", now=NOW)["events"])
 
 
-def test_an_item_has_at_most_sixteen_options(desk):
-    from equerry.contract import ValidationError
-
+def test_an_items_options_name_at_most_sixteen_actions(desk):
     options = [_option(f"open_pr_{i}") for i in range(16)]
-    item = _submit(desk, None, decision={"question": "?", "options": options})["item"]
-    assert equerry.is_valid(item, "Item")
-    with pytest.raises(ValidationError):
-        _submit(desk, None, key="many", decision={"question": "?", "options": [*options, "one more"]})
+    item = _submit(desk, None, decision={"question": "?", "options": [*options, "plain", "plain too"]})["item"]
+    assert equerry.is_valid(item, "Item")  # plain options are not counted
+    with pytest.raises(ValueError, match="at most 16 actions"):
+        _submit(desk, None, key="many", decision={"question": "?", "options": [*options, _option("one_more")]})
+
+
+def test_an_item_left_with_only_its_options_actions_cannot_be_accepted(desk):
+    _submit(desk, "open_pr", gate=Gate(), decision={"question": "?", "options": [_option("open_pr")]})
+    item = _submit(desk, None, decision={"question": "?", "options": [_option("open_pr")]})["item"]  # ungated
+    assert "accept" in item["allowed_responses"]  # the old routing's list
+    for verb in ("accept", "edit"):
+        [event] = respond(desk, _answer(item, verb), machine="m1", now=NOW)["events"]
+        assert event["data"]["reason"] == "off_by_consent" and "respond" in event["data"]["detail"]

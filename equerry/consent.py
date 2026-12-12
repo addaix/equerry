@@ -935,10 +935,15 @@ def actions(item: Mapping[str, Any]) -> list[Mapping[str, Any]]:
     [{'action': 'open_pr'}, {'action': 'merge_pr'}]
     """
     request = item.get("action_request")
-    return ([request] if isinstance(request, Mapping) and request.get("action") else []) + _option_actions(item)
+    return ([request] if isinstance(request, Mapping) and request.get("action") else []) + option_actions(item)
 
 
-def _option_actions(item: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+#: The most options of one item that may name an action: each is a target the gate resolves before the
+#: writer lock (one forge call of up to 15 s each), and all of them must still be remembered inside it.
+MAX_OPTION_ACTIONS = 16
+
+
+def option_actions(item: Mapping[str, Any]) -> list[Mapping[str, Any]]:
     """The ``action_request`` of each of ``item``'s options that names an action, in order."""
     decision = item.get("decision")
     options = decision.get("options") if isinstance(decision, Mapping) else None
@@ -968,7 +973,7 @@ def options_binding(item: Mapping[str, Any]) -> dict[str, str]:
     (canonical JSON, sha256, first 32 hex digits); empty when no option names an action, so an item without
     them is bound as before. A revision that adds, removes or changes an option's action without the gate
     no longer matches the verdict it keeps."""
-    requests = [{"action": str(r.get("action")), "args": r.get("args") or {}} for r in _option_actions(item)]
+    requests = [{"action": str(r.get("action")), "args": r.get("args") or {}} for r in option_actions(item)]
     if not requests:
         return {}
     text = json.dumps(requests, sort_keys=True, separators=(",", ":"), ensure_ascii=False)

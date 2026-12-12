@@ -58,7 +58,7 @@ from equerry.consent import bound as consent_bound
 from equerry.consent import TEAM_LABEL, act_refusal, binding, team_labels
 from equerry.consent import routed_data as consent_routed_data
 from equerry.consent import actions as consent_actions
-from equerry.consent import options_bound
+from equerry.consent import MAX_OPTION_ACTIONS, option_actions, options_bound
 from equerry.contract import ValidationError, errors, validate
 from equerry.events import EventLog, cloudevent, machine_id, utc_now
 from equerry.store import CreateOnceFiles, Desk, KeyConflict, WriteConflict, file_name
@@ -206,6 +206,8 @@ def submit(
         raise ValueError(f"submit takes state {SUBMIT_STATES}, not {state!r}")
     if not item.get("dedupe_key"):
         raise ValueError("an item needs a dedupe_key")
+    if len(option_actions(item)) > MAX_OPTION_ACTIONS:
+        raise ValueError(f"an item's options name at most {MAX_OPTION_ACTIONS} actions")
     now = now or utc_now()
     log = _log(desk, machine)
     fields = {k: v for k, v in item.items() if k not in STORE_FIELDS or k == "id"}
@@ -554,7 +556,8 @@ def _consent_decided(item: Mapping[str, Any], inv: Mapping[str, Any]) -> tuple[b
     if consent_actions(item) and not options_bound(verdict, item):  # an option's action changed without the gate
         return True, "an option's action changed since the gate routed it: route it again"
     if item.get("action_request") is None:  # resubmitted with an ask only: nothing to perform (#63)
-        return True, None
+        return True, ("only its options name actions, and a response cannot name one yet: answer with respond"
+                      if consent_actions(item) else None)
     if not consent_bound(verdict, item.get("action_request")):
         return True, "the action changed since the gate routed it: route it again"
     return not (inv["verb"] == "edit" and inv.get("args")), None
