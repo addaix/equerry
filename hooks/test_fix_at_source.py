@@ -701,6 +701,7 @@ class Retire(unittest.TestCase):
         self.assertEqual([r["origin"] for r in rows], ["on master"])
         self.assertEqual(len(said), 1)
         self.assertIn("master is read", said[0])
+        self.assertNotIn("set-head", said[0])  # a local branch: no origin to set a head for
         self.git("branch", "-q", "-m", "master", "trunk")  # neither main nor master: the current branch
         rows, said = self.retire(repo)
         self.assertEqual(sorted(r["origin"] for r in rows), ["on a feature branch", "on master"])
@@ -716,6 +717,7 @@ class Retire(unittest.TestCase):
         rows, said = self.retire(repo)
         self.assertEqual([r["origin"] for r in rows], ["pushed"])
         self.assertIn("origin/master is read", said[0])
+        self.assertIn("set-head", said[0])
         self.git("remote", "set-head", "origin", "master")
         self.assertEqual(self.retire(repo)[1], [])  # origin/HEAD: nothing to say
 
@@ -772,12 +774,17 @@ class Retire(unittest.TestCase):
     def test_a_host_that_is_not_github_is_named_by_its_path(self):
         run = self.ssh_says({"gitserver": "git.example.org"})
         for remote in ("git@gitserver:acme/_private.git", "git@gitlab.com:acme/_private.git", "C:repos/n",
-                       "ssh://host/~user/repo", "/srv/git/acme/_private.git", "https://gitlab.com/acme/_private.git"):
+                       "ssh://host/~user/repo", "/srv/git/acme/_private.git", "https://gitlab.com/acme/_private.git",
+                       "https://evil.org/github.com/acme/_private.git", "ssh://git@evil.org/github.com/acme/_private",
+                       "file:///srv/github.com/acme/_private.git", "/srv/mirrors/github.com/acme/_private.git",
+                       "git@notgithub.com:acme/_private.git", "git@ssh.github.com.evil.org:acme/_private.git"):
             with self.subTest(remote=remote):
                 repo = self.git_repo([("Rule\n\nOrigin: o", 100)], remote=remote)
-                (row,), _ = self.retire(repo, run=run)
+                (row,), said = self.retire(repo, run=run)
                 self.assertEqual(row["repo"], str(repo))
                 self.assertRegex(row["url"], r"^[0-9a-f]{40}$")  # never a made-up GitHub page
+                alias = [line for line in said if "is not GitHub's" in line]
+                self.assertEqual(bool(alias), remote.startswith("git@gitserver"))  # only an alias is worth a line
 
     def test_ssh_that_cannot_run_means_not_github(self):
         for error in (FileNotFoundError("ssh"), subprocess.TimeoutExpired("ssh", 10)):
@@ -812,6 +819,18 @@ class Retire(unittest.TestCase):
         self.write(self.digest, [{"at": self.ago(100), "repo": "acme/_private", "pr": "u", "rule": "Rule", "origin": "o"}])
         rows = fas.retirement_candidates(settings=self.settings, repos=[str(repo), str(clones / "copy")])
         self.assertEqual([r["source"] for r in rows], ["digest"])  # the row lands the commit, both copies of it
+
+    def test_a_fork_read_first_or_last_never_lists_a_landed_commit(self):
+        upstream = self.git_repo([("Rule\n\nOrigin: o", 100)])
+        clones = Path(tempfile.mkdtemp())
+        subprocess.run(["git", "clone", "-q", str(upstream), str(clones / "fork")], check=True, capture_output=True,
+                       env=dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1"))
+        subprocess.run(["git", "-C", str(clones / "fork"), "remote", "set-url", "origin", "git@github.com:someone/_private"],
+                       check=True, capture_output=True)
+        self.write(self.digest, [{"at": self.ago(100), "repo": "Acme/_Private", "pr": "u", "rule": "Rule", "origin": "o"}])
+        for order in ([str(clones / "fork"), str(upstream)], [str(upstream), str(clones / "fork")]):
+            rows = fas.retirement_candidates(settings=self.settings, repos=order)
+            self.assertEqual([r["source"] for r in rows], ["digest"], order)
 
     def test_two_checkouts_off_github_list_a_commit_once(self):
         upstream = self.git_repo([("Rule\n\nOrigin: o", 100)], remote="/srv/git/acme/_private.git")

@@ -545,7 +545,8 @@ def _utc_text(text):
     return when.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-_GITHUB_REMOTE = re.compile(r"(?:^|[@/])(?:ssh\.)?github\.com(?::443)?[:/]+([^/\s]+/[^/\s]+?)(?:\.git)?/?$", re.I)
+_GITHUB_REMOTE = re.compile(
+    r"^(?:[a-z][a-z0-9+.-]*://)?(?:[^@/\s]+@)?(?:ssh\.)?github\.com(?::\d+)?[:/]+([^/\s]+/[^/\s]+?)(?:\.git)?/?$", re.I)
 #: The host names of GitHub's ssh service: the usual one, and the one on port 443.
 _GITHUB_HOSTS = ("github.com", "ssh.github.com")
 #: An ssh remote whose host may be an alias in ``~/.ssh/config`` (``git@github-work:o/r.git``): the scp form
@@ -589,7 +590,7 @@ def _github_repo(url, *, run, hosts=None, say=None):
         hosts[host] = _ssh_hostname(host, run=run)
     if hosts[host] in _GITHUB_HOSTS:
         return found.group(3)
-    if say:
+    if say and hosts[host] != host.lower():  # an alias, or ssh failed: a plain other host is not worth a line
         say(f"{url}: ssh host {host} is not GitHub's ({hosts[host] or 'ssh -G did not say'}), so its commits match no row")
     return None
 
@@ -627,10 +628,10 @@ def origin_commits(*, repos, run=subprocess.run, say=None):
     one, which ``say`` reports, by default on stderr), through ``git log --grep``; merges are skipped and
     ``run`` is injectable. Each: at (ISO, UTC), repo (``owner/name`` when the checkout's origin is on
     GitHub, else its path), url (the commit's page, else its sha), rule (the subject), origin.
-    A commit read through two checkouts of one repository is listed once.
+    A commit read through two checkouts is listed for each (:func:`_not_landing` keeps one).
     A path that is not the top of a full (not shallow) checkout raises ``RuntimeError``."""
     say = say or _say
-    out, seen, hosts = [], set(), {}
+    out, hosts = [], {}
     for given in repos:
         if not isinstance(given, str) or not given.strip():
             raise RuntimeError(f"not a checkout path: {given!r}")
@@ -658,9 +659,8 @@ def origin_commits(*, repos, run=subprocess.run, say=None):
                 continue
             sha, date, message = fields
             found = ORIGIN_LINE.search(message)
-            if not found or sha in seen:
+            if not found:
                 continue
-            seen.add(sha)
             out.append({"at": _utc_text(date), "repo": repo,
                         "url": f"https://github.com/{repo}/commit/{sha}" if named else sha,
                         "rule": message.split("\n", 1)[0].strip(), "origin": found.group(1).strip()})
@@ -683,30 +683,35 @@ def _same_rule(commit, row):
 
 
 def _not_landing(commits, digest):
-    """The ``commits`` that land no ``digest`` row: each row (rows repeated by a retried add count
-    once) takes at most one commit. Pairs are taken closest in time first, whatever the order of the
-    rows, so two rows and two commits of one rule pair up by time; a row or a commit with no time
-    pairs after every timed one."""
+    """The ``commits`` that land no ``digest`` row, each commit once: each row (rows repeated by a retried
+    add count once) takes at most one commit of its repository, closest in time first, whatever the order
+    of the rows; a commit read through another name (a fork, a mirror) is dropped when a row took it under
+    one name, and listed once otherwise."""
     rows, by_repo = {}, {}
     for row in digest:
         rows.setdefault(json.dumps([row.get("url"), row.get("rule")], default=str), row)
     for j, c in enumerate(commits):
         if isinstance(c.get("repo"), str):
             by_repo.setdefault(c["repo"].lower(), []).append((j, c, _parse_time(c.get("at"))))
-    never, pairs = datetime.min.replace(tzinfo=timezone.utc), []
+    pairs = []
     for i, r in enumerate(rows.values()):
         when = _parse_time(r.get("at"))
         for j, c, at in by_repo.get(str(r.get("repo")).lower(), ()):
             if _same_rule(c, r):
-                untimed = when == never or at == never
-                pairs.append((untimed, abs(at - when), str(c.get("at")), str(c.get("url")), i, j))
+                pairs.append((abs(at - when), str(c.get("at")), str(c.get("url")), i, j))
     pairs.sort()
     taken_rows, taken = set(), set()
     for *_, i, j in pairs:
         if i not in taken_rows and j not in taken:
             taken_rows.add(i)
             taken.add(j)
-    return [c for j, c in enumerate(commits) if j not in taken]
+    sha = lambda c: str(c.get("url") or "").rsplit("/", 1)[-1]  # noqa: E731
+    landed, out = {sha(commits[j]) for j in taken}, []
+    for j, c in enumerate(commits):
+        if j not in taken and sha(c) not in landed:
+            landed.add(sha(c))
+            out.append(c)
+    return out
 
 
 def retirement_candidates(*, settings, repos=(), run=subprocess.run, say=None):
@@ -784,7 +789,7 @@ def cli(argv, *, settings=None, run=subprocess.run, stdout=sys.stdout):
         repos = settings["retire_repos"] if a.repos is None else a.repos
         try:
             rows = retirement_candidates(settings=settings, repos=repos, run=run)
-        except (RuntimeError, OSError, OverflowError) as e:
+        except (RuntimeError, OSError, OverflowError, ValueError) as e:
             sys.stderr.write(f"retire: {e}\n")
             return 2
         for row in rows:
