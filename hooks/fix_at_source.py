@@ -545,7 +545,7 @@ def _utc_text(text):
     return when.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-_GITHUB_REMOTE = re.compile(r"github\.com[:/]+([^/\s]+/[^/\s]+?)(?:\.git)?/?$")
+_GITHUB_REMOTE = re.compile(r"(?:^|[@/])github\.com[:/]+([^/\s]+/[^/\s]+?)(?:\.git)?/?$")
 
 
 def _git(path, *args, run):
@@ -567,14 +567,15 @@ def origin_commits(*, repos, before, run=subprocess.run):
             raise RuntimeError(f"not a checkout path: {given!r}")
         path = os.path.realpath(os.path.expanduser(given))
         top = _git(path, "rev-parse", "--show-toplevel", "--is-shallow-repository", run=run)
-        lines = (top.stdout or "").split()
+        lines = (top.stdout or "").splitlines()
         if top.returncode != 0 or len(lines) != 2 or os.path.realpath(lines[0]) != path:
-            raise RuntimeError(f"{given}: not the top folder of a git checkout")
+            raise RuntimeError(f"{given}: not the top folder of a git checkout"
+                               + (f" ({top.stderr.strip()})" if (top.stderr or "").strip() else ""))
         if lines[1] == "true":
             raise RuntimeError(f"{given}: a shallow clone; its older commits cannot be read")
         branch = "origin/HEAD" if _git(path, "rev-parse", "--verify", "-q", "origin/HEAD", run=run).returncode == 0 \
             else "HEAD"
-        r = _git(path, "log", branch, "-z", "--no-merges", "--basic-regexp", "--grep", "^Origin:",
+        r = _git(path, "log", branch, "-z", "--no-merges", "--no-show-signature", "--basic-regexp", "--grep", "^Origin:",
                  "--before", before.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S +0000"),
                  "--format=%H%n%cI%n%B", run=run)
         if r.returncode != 0:
@@ -630,8 +631,7 @@ def retirement_candidates(*, settings, repos=(), run=subprocess.run):
         at = _parse_time(row.get("at"))
         if at > cutoff or at == datetime.min.replace(tzinfo=timezone.utc):
             continue
-        key = json.dumps(row.get("url") or [row.get("repo"), row.get("rule"), row.get("at")], sort_keys=True,
-                         default=str)
+        key = json.dumps([row.get("url"), row.get("repo"), row.get("rule"), row.get("at")], default=str)
         if key in seen:
             continue
         seen.add(key)

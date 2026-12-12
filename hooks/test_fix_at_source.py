@@ -6,6 +6,7 @@ Run: ``python3 hooks/test_fix_at_source.py`` (stdlib ``unittest``; no dependenci
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -586,6 +587,36 @@ class Retire(unittest.TestCase):
         sh("clone", "-q", "--depth", "1", "file://" + str(repo), str(clones / "shallow"))
         with self.assertRaisesRegex(RuntimeError, "shallow"):
             fas.retirement_candidates(settings=self.settings, repos=[str(clones / "shallow")])
+
+    @unittest.skipUnless(shutil.which("ssh-keygen"), "needs ssh-keygen to sign a commit")
+    def test_a_signed_commit_is_read_when_the_log_shows_signatures(self):
+        repo, keys = self.git_repo([]), Path(tempfile.mkdtemp())
+        key = keys / "signing-key"
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)], check=True,
+                       stdin=subprocess.DEVNULL, timeout=60)
+        (keys / "allowed").write_text("a@example.com " + (keys / "signing-key.pub").read_text())
+        for k, v in (("gpg.format", "ssh"), ("user.signingkey", str(key)), ("log.showSignature", "true"),
+                     ("gpg.ssh.allowedSignersFile", str(keys / "allowed"))):
+            self.git("config", k, v)
+        stamp = "2026-01-01T10:00:00+0000"
+        self.git("commit", "-q", "-S", "--allow-empty", "-m", "Signed rule\n\nOrigin: signed",
+                 GIT_AUTHOR_DATE=stamp, GIT_COMMITTER_DATE=stamp)
+        self.assertIn("ignature", self.git("log", "-1").stdout)  # the log does print signature notes here
+        (row,) = fas.retirement_candidates(settings=self.settings, repos=[str(repo)])
+        self.assertEqual(row["origin"], "signed")
+
+    def test_paths_with_spaces_and_two_rules_in_one_pr(self):
+        repo = self.git_repo([("Rule\n\nOrigin: o", 100)])
+        spaced = Path(tempfile.mkdtemp()) / "with space"
+        repo.rename(spaced)
+        (row,) = fas.retirement_candidates(settings=self.settings, repos=[str(spaced)])
+        self.assertEqual(row["origin"], "o")
+        self.write(self.digest, [{"at": self.ago(100), "repo": "a/b", "pr": "u", "rule": r, "origin": "o"}
+                                 for r in ("rule one", "rule two", "rule two")])
+        self.assertEqual([r["rule"] for r in fas.retirement_candidates(settings=self.settings)],
+                         ["rule one", "rule two"])
+        self.assertIsNone(fas._GITHUB_REMOTE.search("https://evil.example/notgithub.com/o/n"))
+        self.assertEqual(fas._GITHUB_REMOTE.search("https://x:t@github.com/o/n.git").group(1), "o/n")
 
     def test_a_path_with_a_tilde_is_expanded(self):
         repo = self.git_repo([("Rule\n\nOrigin: o", 100)])
