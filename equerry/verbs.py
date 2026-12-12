@@ -19,7 +19,9 @@ Crash safety: ``apply`` writes the item (compare-and-set), then the response's e
 replay rebuilds the same events from ``last_response`` and writes them again. ``submit``
 writes the ``dedupe/`` entry, then the item, then its events (ids derived from the item
 id and revision); a crash between the item and its events loses those events, the one
-window left.
+window left. An expectation is attached the other way round: its ``expect-<key>`` event,
+then the item, so the event may be logged for an attachment that a crash or a later answer
+prevented (it records what the principal stated; the item says what is attached).
 
 >>> import tempfile
 >>> from equerry.store import mk_desk
@@ -445,9 +447,13 @@ def _expect_problem(inv: Mapping[str, Any], expect: Any) -> str:
 
 
 def _utc(moment: str) -> str:
-    """An RFC 3339 date-time in UTC, ``Z``-suffixed: ``2026-11-17T07:00:00+01:00`` is ``2026-11-17T06:00:00Z``."""
-    return datetime.fromisoformat(moment.replace("Z", "+00:00")).astimezone(timezone.utc).isoformat().replace(
-        "+00:00", "Z")
+    """An RFC 3339 date-time in UTC, ``Z``-suffixed: ``2026-11-17T07:00:00+01:00`` is ``2026-11-17T06:00:00Z``
+    (to the microsecond: finer fractions are cut). One out of Python's range is a ``ValidationError``."""
+    try:
+        moment = datetime.fromisoformat(moment.replace("Z", "+00:00")).astimezone(timezone.utc)
+    except (ValueError, OverflowError):
+        raise ValidationError(f"{moment!r} is not a date-time this desk can store") from None
+    return moment.isoformat().replace("+00:00", "Z")
 
 
 def _expectations(desk: Desk) -> CreateOnceFiles:
@@ -744,7 +750,7 @@ def _attach_expectations(desk: Desk, log: EventLog, now: str) -> list[dict[str, 
         if errors(new, "Item"):
             continue
         event = cloudevent("equerry.item.annotated", {"field": "expectation", "value": expectation, "by": last["by"]},
-                           source=log.source, subject=item["id"], id=f"expect-{key}", time=last["at"])
+                           source=log.source, subject=item["id"], id=f"expect-{key}", time=now)
         log.append(event)  # first: a retry after a crash appends the same event again, which readers dedupe
         try:
             desk.items.put(item["id"], new, if_match=version)
@@ -790,6 +796,7 @@ def record_outcome(desk: Desk, item_id: str, *, text: str, met: str, by: str, ma
     Returns ``{'item', 'event'}``.
     """
     check_writer(desk)
+    text, by = str(text or "").strip(), str(by or "").strip()
     if met not in OUTCOMES:
         raise ValueError(f"met is one of {', '.join(OUTCOMES)}, not {met!r}")
     if not str(text or "").strip():

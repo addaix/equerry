@@ -596,12 +596,17 @@ def test_the_same_moment_in_another_spelling_is_the_same_expectation(desk):
     again = record(desk, _answer(item, expect={**EXPECT, "check_at": "2026-11-17T07:00:00+01:00"}), machine="m1",
                    now=NOW)
     assert again["expect_ignored"] is False
+    with pytest.raises(equerry.contract.ValidationError):  # in the schema's pattern, out of Python's range
+        record(desk, _answer(item, expect={**EXPECT, "check_at": "0001-01-01T00:30:00+01:00"}), machine="m1", now=NOW)
 
 
 def test_an_outcome_names_who_judged_it(desk):
     item, _ = _decided(desk)
     with pytest.raises(ValueError, match="who judged"):
         record_outcome(desk, item["id"], text="It did.", met="yes", by=" ", now=NOW)
+    record_outcome(desk, item["id"], text="It did. ", met="yes", by="principal ", now=NOW)
+    record_outcome(desk, item["id"], text="It did.", met="yes", by="principal", now=NOW)  # the same one
+    assert desk.items[item["id"]]["expectation"]["outcome"]["by"] == "principal"
 
 
 def test_record_outcome_off_the_writer_is_an_answer_not_a_traceback(desk, monkeypatch):
