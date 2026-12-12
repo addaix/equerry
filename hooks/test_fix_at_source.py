@@ -20,6 +20,16 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import fix_at_source as fas  # noqa: E402
 
+# Every temporary folder these tests make (git repositories, logs, settings) goes under one folder
+# per run, removed when the run ends: left in /tmp they pile up, about 50 per run.
+_RUN_TMP = tempfile.mkdtemp(prefix="fix-at-source-tests-")
+tempfile.tempdir = _RUN_TMP
+
+
+def tearDownModule():
+    tempfile.tempdir = None
+    shutil.rmtree(_RUN_TMP, ignore_errors=True)
+
 CORRECTIONS = [
     "Remember to solve the problem and also find out what the origin of it was",
     "change the template so the bug is gone at its source and cannot reproduce",
