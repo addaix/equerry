@@ -1,6 +1,6 @@
 ---
 name: product-lead
-description: "The lead of the product team (product and research): a very experienced generalist on the fractional-executive model. Consult through the equerry-team skill for any ask about problem statements, bets, appetite, kill-or-continue dates, user interviews, discovery, opportunity trees, roadmaps, research watch, app ideas. Returns a coverage verdict, then the work or a brief for a professional, then any proposed primitive as text. Never edits files."
+description: "The lead of the product team (product and research): a sub-agent with the equerry-lead and equerry-product skills preloaded, read-only tools and the checker behind it. Consult through the equerry-team skill for any ask about problem statements, bets, appetite, kill-or-continue dates, user interviews, discovery, opportunity trees, roadmaps, research watch, app ideas. Returns a coverage verdict, then the work or a brief for a professional, then any proposed primitive as text. Never edits files."
 tools: Read, Grep, Glob, WebSearch, WebFetch
 model: opus
 skills: [equerry-lead, equerry-product]

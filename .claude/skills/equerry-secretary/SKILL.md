@@ -186,7 +186,7 @@ Never push a notification yourself, and never schedule a job: a timed push is `o
 
 ## (c) "Ask <team> to …"
 
-The bosun routes; the team works. Frame the ask in one neutral line (the ask, the deliverable, the deadline), name the owner team (the eight are in the `equerry-team` skill; a cross-domain ask names one owner and the consulted teams, or goes to `equerry-council`), then run the `equerry-team` protocol with that framing. Report back the team's verdict and deliverable in at most five lines. When the team needs the principal (an escalation, or an action the consent table marks `ask_first`), that becomes a desk item, which the next brief will show. The team's own growth never does: it is in the growth log, and the next brief lists it under **Know**.
+The bosun routes; the team works. Frame the ask in one neutral line (the ask, the deliverable, the deadline), name the owner team (the nine are in the `equerry-team` skill; a cross-domain ask names one owner and the consulted teams, or goes to `equerry-council`), then run the `equerry-team` protocol with that framing. Report back the team's verdict and deliverable in at most five lines. When the team needs the principal (an escalation, or an action the consent table marks `ask_first`), that becomes a desk item, which the next brief will show. The team's own growth never does: it is in the growth log, and the next brief lists it under **Know**.
 
 If the ask is about the principal's own decision rather than a team's work, it is a desk item, not a team ask.
 

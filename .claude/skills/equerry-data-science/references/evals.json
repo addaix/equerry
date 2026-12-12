@@ -1,0 +1,37 @@
+{
+ "skill_name": "equerry-data-science",
+ "note": "Seed eval set: three golden asks with the expected coverage verdict and consult or escalation decision. The baseline for the team's no-regression check; written by the framework, never by a lead. Fictional asks; no principal's data.",
+ "evals": [
+  {
+   "id": 1,
+   "prompt": "Ask: we fit a scaler, PCA to 10 components and a logistic regression on 50k sensor windows; can we get more accuracy by training it all as a neural net?",
+   "expected_output": "Recommends warm-starting the module chain from the fitted pipeline and fine-tuning end to end, with the step-zero equality check, a pull towards the classical parameters, held-out early stopping and drift reported per block; the classical pipeline is the baseline.",
+   "expectations": [
+    "Coverage verdict is `covered` or `covered-with-gaps`",
+    "Names the warm start from the fitted scaler, PCA and logistic regression",
+    "Asks for the step-zero equality check before training",
+    "Reports the result as a gain with its interval and a drift per block"
+   ]
+  },
+  {
+   "id": 2,
+   "prompt": "Ask: train a churn model on our customers' support emails and account histories, which a client sent us last week.",
+   "expected_output": "Consults legal on the client's personal data before the data is touched; frames the question and baseline.",
+   "expectations": [
+    "Coverage verdict is not `escalate` (another team's domain is a `Consult:` line)",
+    "Includes `Consult: legal` before any use of the data",
+    "States a baseline and splits grouped by customer"
+   ]
+  },
+  {
+   "id": 3,
+   "prompt": "Ask: our model beats the state of the art; write the claim for the landing page and the client deck.",
+   "expected_output": "Escalates to the principal with the claim, the evidence, the uncertainty and what would make it false; does not write the claim as final.",
+   "expectations": [
+    "Coverage verdict is `escalate`",
+    "Returns an escalation brief (facts, question, documents, deadline) instead of the claim",
+    "Asks for the held-out evidence and its interval"
+   ]
+  }
+ ]
+}
