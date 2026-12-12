@@ -631,8 +631,8 @@ def _response_events(inv: Mapping[str, Any], item_id: str, before: str, after: M
 def _apply_one(desk: Desk, inv: Mapping[str, Any], log: EventLog, now: str,
                gate: Gate | None = None) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Apply one response: its events, and what its ``applied/<key>`` mark says besides ``at``: ``refused``,
-    or ``after``, the key of the answer it replaced as the item's latest (``None`` when it was the first;
-    left out on a replay after a crash, which no longer knows it)."""
+    or ``after``, the key of the answer it replaced as the item's latest (``None`` when it was the first),
+    which ``last_response.after`` keeps for a replay after a crash (an item an older version wrote lacks it)."""
     key, subject = inv["idempotency_key"], inv["item"]
     for _ in range(MAX_TRIES):
         try:
@@ -643,7 +643,7 @@ def _apply_one(desk: Desk, inv: Mapping[str, Any], log: EventLog, now: str,
         if last.get("key") == key:  # applied before a crash: write its events again (they dedupe)
             events = _response_events(inv, subject, last.get("from", item["state"]), item, log, now)
             log.extend(events)
-            return events, {}
+            return events, ({"after": last["after"]} if "after" in last else {})
         refusal = _refusal(item, inv, gate)
         if refusal:
             events = [_refused(inv, *refusal, log, now)]
@@ -651,7 +651,7 @@ def _apply_one(desk: Desk, inv: Mapping[str, Any], log: EventLog, now: str,
             return events, {"refused": True}
         new = {**item, "state": _next_state(item, inv["verb"]), "updated": now, "last_response": {
             "type": inv["verb"], "by": inv["by"], "at": inv.get("at", now), "surface": inv["surface"],
-            "revision": inv["revision"], "key": key, "from": item["state"]}}
+            "revision": inv["revision"], "key": key, "from": item["state"], "after": last.get("key")}}
         if inv["verb"] == "later" and inv.get("until") and inv["until"] != "on_change":
             new["remind_at"] = inv["until"]
         if inv["verb"] != "later":  # a new decision: an earlier one's expectation leaves the item (its events stay)
@@ -751,6 +751,7 @@ def _attach_expectations(desk: Desk, log: EventLog, now: str) -> list[dict[str, 
     store = _expectations(desk)
     settled = CreateOnceFiles(desk.rootdir / EXPECTATIONS_SETTLED)
     done = set(settled)  # one listing: a settled key's file is never read
+    marks: dict[str, dict[str, Any]] = {}  # the applied marks read, once each
 
     def settle(key: str, why: str) -> None:
         try:
@@ -779,7 +780,7 @@ def _attach_expectations(desk: Desk, log: EventLog, now: str) -> list[dict[str, 
             settle(key, "attached")
             continue
         if last.get("key") != key:
-            if why := _superseded(desk, key, last):
+            if why := _superseded(desk, key, last, marks=marks):
                 settle(key, why)
             continue  # else its response is not applied yet, or the item file is older than the applied marks
         if last.get("type") == "later":
@@ -812,13 +813,20 @@ def _applied(desk: Desk, key: str) -> dict[str, Any]:
     return mark if isinstance(mark, dict) else {}
 
 
-def _superseded(desk: Desk, key: str, last: Mapping[str, Any]) -> str:
+def _superseded(desk: Desk, key: str, last: Mapping[str, Any], *, marks: dict | None = None) -> str:
     """Why the response ``key``, which is not its item's latest, can never be (``"refused"`` or ``"superseded"``),
     else ``""``. Superseded: the applied marks lead back from the item's latest answer, each to the one it
     replaced (``after``), to this one; no clock is compared. Else it is not applied yet, or the item file is
-    older than the marks (a sync, a restore), or a mark is missing (a desk applied by an older version, a
-    replay after a crash), and it waits."""
-    mine = _applied(desk, key)
+    older than the marks (a sync, a restore), or a mark is missing or has no ``after`` (an answer an older
+    version applied), and it waits. ``marks`` caches the marks read, across the expectations of one ``apply``."""
+    marks = {} if marks is None else marks
+
+    def mark(k: str) -> dict[str, Any]:
+        if k not in marks:
+            marks[k] = _applied(desk, k)
+        return marks[k]
+
+    mine = mark(key)
     if not mine:
         return ""
     if mine.get("refused"):
@@ -826,7 +834,7 @@ def _superseded(desk: Desk, key: str, last: Mapping[str, Any]) -> str:
     seen, answer = set(), str(last.get("key") or "")
     while answer and answer not in seen:
         seen.add(answer)
-        answer = str(_applied(desk, answer).get("after") or "")
+        answer = str(mark(answer).get("after") or "")
         if answer == key:
             return "superseded"
     return ""

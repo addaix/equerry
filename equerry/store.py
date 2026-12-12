@@ -8,6 +8,9 @@
       events/<machine>.jsonl      append-only CloudEvents (equerry.events)
       watermarks/<consumer>.json  the last event each consumer processed
       applied/<key>.json          create-once: a response the writer of record applied
+                                  ({at, after: the answer it replaced}) or refused ({at, refused: true})
+      expectations/<key>.json     create-once (``equerry.verbs``): what the principal expects of a decision;
+      expectations-settled/, expectations-refused/   the writer of record's marks on them (docs/item.md)
       dedupe/<dedupe_key>.json    which open item a dedupe_key names (a rebuildable index)
 
 ``rootdir`` defaults to ``~/.local/share/equerry/desk/``, never a folder inside a

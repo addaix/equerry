@@ -796,3 +796,39 @@ def test_a_mark_with_no_after_leaves_the_expectation_waiting(desk):
     record(desk, _answer(item, "respond", text="Wait.", expect=EXPECT), machine="m1", now=NOW)
     apply(desk, machine="m1", now=NOW, gate=None)
     assert not (desk.rootdir / "expectations-settled" / f"{mine['key']}.json").exists()
+
+
+def test_a_chain_of_several_answers_leads_back_to_a_superseded_one(desk):
+    item = _raise(desk)["item"]
+    mine = respond(desk, _answer(item, "respond", text="Wait."), machine="m1", now=NOW, gate=None)
+    for n in range(3):  # three answers after it, each re-raised first
+        again = _raise(desk, ask=f"Approve the merge now ({n}).")["item"]
+        respond(desk, _answer(again, "respond", text=f"Not yet {n}."), machine="m1", now=NOW, gate=None)
+    record(desk, _answer(item, "respond", text="Wait.", expect=EXPECT), machine="m1", now=NOW)
+    apply(desk, machine="m1", now=NOW, gate=None)
+    settled = desk.rootdir / "expectations-settled" / f"{mine['key']}.json"
+    assert json.loads(settled.read_text()) == {"settled": "superseded"}
+
+
+def test_a_cycle_in_the_marks_ends_the_walk(desk):
+    item = _raise(desk)["item"]
+    mine = respond(desk, _answer(item, "respond", text="Wait."), machine="m1", now=NOW, gate=None)
+    again = _raise(desk, ask="Approve the merge now.")["item"]
+    other = respond(desk, _answer(again), machine="m1", now=NOW, gate=None)
+    applied = desk.rootdir / "applied"
+    (applied / f"{other['key']}.json").write_text(json.dumps({"at": NOW, "after": "x"}))  # hand-made: other -> x -> other
+    (applied / "x.json").write_text(json.dumps({"at": NOW, "after": other["key"]}))
+    record(desk, _answer(item, "respond", text="Wait.", expect=EXPECT), machine="m1", now=NOW)
+    apply(desk, machine="m1", now=NOW, gate=None)  # returns
+    assert not (desk.rootdir / "expectations-settled" / f"{mine['key']}.json").exists()
+
+
+def test_a_replay_after_a_crash_keeps_the_answer_it_replaced(desk):
+    item = _raise(desk)["item"]
+    first = respond(desk, _answer(item, "later", until="2026-11-11T06:00:00Z"), machine="m1", now=NOW, gate=None)
+    second = respond(desk, _answer(item), machine="m1", now=NOW, gate=None)
+    assert desk.items[item["id"]]["last_response"]["after"] == first["key"]
+    mark = desk.rootdir / "applied" / f"{second['key']}.json"
+    mark.unlink()  # a crash between the item write and the mark
+    apply(desk, machine="m1", now=NOW, gate=None)
+    assert json.loads(mark.read_text()) == {"at": NOW, "after": first["key"]}

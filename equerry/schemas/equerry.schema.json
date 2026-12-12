@@ -514,6 +514,13 @@
             "from": {
               "$ref": "#/$defs/State",
               "description": "The item's state before this response: lets the writer of record rebuild the response's events after a crash."
+            },
+            "after": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "The key of the answer this one replaced as the item's latest (null for the first): lets the writer of record tell, after a crash, which answer it supersedes."
             }
           }
         },
