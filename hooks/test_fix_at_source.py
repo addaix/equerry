@@ -764,7 +764,10 @@ class Retire(unittest.TestCase):
                        "ssh://git@github-work:22/acme/_private.git", "github-work:acme/_private",
                        "https://GitHub.com/acme/_private", "ssh://git@ssh.github.com:443/acme/_private.git",
                        "git@gh443:acme/_private.git", "ssh://git@github.com:22/acme/_private",
-                       "git+ssh://git@github.com/acme/_private", "https://user:tok@github.com/acme/_private.git/"):
+                       "git+ssh://git@github.com/acme/_private", "https://user:tok@github.com/acme/_private.git/",
+                       "github.com:acme/_private", "git@ssh.github.com:acme/_private", "git@github.com:/acme/_private",
+                       "git://github.com/acme/_private", "http://github.com/acme/_private",
+                       "ssh+git://git@github.com/acme/_private"):
             with self.subTest(remote=remote):
                 repo = self.git_repo([("Rule\n\nOrigin: o", 100)], remote=remote)
                 self.asked = []
@@ -779,7 +782,9 @@ class Retire(unittest.TestCase):
                        "https://evil.org/github.com/acme/_private.git", "ssh://git@evil.org/github.com/acme/_private",
                        "file:///srv/github.com/acme/_private.git", "/srv/mirrors/github.com/acme/_private.git",
                        "git@notgithub.com:acme/_private.git", "git@ssh.github.com.evil.org:acme/_private.git",
-                       "github.com/acme/_private", "git@github.com/acme/_private", "file://github.com/acme/_private"):
+                       "github.com/acme/_private", "git@github.com/acme/_private", "file://github.com/acme/_private",
+                       "evil.org:x@github.com:acme/_private", "https://evil.invalid#@github.com/acme/_private",
+                       "https://evil.org?@github.com/acme/_private"):
             with self.subTest(remote=remote):
                 repo = self.git_repo([("Rule\n\nOrigin: o", 100)], remote=remote)
                 (row,), said = self.retire(repo, run=run)
@@ -845,6 +850,47 @@ class Retire(unittest.TestCase):
                                  for d in (210, 190)])
         rows = fas.retirement_candidates(settings=self.settings, repos=[str(repo), str(clones / "copy")])
         self.assertEqual([r["source"] for r in rows], ["digest", "digest"])  # as with one checkout
+
+    def test_two_checkouts_whose_remotes_differ_in_case_pair_like_one(self):
+        repo = self.git_repo([("Rule\n\nOrigin: a", 200), ("Rule\n\nOrigin: b", 100)], remote="git@github.com:Acme/_Private")
+        clones = Path(tempfile.mkdtemp())
+        subprocess.run(["git", "clone", "-q", str(repo), str(clones / "copy")], check=True, capture_output=True,
+                       env=dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1"))
+        subprocess.run(["git", "-C", str(clones / "copy"), "remote", "set-url", "origin", "git@github.com:acme/_private"],
+                       check=True, capture_output=True)
+        self.write(self.digest, [{"at": self.ago(d), "repo": "acme/_private", "pr": f"u{d}", "rule": "Rule", "origin": "o"}
+                                 for d in (210, 190)])
+        rows = fas.retirement_candidates(settings=self.settings, repos=[str(repo), str(clones / "copy")])
+        self.assertEqual([r["source"] for r in rows], ["digest", "digest"])
+
+    def test_pairs_do_not_depend_on_the_order_of_the_rows(self):
+        repo = self.git_repo([("Rule\n\nOrigin: a", 120), ("Rule\n\nOrigin: b", 100), ("Rule\n\nOrigin: c", 70)])
+        rows = [{"at": self.ago(d), "repo": "acme/_private", "pr": f"u{d}", "rule": "Rule", "origin": "o"} for d in (110, 90)]
+        left = []
+        for order in (rows, rows[::-1]):
+            self.write(self.digest, order)
+            left.append([r["origin"] for r in self.retire(repo)[0] if r["source"] == "commit"])
+        self.assertEqual(left[0], left[1])
+
+    def test_a_mirror_commit_with_no_row_is_listed_under_its_github_name(self):
+        upstream = self.git_repo([("Rule\n\nOrigin: o", 100)], remote="/srv/git/acme/_private.git")
+        clones = Path(tempfile.mkdtemp())
+        subprocess.run(["git", "clone", "-q", str(upstream), str(clones / "gh")], check=True, capture_output=True,
+                       env=dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1"))
+        subprocess.run(["git", "-C", str(clones / "gh"), "remote", "set-url", "origin", "git@github.com:zz/_private"],
+                       check=True, capture_output=True)
+        for order in ([str(upstream), str(clones / "gh")], [str(clones / "gh"), str(upstream)]):
+            rows = fas.retirement_candidates(settings=self.settings, repos=order)
+            self.assertEqual([r["repo"] for r in rows], ["zz/_private"], order)
+
+    def test_many_rows_and_commits_of_one_rule_pair_in_time(self):
+        commits = [{"at": f"2026-01-01T00:{m:02d}:{s:02d}Z", "repo": "o/r", "url": f"https://github.com/o/r/commit/{m:02d}{s:02d}",
+                    "rule": "Rule"} for m in range(30) for s in range(40)]
+        rows = [dict(c, url=f"u{n}", pr=f"u{n}") for n, c in enumerate(commits)]
+        other = [dict(c, rule=f"Other {n}", url=c["url"] + "0") for n, c in enumerate(commits)]
+        start = time.monotonic()
+        self.assertEqual(fas._not_landing(commits + other, rows), other)
+        self.assertLess(time.monotonic() - start, 30)
 
     def test_a_fork_commit_with_no_row_is_listed_under_one_name_whatever_the_order(self):
         upstream = self.git_repo([("Rule\n\nOrigin: o", 100)])

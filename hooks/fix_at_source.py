@@ -546,14 +546,14 @@ def _utc_text(text):
 
 
 _GITHUB_REMOTE = re.compile(
-    r"^(?:(?:https?|ssh|git|git\+ssh|ssh\+git)://(?:[^@/\s]+@)?(?:ssh\.)?github\.com(?::\d+)?/"  # a URL
-    r"|(?:[^@/\s]+@)?(?:ssh\.)?github\.com:)"  # or scp-like: [user@]host:path (no colon: a local path)
+    r"^(?:(?:https?|ssh|git|git\+ssh|ssh\+git)://(?:[^@/\s#?]+@)?(?:ssh\.)?github\.com(?::\d+)?/"  # a URL
+    r"|(?:[^@/:\s]+@)?(?:ssh\.)?github\.com:)"  # or scp-like: [user@]host:path (no colon: a local path)
     r"/*([^/\s]+/[^/\s]+?)(?:\.git)?/?$", re.I)
 #: The host names of GitHub's ssh service: the usual one, and the one on port 443.
 _GITHUB_HOSTS = ("github.com", "ssh.github.com")
 #: An ssh remote whose host may be an alias in ``~/.ssh/config`` (``git@github-work:o/r.git``): the scp form
 #: ``[user@]host:owner/name`` and ``ssh://[user@]host[:port]/owner/name``.
-_SSH_REMOTE = re.compile(r"^(?:ssh://(?:[^@/\s]+@)?([^:/\s]+)(?::\d+)?/|(?:[^@/\s]+@)?([^:/\s]+):)"
+_SSH_REMOTE = re.compile(r"^(?:ssh://(?:[^@/\s]+@)?([^:/\s]+)(?::\d+)?/|(?:[^@/:\s]+@)?([^:/\s]+):)"
                          r"([^/~\s][^/\s]*/[^/\s]+?)(?:\.git)?/?$")
 #: The branches ``retire`` reads, in order, when the checkout has no ``origin/HEAD``; then ``HEAD``.
 _DEFAULT_BRANCHES = ("refs/remotes/origin/main", "refs/remotes/origin/master", "refs/heads/main", "refs/heads/master")
@@ -687,9 +687,9 @@ def _same_rule(commit, row):
 def _not_landing(commits, digest):
     """The ``commits`` that land no ``digest`` row, each commit once: copies read through two checkouts of
     one repository count once; each row (rows repeated by a retried add count once) takes at most one
-    commit of its repository, closest in time first, whatever the order of the rows; a commit read through
-    another name (a fork, a mirror) is dropped when a row took it under one name, and listed once otherwise,
-    under the name that sorts first."""
+    commit of its repository, closest in time first, whatever the order of the rows or the commits; a
+    commit read through another name (a fork, a mirror) is dropped when a row took it under one name, and
+    listed once otherwise, under its GitHub name first, then the name that sorts first."""
     sha = lambda c: str(c.get("url") or "").rsplit("/", 1)[-1]  # noqa: E731
     unique, seen = [], set()
     for c in commits:
@@ -697,29 +697,39 @@ def _not_landing(commits, digest):
         if key not in seen:
             seen.add(key)
             unique.append(c)
-    rows, by_repo = {}, {}
+    rows = {}
     for row in digest:
         rows.setdefault(json.dumps([row.get("url"), row.get("rule")], default=str), row)
+    by_rule, by_number = {}, {}  # a row meets only the commits of its repository and its rule or number
     for j, c in enumerate(unique):
         if isinstance(c.get("repo"), str):
-            by_repo.setdefault(c["repo"].lower(), []).append((j, c, _parse_time(c.get("at"))))
+            repo, at = c["repo"].lower(), _parse_time(c.get("at"))
+            by_rule.setdefault((repo, json.dumps(c.get("rule"), default=str)), []).append((j, c, at))
+            number = re.search(r"\(#(\d+)\)$", str(c.get("rule") or ""))
+            if number:
+                by_number.setdefault((repo, number.group(1)), []).append((j, c, at))
     pairs = []
     for i, r in enumerate(rows.values()):
-        when = _parse_time(r.get("at"))
-        for j, c, at in by_repo.get(str(r.get("repo")).lower(), ()):
-            if _same_rule(c, r):
-                pairs.append((abs(at - when), str(c.get("at")), str(c.get("url")), i, j))
-    pairs.sort()
+        when, repo = _parse_time(r.get("at")), str(r.get("repo")).lower()
+        number = _PR_NUMBER.search(str(r.get("pr") or ""))
+        near = {j: (c, at) for j, c, at in by_rule.get((repo, json.dumps(r.get("rule"), default=str)), ())}
+        near.update({j: (c, at) for j, c, at in by_number.get((repo, number.group(1)) if number else None, ())})
+        mark = (str(r.get("at")), str(r.get("url")), str(r.get("rule")))
+        pairs += [(abs(at - when), str(c.get("at")), str(c.get("url")), mark, i, j)
+                  for j, (c, at) in near.items() if _same_rule(c, r)]
+    pairs.sort(key=lambda p: p[:4])
     taken_rows, taken = set(), set()
     for *_, i, j in pairs:
         if i not in taken_rows and j not in taken:
             taken_rows.add(i)
             taken.add(j)
     landed, left = {sha(unique[j]) for j in taken}, {}
+    rank = lambda c: (not str(c.get("url")).startswith("https://github.com/"), str(c.get("repo")).lower(),  # noqa: E731
+                      str(c.get("repo")))
     for j, c in enumerate(unique):
         if j not in taken and sha(c) not in landed:
             mine = left.get(sha(c))
-            if mine is None or str(c.get("repo")).lower() < str(mine[1].get("repo")).lower():
+            if mine is None or rank(c) < rank(mine[1]):
                 left[sha(c)] = (mine[0] if mine else j, c)
     return [c for _, c in sorted(left.values(), key=lambda x: x[0])]
 
