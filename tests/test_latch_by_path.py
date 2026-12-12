@@ -319,3 +319,159 @@ def test_a_link_replaced_by_a_real_folder_is_still_held(tmp_path):
     gate_latch_path(real).unlink()
     with pytest.raises(GateError, match="looser"):
         desk_gate(linked)
+
+
+# Latch notes (#99): upgraded installs, concurrent take-overs, '..' spellings, pruning.
+
+
+def test_an_older_note_holds_once_more_after_a_reset_then_is_rewritten(tmp_path):
+    from equerry.consent import _path_notes
+
+    linked, real = _two_spellings(tmp_path)
+    _desk(real, "off")
+    desk_gate(linked)
+    desk_gate(real)
+    link_note = _path_notes(linked, gate_latch_path(linked))[0]
+    link_note.write_text(gate_latch_path(real).name + "\n")  # as an earlier equerry wrote it: no spelling
+    real.rename(tmp_path / "aside")
+    _desk(real)  # looser: no layer
+    with pytest.raises(GateError, match="looser"):
+        desk_gate(real)  # takes over through the real spelling; the older note is left alone
+    gate_latch_path(real).unlink()
+    with pytest.raises(GateError, match="looser"):
+        desk_gate(linked)  # the extra hold: fails closed, once
+    assert link_note.read_text().split("\n")[:2] == [gate_latch_path(real).name, str(linked)]  # now says its spelling
+    gate_latch_path(real).unlink()
+    assert desk_gate(linked) is not None and desk_gate(real) is not None
+
+
+def test_a_take_over_reads_and_replaces_the_notes_under_one_lock(tmp_path, monkeypatch):
+    import threading
+
+    from equerry import consent
+
+    linked, real = _held_then_recreated(tmp_path)
+    gates = gate_latch_path(real).parent
+    entered, waits = threading.Event(), []
+    original = consent._note_spelling
+
+    def other_take_over():  # another process's take-over, reaching for the same notes
+        with consent._notes_lock(gates):
+            entered.set()
+
+    def slow_read(note, lines):
+        if not waits:
+            waits.append(threading.Thread(target=other_take_over))
+            waits[0].start()
+            waits.append(entered.wait(0.3))  # between this note's read and its replace
+        return original(note, lines)
+
+    monkeypatch.setattr(consent, "_note_spelling", slow_read)
+    real.rename(tmp_path / "aside2")
+    _desk(real)
+    with pytest.raises(GateError, match="looser"):
+        desk_gate(real)
+    waits[0].join(5)
+    assert waits[1] is False and entered.is_set()  # it waited for the whole read-check-replace, then ran
+
+
+def test_every_note_is_written_holding_the_notes_lock(tmp_path, monkeypatch):
+    from contextlib import contextmanager
+
+    from equerry import consent
+
+    depth, writes = [0], []
+    real_lock, real_replace = consent._notes_lock, consent._replace
+
+    @contextmanager
+    def counted(gates):
+        with real_lock(gates):
+            depth[0] += 1
+            try:
+                yield
+            finally:
+                depth[0] -= 1
+
+    def replace(path, text):
+        if path.name.startswith("path-"):
+            writes.append(depth[0])
+        real_replace(path, text)
+
+    monkeypatch.setattr(consent, "_notes_lock", counted)
+    monkeypatch.setattr(consent, "_replace", replace)
+    _held_then_recreated(tmp_path)  # notes written by a first read, then by a take-over and its redirect
+    assert len(writes) >= 3 and all(writes)
+
+
+def test_a_dotdot_spelling_is_noted_under_the_folder_it_reaches(tmp_path):
+    from equerry.consent import _spellings
+
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b" / "inner").mkdir(parents=True)
+    (tmp_path / "a" / "link").symlink_to(tmp_path / "b" / "inner", target_is_directory=True)
+    beside_link = _desk(tmp_path / "a" / "desk", "off")  # lexically, link/../desk
+    desk_gate(beside_link)
+    reached = _desk(tmp_path / "b" / "desk")  # where link/../desk really is: an unrelated, looser desk
+    dotdot = tmp_path / "a" / "link" / ".." / "desk"
+    assert str(tmp_path / "a" / "desk") not in _spellings(dotdot)
+    assert str(tmp_path / "b" / "desk") in _spellings(dotdot)
+    assert desk_gate(dotdot) is not None  # not held by the desk beside the link
+    (reached / GATE_FILE).write_text(json.dumps({"table": "default", "layers": {"host": {"publish": "off"}}}))
+    desk_gate(dotdot)
+    reached.rename(tmp_path / "aside")
+    _desk(reached)  # made again, looser
+    with pytest.raises(GateError, match="looser"):
+        desk_gate(dotdot)  # still held, through its own path
+    (beside_link / GATE_FILE).write_text(json.dumps({"table": "default", "layers": {}}))
+    with pytest.raises(GateError, match="looser"):
+        desk_gate(beside_link)  # and the desk beside the link keeps its own hold
+
+
+def _inert_note_left(tmp_path):
+    """A desk read, then reset and removed: its note names a latch that is gone, at an empty path."""
+    gone = _desk(tmp_path / "gone", "off")
+    desk_gate(gone)
+    note = _note_of(gone)
+    gate_latch_path(gone).unlink()
+    shutil.rmtree(gone)
+    return note
+
+
+def _a_take_over(base):
+    """Some desk under ``base`` made again at its path, which runs a take-over."""
+    base.mkdir(exist_ok=True)
+    root = _desk(base / "desk", "off")
+    desk_gate(root)
+    root.rename(base / "aside")
+    _desk(root, "off")
+    desk_gate(root)
+
+
+def test_a_take_over_prunes_notes_that_can_hold_nothing(tmp_path):
+    note = _inert_note_left(tmp_path)
+    assert note.exists()
+    _a_take_over(tmp_path / "other")
+    assert not note.exists()
+
+
+def test_pruning_keeps_every_note_that_can_still_hold(tmp_path):
+    from equerry.consent import _note_of as note_of
+
+    gone_at_empty_path = _inert_note_left(tmp_path)
+    in_use = _desk(tmp_path / "in-use", "off")
+    desk_gate(in_use)
+    latch_kept = _note_of(in_use)  # its latch is there
+    reset_only = _desk(tmp_path / "reset", "off")
+    desk_gate(reset_only)
+    path_kept = _note_of(reset_only)
+    gate_latch_path(reset_only).unlink()  # its folder is still there
+    older = gone_at_empty_path.with_name("path-" + "0" * 32 + ".at")
+    older.write_text(gate_latch_path(reset_only).name + "\n")  # says no spelling
+    damaged = gone_at_empty_path.with_name("path-" + "1" * 32 + ".at")
+    damaged.write_text("not a latch\n")
+    spelling = str(tmp_path / "nowhere")
+    before_kept = note_of(spelling, gate_latch_path(in_use))  # redirected; the latch it held before is there
+    before_kept.write_text(f"0-0.json\n{spelling}\n{gate_latch_path(in_use).name}\n")
+    _a_take_over(tmp_path / "other")
+    assert not gone_at_empty_path.exists()
+    assert all(n.exists() for n in (latch_kept, path_kept, older, damaged, before_kept))
