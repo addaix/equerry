@@ -1055,15 +1055,18 @@ def _spellings(rootdir: str | Path) -> list[str]:
 
 
 def _as_written(root: Path) -> str:
-    """``root`` made absolute as written, except that the part up to its last ``..`` is resolved.
-    ``abspath`` alone is lexical: ``link/../desk`` would name ``desk`` beside the link, not beside
-    its target where the folder is, and two unrelated desks would share a note (#99). A path
-    without ``..`` keeps the spelling it always had."""
-    parts = Path(os.path.join(os.getcwd(), root)).parts
-    last = max((i for i, part in enumerate(parts) if part == os.pardir), default=None)
-    if last is None:
-        return os.path.abspath(root)
-    return os.path.normpath(os.path.join(os.path.realpath(os.path.join(*parts[: last + 1])), *parts[last + 1:]))
+    """``root`` made absolute as written. ``abspath`` collapses ``..`` lexically, so
+    ``link/../desk`` would be kept under the ``desk`` beside the link, an unrelated folder,
+    and the two desks would share a note (#99); a path with ``..`` is kept with its ``..``
+    instead, so it stays its own spelling and still holds when a link in it is swapped."""
+    if os.pardir in root.parts:
+        return str(root.absolute())
+    return os.path.abspath(root)
+
+
+def _collapsed(rootdir: str | Path) -> str:
+    """The key a path with ``..`` had before #99: its lexical ``abspath``."""
+    return os.path.abspath(Path(rootdir).expanduser())
 
 
 def _note_of(spelling: str, latch: Path) -> Path:
@@ -1093,7 +1096,13 @@ def _latch_sources(rootdir: str | Path) -> list[Path]:
     as a latch fails closed)."""
     mine = gate_latch_path(rootdir)
     found = [mine]
-    for note in _path_notes(rootdir, mine):
+    notes = _path_notes(rootdir, mine)
+    legacy = _note_of(_collapsed(rootdir), mine)
+    if legacy not in notes and not os.path.lexists(notes[0]):
+        # a spelling with ``..`` not read since #99 changed its key: its note may still be under
+        # the collapsed key, so read that too (an extra hold, once) until it has a note of its own
+        notes.append(legacy)
+    for note in notes:
         try:
             lines = note.read_text(encoding="utf-8").split("\n")
         except FileNotFoundError:
@@ -1585,7 +1594,10 @@ def _redirect(root: Path, mine: Path, taken: set[str]) -> None:
             name, spelling = lines[0].strip(), _note_spelling(note, lines)
             if name not in taken:
                 if _inert(note, lines, spelling):
-                    note.unlink(missing_ok=True)
+                    try:
+                        note.unlink(missing_ok=True)
+                    except OSError:
+                        pass  # pruning is housekeeping: it never stops a take-over
                 continue
             try:
                 same = spelling is not None and os.path.samefile(spelling, root)
