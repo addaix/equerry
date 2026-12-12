@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from equerry import tools
+from equerry import consent, tools
 from equerry.consent import GATE_FILE, GateError, desk_gate, gate_latch_path
 
 ASK = {"title": "Post the launch note", "ask": "Publish it.", "why_now": "Launch day.", "raised_by": "session:mk"}
@@ -63,15 +63,18 @@ def test_letters_survive_an_equerry_from_before_letters(root):
 def test_layers_survive_an_equerry_from_before_layers(root):
     desk_gate(root)
     _rewritten_by_an_older_equerry(root, "letters", "layers")
-    assert ("latched:host", {"message_person": "off"}) in desk_gate(root).held_layers
+    held = consent._held_latch(gate_latch_path(root))  # what this version reads, before any gate is read again
+    assert {"name": "host", "data": {"message_person": "off"}} in held["layers"]
+    assert {"team": "marketing", "data": {"publish": "off"}} in held["letters"]
 
 
 def test_a_read_puts_back_what_an_older_equerry_dropped(root):
     desk_gate(root)
     _rewritten_by_an_older_equerry(root, "letters", "layers")
+    _loosen_the_letter(root)
     desk_gate(root)
     held = json.loads(gate_latch_path(root).read_text())
-    assert held["letters"] and held["layers"]  # readers from #100 on see them again
+    assert {"team": "marketing", "data": {"publish": "off"}} in held["letters"]  # readers from #100 on see it again
 
 
 def test_an_upgraded_latch_gets_its_sibling_on_the_next_read(root):
@@ -105,7 +108,7 @@ def test_removing_the_latch_still_resets_it(root):
     desk_gate(root)
     _loosen_the_letter(root)
     _gate(root, teams="teams")  # the host layer dropped too
-    gate_latch_path(root).unlink()  # the sibling is left behind: without its latch it holds nothing
+    gate_latch_path(root).unlink()  # this version reads no sibling without its latch (the reset says remove both)
     gate = desk_gate(root)
     assert gate.verdict(PUBLISH).setting == "ask_first" and not gate.held_layers
     assert _consent(root, _item("b", teams=["marketing"]))["setting"] == "ask_first"

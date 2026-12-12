@@ -836,7 +836,7 @@ class Gate:
     letters: Mapping[str, Sequence[Mapping[str, Any]]] | None = None
     #: Teams whose letter this gate could not read or validate, each with the reason (the fault, never the letter's
     #: text): their items are judged ``off`` for every class, cited as ``letter:<team>:unreadable``, so one broken
-    #: letter never stops the desk. ``equerry gate-check`` shows the reasons.
+    #: letter never stops the desk. ``python -m equerry gate-check`` shows the reasons.
     unreadable: Mapping[str, str] = MappingProxyType({})
     #: Whether the shipped table, as a floor, is judged with the facts too (default) or without any: a desk's
     #: gate reads them, so a fact can never widen a verdict past what the shipped table gives with none (#44).
@@ -1002,7 +1002,8 @@ _GATE_KEYS = frozenset({"table", "layers", "writer", "forge_targets", "teams"})
 _LATCH_KEYS = frozenset({"loosest", "tables", "layers", "letters"})
 #: The keys of the latch's sibling file (:func:`_more_path`): what was added to the latch after its first version
 #: (``layers`` in #82, ``letters`` in #100), written there as well, since an equerry from before an addition
-#: rewrites the latch without it but never touches the sibling. Later additions go here only.
+#: rewrites the latch without it but never touches the sibling. Later additions go here only, so a version that does
+#: not know one refuses the sibling (fails closed) rather than rewriting it without the addition.
 _MORE_KEYS = frozenset({"layers", "letters"})
 #: The label that names the team an item was raised under: ``team:<team>``.
 TEAM_LABEL = "team:"
@@ -1341,7 +1342,8 @@ def _forge_facts_of(targets: Any) -> Any:
     return forge_facts(targets=targets, cache_s=DFLT_DESK_CACHE_S)
 
 
-_RESET = "to start again, remove this machine's latch (equerry.consent.gate_latch_path(<desk folder>) names it)"
+_RESET = ("to start again, remove this machine's latch (equerry.consent.gate_latch_path(<desk folder>) names it) "
+          "and the .more.json file beside it")
 
 
 def _from_home(path: Path) -> str:
