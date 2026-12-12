@@ -548,25 +548,42 @@ def _utc_text(text):
 _GITHUB_REMOTE = re.compile(r"github\.com[:/]+([^/\s]+/[^/\s]+?)(?:\.git)?/?$")
 
 
+def _git(path, *args, run):
+    """``git -C path args`` with no inherited ``GIT_*`` setting, so ``path`` alone says which repository."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    return run(["git", "-C", path, *args], capture_output=True, text=True, env=env)
+
+
 def origin_commits(*, repos, before, run=subprocess.run):
     """Commits with an ``Origin:`` line (a write-back on a private repository) in the local
-    checkouts ``repos`` (their current branch), committed before ``before``, through
-    ``git log --grep``; ``run`` is injectable. Each: at (ISO, UTC), repo (``owner/name`` when the
-    checkout's origin is on GitHub, else its path), url (the commit's page, else its sha), rule
-    (the subject), origin."""
+    checkouts ``repos`` (their default branch, ``origin/HEAD``, else the current one), landed
+    (committed) before ``before``, through ``git log --grep``; merges are skipped and ``run`` is
+    injectable. Each: at (ISO, UTC), repo (``owner/name`` when the checkout's origin is on
+    GitHub, else its path), url (the commit's page, else its sha), rule (the subject), origin.
+    A path that is not the top of a full (not shallow) checkout raises ``RuntimeError``."""
     out = []
-    for path in repos:
-        path = str(_expand(path))
-        cmd = ["git", "-C", path, "log", "--grep", "^Origin:", "--before", before.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S +0000"),
-               "--format=%H%x1f%aI%x1f%B%x1e"]
-        r = run(cmd, capture_output=True, text=True)
+    for given in repos:
+        if not isinstance(given, str) or not given.strip():
+            raise RuntimeError(f"not a checkout path: {given!r}")
+        path = os.path.realpath(os.path.expanduser(given))
+        top = _git(path, "rev-parse", "--show-toplevel", "--is-shallow-repository", run=run)
+        lines = (top.stdout or "").split()
+        if top.returncode != 0 or len(lines) != 2 or os.path.realpath(lines[0]) != path:
+            raise RuntimeError(f"{given}: not the top folder of a git checkout")
+        if lines[1] == "true":
+            raise RuntimeError(f"{given}: a shallow clone; its older commits cannot be read")
+        branch = "origin/HEAD" if _git(path, "rev-parse", "--verify", "-q", "origin/HEAD", run=run).returncode == 0 \
+            else "HEAD"
+        r = _git(path, "log", branch, "-z", "--no-merges", "--basic-regexp", "--grep", "^Origin:",
+                 "--before", before.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S +0000"),
+                 "--format=%H%n%cI%n%B", run=run)
         if r.returncode != 0:
-            raise RuntimeError(f"git log in {path}: " + ((r.stderr or "").strip() or "failed"))
-        remote = run(["git", "-C", path, "remote", "get-url", "origin"], capture_output=True, text=True)
+            raise RuntimeError(f"git log in {given}: " + ((r.stderr or "").strip() or "failed"))
+        remote = _git(path, "remote", "get-url", "origin", run=run)
         found_remote = _GITHUB_REMOTE.search((remote.stdout or "").strip()) if remote.returncode == 0 else None
         repo = found_remote.group(1) if found_remote else path
-        for record in (r.stdout or "").split("\x1e"):
-            fields = record.strip("\n").split("\x1f")
+        for record in (r.stdout or "").split("\0"):
+            fields = record.lstrip("\n").split("\n", 2)
             if len(fields) != 3:
                 continue
             sha, date, message = fields
@@ -579,25 +596,42 @@ def origin_commits(*, repos, before, run=subprocess.run):
     return out
 
 
+_PR_NUMBER = re.compile(r"/pull/(\d+)/?$")
+
+
+def _same_rule(commit, row):
+    """Whether ``commit`` is the landing of the digest ``row`` (same repository, and the same
+    subject or a squash subject ending in the row's pull request number)."""
+    if commit.get("repo") != row.get("repo"):
+        return False
+    if commit.get("rule") == row.get("rule"):
+        return True
+    number = _PR_NUMBER.search(str(row.get("pr") or ""))
+    return bool(number) and str(commit.get("rule") or "").endswith(f"(#{number.group(1)})")
+
+
 def retirement_candidates(*, settings, repos=(), run=subprocess.run):
     """Write-backs older than ``retire_days``, oldest first, each with ``triggers_since``: how many
-    triggers a write-back can resolve the event log has seen since it landed, in every folder.
-    The log does not tie a trigger to a rule, so that count is context for the whole setup, not
-    evidence about one rule. Rules come from the digest (rules landed without the principal) and
-    from ``Origin:`` commits in the checkouts ``repos`` (:func:`origin_commits`); a rule the
-    principal stated on a public repository has neither, so it is not listed.
+    triggers a write-back can resolve (fix commits, prompts not rated weak) the event log has seen
+    since it landed, in every folder. The log does not tie a trigger to a rule, so that count is
+    context for the whole setup, not evidence about one rule. Rules come from the digest (rules
+    landed without the principal) and from ``Origin:`` commits in the checkouts ``repos``
+    (:func:`origin_commits`), a commit that lands a digest row counting once; a rule the principal
+    stated on a public repository has neither, so it is not listed.
 
     Read-only: it proposes, and a person decides each deletion."""
     cutoff = _now() - timedelta(days=settings["retire_days"])
-    rows = [dict(row, source="digest", url=row.get("pr")) for row in digest_rows(settings=settings)]
-    rows += [dict(c, source="commit") for c in origin_commits(repos=repos, before=cutoff, run=run)]
+    digest = [dict(row, source="digest", url=row.get("pr")) for row in digest_rows(settings=settings)]
+    commits = origin_commits(repos=repos, before=cutoff, run=run)
+    rows = digest + [dict(c, source="commit") for c in commits if not any(_same_rule(c, d) for d in digest)]
     events = [e for e in _events(settings=settings) if _resolvable(e)]
     out, seen = [], set()
     for row in rows:
         at = _parse_time(row.get("at"))
         if at > cutoff or at == datetime.min.replace(tzinfo=timezone.utc):
             continue
-        key = row.get("url") or (row.get("repo"), row.get("rule"), row.get("at"))
+        key = json.dumps(row.get("url") or [row.get("repo"), row.get("rule"), row.get("at")], sort_keys=True,
+                         default=str)
         if key in seen:
             continue
         seen.add(key)
@@ -652,7 +686,7 @@ def cli(argv, *, settings=None, run=subprocess.run, stdout=sys.stdout):
         repos = settings["retire_repos"] if a.repos is None else a.repos
         try:
             rows = retirement_candidates(settings=settings, repos=repos, run=run)
-        except (RuntimeError, OSError) as e:
+        except (RuntimeError, OSError, OverflowError) as e:
             sys.stderr.write(f"retire: {e}\n")
             return 2
         for row in rows:
