@@ -90,7 +90,8 @@ def submit(item: dict[str, Any], *, rootdir: str = "", machine: str = "", state:
 def record(invocation: dict[str, Any], *, rootdir: str = "", machine: str = "") -> dict[str, Any]:
     """Record a principal's response, create-once, on any machine. See :func:`equerry.verbs.record`."""
     out = verbs.record(mk_desk(rootdir or None), invocation, machine=machine or None)
-    return {"key": out["key"], "created": out["created"], "refused": out["refused"]}
+    return {"key": out["key"], "created": out["created"], "refused": out["refused"],
+            "expect_ignored": out["expect_ignored"]}
 
 
 def apply(*, rootdir: str = "", machine: str = "") -> dict[str, Any]:
@@ -246,5 +247,26 @@ def attempt(item_id: str, *, by: str, rootdir: str = "", machine: str = "") -> d
     out = verbs.attempt(desk, item_id, by=by, gate=gate, machine=machine or None)
     return {"ok": out["ok"], "reason": out["reason"], "action": out["action"], "before": out["before"]}
 
-TOOLS = [validate_file, kinds, list_items, get_item, submit, record, apply, respond, attempt, decision_stats, team_log, team_roster, consent_decide,
-         gate_check]
+def record_outcome(item_id: str, *, text: str, met: str, by: str, rootdir: str = "", machine: str = "") -> dict[str, Any]:
+    """Record what came of a decision against its expectation (``met``: yes, partly, no or unclear), once;
+    on the writer of record. ``{ok: False, error}`` (exit 3) when there is no such item, no expectation, or
+    another outcome already. See :func:`equerry.verbs.record_outcome`."""
+    if not _has_desk(rootdir):
+        return {"ok": False, "error": _NO_DESK}
+    try:
+        out = verbs.record_outcome(mk_desk(rootdir or None), item_id, text=text, met=met, by=by, machine=machine or None)
+    except (KeyError, ValueError, contract.ValidationError, verbs.NotWriterOfRecord, RuntimeError) as exc:
+        return {"ok": False, "error": str(exc.args[0])}  # the message names the item, never the desk's path
+    return {"ok": True, "item": out["item"]["id"], "expectation": out["item"]["expectation"]}
+
+
+def expectations_due(*, rootdir: str = "") -> list[dict[str, Any]] | dict[str, Any]:
+    """The decisions whose expectation is due and has no outcome yet, the longest due first.
+    See :func:`equerry.items.expectations_due`."""
+    if not _has_desk(rootdir):
+        return {"ok": False, "error": _NO_DESK}
+    return items.expectations_due(mk_desk(rootdir or None))
+
+
+TOOLS = [validate_file, kinds, list_items, get_item, submit, record, apply, respond, attempt, record_outcome,
+         expectations_due, decision_stats, team_log, team_roster, consent_decide, gate_check]

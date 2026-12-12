@@ -19,7 +19,9 @@ Crash safety: ``apply`` writes the item (compare-and-set), then the response's e
 replay rebuilds the same events from ``last_response`` and writes them again. ``submit``
 writes the ``dedupe/`` entry, then the item, then its events (ids derived from the item
 id and revision); a crash between the item and its events loses those events, the one
-window left.
+window left. An expectation is attached the other way round: its ``expect-<key>`` event,
+then the item, so the event may be logged for an attachment that a crash or a later answer
+prevented (it records what the principal stated; the item says what is attached).
 
 >>> import tempfile
 >>> from equerry.store import mk_desk
@@ -47,6 +49,7 @@ import json
 import os
 import time
 from collections.abc import Mapping
+from datetime import datetime, timezone
 
 from dol.atomic import file_lock
 
@@ -54,7 +57,7 @@ from equerry.consent import ACTING_RESPONSES, FROM_DESK, GATE_FIELDS, GATE_FILE,
 from equerry.consent import bound as consent_bound
 from equerry.consent import TEAM_LABEL, act_refusal, binding, team_labels
 from equerry.consent import routed_data as consent_routed_data
-from equerry.contract import errors, validate
+from equerry.contract import ValidationError, errors, validate
 from equerry.events import EventLog, cloudevent, machine_id, utc_now
 from equerry.store import CreateOnceFiles, Desk, KeyConflict, WriteConflict, file_name
 
@@ -63,8 +66,9 @@ TERMINAL = frozenset({"completed", "failed", "canceled", "rejected"})
 #: The states in which an item waits for the principal's answer: the only ones a verb applies to.
 AWAITING = frozenset({"input-required"})
 DECISION_FIELDS = ("ask", "decision", "action_request", "action_class")
+EXPECTATIONS = "expectations"  # create-once, beside responses/: what the principal expects of a decision, by its key
 UNREADABLE_GRACE_S = 3600  # a response file unreadable for longer than this is refused, not awaited
-STORE_FIELDS = ("id", "revision", "state", "created", "updated", "last_response", "attention")
+STORE_FIELDS = ("id", "revision", "state", "created", "updated", "last_response", "attention", "expectation")
 PRINCIPAL_FIELDS = ("remind_at",)  # the principal's later sets it; a raiser's value counts on creation and revision
 #: Why a dismissal: ``ignore`` with ``args: {reason}``. ``not_for_me`` says the item should never have been
 #: put before the principal, which is what the brief's needs-you precision counts (a plain dismissal does not).
@@ -435,6 +439,36 @@ def _ignore_problem(inv: Mapping[str, Any]) -> str:
     return ""
 
 
+def _expect_problem(inv: Mapping[str, Any], expect: Any) -> str:
+    """What is wrong with a response's ``expect`` (only with a decision, never with ``later``), else ``""``."""
+    if expect is not None and inv.get("verb") == "later":
+        return "expect: an expectation goes with a decision (accept, edit, respond, ignore), not later"
+    return ""
+
+
+def _utc(moment: str) -> str:
+    """An RFC 3339 date-time in UTC, ``Z``-suffixed: ``2026-11-17T07:00:00+01:00`` is ``2026-11-17T06:00:00Z``
+    (to the microsecond: finer fractions are cut). One out of Python's range is a ``ValidationError``."""
+    try:
+        moment = datetime.fromisoformat(moment.replace("Z", "+00:00")).astimezone(timezone.utc)
+    except (ValueError, OverflowError):
+        raise ValidationError(f"{moment!r} is not a date-time this desk can store") from None
+    return moment.isoformat().replace("+00:00", "Z")
+
+
+def _expectations(desk: Desk) -> CreateOnceFiles:
+    return CreateOnceFiles(desk.rootdir / EXPECTATIONS)
+
+
+def _record_expectation(desk: Desk, key: str, expectation: Mapping[str, Any]) -> bool:
+    """Store a response's expectation beside it; whether it was stored (``False``: another one is there already)."""
+    try:
+        _expectations(desk).add(key, dict(expectation))  # False: the same one is there already
+    except KeyConflict:
+        return False
+    return True
+
+
 def record(desk: Desk, invocation: Mapping[str, Any], *, machine: str | None = None, now: str | None = None) -> dict[str, Any]:
     """Record a response from a principal surface, create-once, on any machine.
 
@@ -445,28 +479,44 @@ def record(desk: Desk, invocation: Mapping[str, Any], *, machine: str | None = N
     raises :class:`equerry.contract.ValidationError` and records nothing: it is the
     caller's bug, not the principal's answer.
 
-    Returns ``{'key', 'created', 'refused', 'invocation'}``.
+    A decision may carry ``expect: {text, check_at}``: it is stored beside the response
+    (``expectations/<key>.json``, create-once), never in it, and attached to the item by
+    :func:`apply`. It is not part of the key: the same answer with an expectation it did
+    not have adds it once; a different one than the stored one is ignored (``expect_ignored``).
+
+    Returns ``{'key', 'created', 'refused', 'invocation', 'expect_ignored'}``.
     """
     inv = dict(invocation)
+    expect = inv.pop("expect", None)
     inv.setdefault("idempotency_key", idempotency_key(*(inv.get(k) for k in ANSWER_FIELDS)))
     validate(inv, "VerbInvocation")
     if not inv.get("item"):
         raise ValueError("a response names its item")
-    if problem := _ignore_problem(inv):
+    if expect is not None:  # its own fields only: the item is the response's
+        if not isinstance(expect, Mapping) or "item" in expect:
+            raise ValidationError("expect is {text, check_at}")
+        expect = validate({**expect, "item": inv["item"]}, "ResponseExpectation")
+        expect["check_at"] = _utc(expect["check_at"])  # one spelling per moment, so the same one is the same file
+    if problem := _ignore_problem(inv) or _expect_problem(inv, expect):
         raise ValueError(problem)
     key = inv["idempotency_key"]
+
+    def done(created: bool) -> dict[str, Any]:
+        stored = expect is None or _record_expectation(desk, key, expect)
+        return {"key": key, "created": created, "refused": None, "invocation": inv, "expect_ignored": not stored}
+
     try:
-        return {"key": key, "created": desk.responses.add(key, inv), "refused": None, "invocation": inv}
+        return done(desk.responses.add(key, inv))
     except KeyConflict:
         try:
             stored = desk.responses[key]
         except ValueError:
             stored = None
         if isinstance(stored, dict) and _answer(stored) == _answer(inv):
-            return {"key": key, "created": False, "refused": None, "invocation": inv}
+            return done(False)
     log = _log(desk, machine)
     log.append(_refused(inv, "key_conflict", "another answer is recorded under this key", log, now or utc_now()))
-    return {"key": key, "created": False, "refused": "key_conflict", "invocation": inv}
+    return {"key": key, "created": False, "refused": "key_conflict", "invocation": inv, "expect_ignored": expect is not None}
 
 
 def _refused(inv: Mapping[str, Any], reason: str, detail: str, log: EventLog, now: str) -> dict[str, Any]:
@@ -594,6 +644,8 @@ def _apply_one(desk: Desk, inv: Mapping[str, Any], log: EventLog, now: str, gate
             "revision": inv["revision"], "key": key, "from": item["state"]}}
         if inv["verb"] == "later" and inv.get("until") and inv["until"] != "on_change":
             new["remind_at"] = inv["until"]
+        if inv["verb"] != "later":  # a new decision: an earlier one's expectation leaves the item (its events stay)
+            new.pop("expectation", None)
         try:
             desk.items.put(subject, new, if_match=version)
         except WriteConflict:
@@ -669,27 +721,121 @@ def apply(desk: Desk, *, machine: str | None = None, now: str | None = None, gat
             events += _apply_one(desk, inv, log, now, gate)
             desk.applied.add(inv["idempotency_key"], {"at": now})
             applied.append(inv["idempotency_key"])
+        events += _attach_expectations(desk, log, now)
     return {"applied": applied, "events": events}
+
+
+def _attach_expectations(desk: Desk, log: EventLog, now: str) -> list[dict[str, Any]]:
+    """Put each stored expectation on its item while its response is the item's latest decision, once;
+    an expectation that arrives after its response (a sync copies folders in any order) is attached then.
+    One ``annotated`` event (``field: expectation``, id ``expect-<key>``) per attachment, appended
+    before the item is written, so a crash between the two leaves the event, never the item alone."""
+    events = []
+    store = _expectations(desk)
+    for key in store:
+        try:
+            expect = store[key]
+            if errors(expect, "ResponseExpectation"):
+                continue  # not one this version reads (another version's, or a hand edit): left alone
+            item, version = desk.items.get_versioned(expect["item"])
+        except (KeyError, ValueError, TypeError, OSError):
+            continue  # not readable yet, or its item is gone
+        last = item.get("last_response") or {}
+        current = item.get("expectation") or {}
+        if last.get("key") != key or last.get("type") == "later" or current.get("key") == key:
+            continue
+        expectation = {"text": expect["text"], "check_at": expect["check_at"], "key": key,
+                       "revision": last["revision"], "by": last["by"], "at": last["at"]}
+        new = {**item, "expectation": expectation, "updated": now}
+        if errors(new, "Item"):
+            continue
+        event = cloudevent("equerry.item.annotated", {"field": "expectation", "value": expectation, "by": last["by"]},
+                           source=log.source, subject=item["id"], id=f"expect-{key}", time=now)
+        log.append(event)  # first: a retry after a crash appends the same event again, which readers dedupe
+        try:
+            desk.items.put(item["id"], new, if_match=version)
+        except WriteConflict:
+            continue  # retried on the next apply
+        events.append(event)
+    return events
 
 
 def respond(desk: Desk, invocation: Mapping[str, Any], *, machine: str | None = None, now: str | None = None,
             gate: GateArg = FROM_DESK) -> dict[str, Any]:
     """Record a response and apply what is pending: the writer of record's one call.
 
-    Returns ``{'key', 'created', 'refused', 'events'}``: the events this response caused
-    (none when it was already applied).
+    Returns ``{'key', 'created', 'refused', 'events', 'expect_ignored'}``: the events this response
+    caused (when it was already applied, only the attachment of an expectation it now carries).
     """
     check_writer(desk)  # off the writer, nothing is recorded either
     gate = _resolve_gate(desk, gate)  # a broken gate stops it before anything is recorded
     rec = record(desk, invocation, machine=machine, now=now)
     if rec["refused"]:
-        return {"key": rec["key"], "created": False, "refused": rec["refused"], "events": []}
+        return {"key": rec["key"], "created": False, "refused": rec["refused"], "events": [],
+                "expect_ignored": rec["expect_ignored"]}
     result = apply(desk, machine=machine, now=now, gate=gate)
     mine = [e for e in result["events"] if e["id"].endswith(rec["key"])]
-    return {"key": rec["key"], "created": rec["created"], "refused": None, "events": mine}
+    return {"key": rec["key"], "created": rec["created"], "refused": None, "events": mine,
+            "expect_ignored": rec["expect_ignored"]}
 
 
-__all__ = ["submit", "record", "apply", "respond", "reindex", "idempotency_key", "PRINCIPAL_SURFACES"]
+OUTCOMES = ("yes", "partly", "no", "unclear")
+
+
+def record_outcome(desk: Desk, item_id: str, *, text: str, met: str, by: str, machine: str | None = None,
+                   now: str | None = None) -> dict[str, Any]:
+    """Record what came of a decision against the expectation its response carried; on the writer of record.
+
+    ``met`` is one of :data:`OUTCOMES`. The item keeps its state and revision (an annotation);
+    one ``equerry.item.annotated`` event (``field: expectation``, id ``outcome-<the response's key>``)
+    carries the whole expectation. An item with no expectation raises ``ValueError``, and so does an
+    outcome other than the one already recorded: an outcome is recorded once. The same outcome again
+    writes its event again (a crash between the two writes), which readers dedupe. ``by`` names who
+    judged it; it may come before ``check_at``.
+
+    Returns ``{'item', 'event'}``.
+    """
+    check_writer(desk)
+    text, by = str(text or "").strip(), str(by or "").strip()
+    if met not in OUTCOMES:
+        raise ValueError(f"met is one of {', '.join(OUTCOMES)}, not {met!r}")
+    if not str(text or "").strip():
+        raise ValueError("an outcome says what happened")
+    if not str(by or "").strip():
+        raise ValueError("an outcome names who judged it")
+    now = now or utc_now()
+    log = _log(desk, machine)
+    with _writer(desk):
+        for _ in range(MAX_TRIES):
+            try:
+                item, version = desk.items.get_versioned(item_id)
+            except KeyError:
+                raise KeyError(f"no item {item_id!r}") from None
+            expectation = item.get("expectation")
+            if not isinstance(expectation, Mapping):
+                raise ValueError(f"the item {item_id!r} has no expectation to compare with")
+            earlier = expectation.get("outcome")
+            if earlier and (earlier.get("text"), earlier.get("met"), earlier.get("by")) != (text, met, by):
+                raise ValueError(f"the outcome of {item_id!r} is already recorded")
+            new = item
+            if not earlier:
+                expectation = {**expectation, "outcome": {"text": text, "met": met, "by": by, "at": now}}
+                new = {**item, "expectation": expectation, "updated": now}
+                validate(new, "Item")
+                try:
+                    desk.items.put(item_id, new, if_match=version)
+                except WriteConflict:
+                    continue
+            event = cloudevent("equerry.item.annotated", {"field": "expectation", "value": expectation, "by": by},
+                               source=log.source, subject=item_id, id=f"outcome-{expectation.get('key', item_id)}",
+                               time=expectation["outcome"]["at"])
+            log.append(event)
+            return {"item": new, "event": event}
+    raise RuntimeError(f"recording the outcome kept conflicting on {item_id!r}")
+
+
+__all__ = ["submit", "record", "apply", "respond", "reindex", "idempotency_key", "record_outcome", "OUTCOMES",
+           "PRINCIPAL_SURFACES"]
 
 
 CLAIMS = "claims"  # the desk's create-once folder of handed-out actions: one per item, action and accepting answer
