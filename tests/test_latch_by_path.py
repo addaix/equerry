@@ -542,7 +542,7 @@ def _inert_note_left(tmp_path):
     desk_gate(gone)
     note = _note_of(gone)
     gate_latch_path(gone).unlink()
-    shutil.rmtree(gone)
+    gone.rename(tmp_path / "gone-aside")  # nothing at its path; its inode stays taken, so no new folder reuses the latch name
     return note
 
 
