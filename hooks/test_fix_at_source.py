@@ -6,6 +6,7 @@ Run: ``python3 hooks/test_fix_at_source.py`` (stdlib ``unittest``; no dependenci
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -423,6 +424,14 @@ class Held(unittest.TestCase):
             fas.held_overdue(settings=_settings(), run=run)
 
 
+def _git_at_least(major, minor):
+    try:
+        found = re.search(r"(\d+)\.(\d+)", subprocess.run(["git", "--version"], capture_output=True, text=True).stdout)
+    except OSError:
+        return False
+    return bool(found) and (int(found.group(1)), int(found.group(2))) >= (major, minor)
+
+
 class Retire(unittest.TestCase):
     def setUp(self):
         d = Path(tempfile.mkdtemp())
@@ -588,9 +597,10 @@ class Retire(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "shallow"):
             fas.retirement_candidates(settings=self.settings, repos=[str(clones / "shallow")])
 
-    @unittest.skipUnless(shutil.which("ssh-keygen"), "needs ssh-keygen to sign a commit")
+    @unittest.skipUnless(shutil.which("ssh-keygen") and _git_at_least(2, 34), "needs ssh-keygen and git 2.34+ to sign")
     def test_a_signed_commit_is_read_when_the_log_shows_signatures(self):
         repo, keys = self.git_repo([]), Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, keys, True)
         key = keys / "signing-key"
         subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)], check=True,
                        stdin=subprocess.DEVNULL, timeout=60)
@@ -611,8 +621,8 @@ class Retire(unittest.TestCase):
         repo.rename(spaced)
         (row,) = fas.retirement_candidates(settings=self.settings, repos=[str(spaced)])
         self.assertEqual(row["origin"], "o")
-        self.write(self.digest, [{"at": self.ago(100), "repo": "a/b", "pr": "u", "rule": r, "origin": "o"}
-                                 for r in ("rule one", "rule two", "rule two")])
+        self.write(self.digest, [{"at": self.ago(100 - i), "repo": "a/b", "pr": "u", "rule": r, "origin": "o"}
+                                 for i, r in enumerate(("rule one", "rule two", "rule two"))])  # a retried add
         self.assertEqual([r["rule"] for r in fas.retirement_candidates(settings=self.settings)],
                          ["rule one", "rule two"])
         self.assertIsNone(fas._GITHUB_REMOTE.search("https://evil.example/notgithub.com/o/n"))

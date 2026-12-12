@@ -567,7 +567,7 @@ def origin_commits(*, repos, before, run=subprocess.run):
             raise RuntimeError(f"not a checkout path: {given!r}")
         path = os.path.realpath(os.path.expanduser(given))
         top = _git(path, "rev-parse", "--show-toplevel", "--is-shallow-repository", run=run)
-        lines = (top.stdout or "").splitlines()
+        lines = [x for x in (top.stdout or "").split("\n") if x]
         if top.returncode != 0 or len(lines) != 2 or os.path.realpath(lines[0]) != path:
             raise RuntimeError(f"{given}: not the top folder of a git checkout"
                                + (f" ({top.stderr.strip()})" if (top.stderr or "").strip() else ""))
@@ -631,7 +631,7 @@ def retirement_candidates(*, settings, repos=(), run=subprocess.run):
         at = _parse_time(row.get("at"))
         if at > cutoff or at == datetime.min.replace(tzinfo=timezone.utc):
             continue
-        key = json.dumps([row.get("url"), row.get("repo"), row.get("rule"), row.get("at")], default=str)
+        key = json.dumps([row.get("url"), row.get("rule")], default=str)
         if key in seen:
             continue
         seen.add(key)
