@@ -1,5 +1,6 @@
 """The write path: submit with dedupe and revisions; record, apply and refuse responses."""
 
+import json
 import os
 
 import pytest
@@ -545,3 +546,68 @@ def test_an_outcome_is_recorded_on_the_writer_of_record_only(desk, monkeypatch):
     with pytest.raises(verbs.NotWriterOfRecord):
         record_outcome(desk, item["id"], text="x", met="yes", by="principal", now=NOW)
     assert "outcome" not in desk.items[item["id"]]["expectation"]
+
+
+def test_a_malformed_expectation_file_never_breaks_apply(desk):
+    item = _raise(desk)["item"]
+    out = respond(desk, _answer(item), machine="m1", now=NOW, gate=None)
+    (desk.rootdir / "expectations").mkdir(exist_ok=True)
+    (desk.rootdir / "expectations" / f"{out['key']}.json").write_text(json.dumps({"item": item["id"], "check_at": NOW}))
+    assert apply(desk, machine="m1", now=NOW, gate=None)["events"] == []  # skipped, twice
+    assert apply(desk, machine="m1", now=NOW, gate=None)["events"] == []
+    assert "expectation" not in desk.items[item["id"]]
+
+
+def test_every_way_in_says_when_an_expectation_was_not_stored(desk, tmp_path):
+    from equerry import tools
+
+    item = _raise(desk)["item"]
+    assert respond(desk, _answer(item, expect=EXPECT), machine="m1", now=NOW, gate=None)["expect_ignored"] is False
+    other = {**EXPECT, "text": "Something else."}
+    assert respond(desk, _answer(item, expect=other), machine="m1", now=NOW, gate=None)["expect_ignored"] is True
+    root = str(desk.rootdir)
+    assert tools.record(_answer(item, expect=other), rootdir=root, machine="m1")["expect_ignored"] is True
+    assert tools.respond(_answer(item, expect=other), rootdir=root, machine="m1")["expect_ignored"] is True
+
+
+def test_an_attachment_that_crashed_at_its_event_is_attached_with_its_event_next_time(desk, monkeypatch):
+    item = _raise(desk)["item"]
+    real_append = EventLog.append
+    crashed = []
+
+    def crash_once(self, event):
+        if event["id"].startswith("expect-") and not crashed:
+            crashed.append(event["id"])
+            raise OSError("power cut")
+        return real_append(self, event)
+
+    monkeypatch.setattr(EventLog, "append", crash_once)
+    with pytest.raises(OSError):
+        respond(desk, _answer(item, expect=EXPECT), machine="m1", now=NOW, gate=None)
+    apply(desk, machine="m1", now="2026-11-10T07:00:00Z", gate=None)
+    stored = desk.items[item["id"]]["expectation"]
+    assert crashed == [f"expect-{stored['key']}"]
+    assert [e["id"] for e in _events(desk)].count(crashed[0]) == 1  # never an item without its event
+
+
+def test_the_same_moment_in_another_spelling_is_the_same_expectation(desk):
+    item = _raise(desk)["item"]
+    record(desk, _answer(item, expect=EXPECT), machine="m1", now=NOW)
+    again = record(desk, _answer(item, expect={**EXPECT, "check_at": "2026-11-17T07:00:00+01:00"}), machine="m1",
+                   now=NOW)
+    assert again["expect_ignored"] is False
+
+
+def test_an_outcome_names_who_judged_it(desk):
+    item, _ = _decided(desk)
+    with pytest.raises(ValueError, match="who judged"):
+        record_outcome(desk, item["id"], text="It did.", met="yes", by=" ", now=NOW)
+
+
+def test_record_outcome_off_the_writer_is_an_answer_not_a_traceback(desk, monkeypatch):
+    from equerry import tools, verbs
+
+    item, _ = _decided(desk)
+    monkeypatch.setattr(verbs, "_desk_writer", lambda desk: "another-machine")
+    out = tools.record_outcome(item["id"], text="x", met="yes", by="principal", rootdir=str(desk.rootdir))
+    assert out["ok"] is False and "writer of record" in out["error"]

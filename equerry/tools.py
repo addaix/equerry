@@ -90,7 +90,8 @@ def submit(item: dict[str, Any], *, rootdir: str = "", machine: str = "", state:
 def record(invocation: dict[str, Any], *, rootdir: str = "", machine: str = "") -> dict[str, Any]:
     """Record a principal's response, create-once, on any machine. See :func:`equerry.verbs.record`."""
     out = verbs.record(mk_desk(rootdir or None), invocation, machine=machine or None)
-    return {"key": out["key"], "created": out["created"], "refused": out["refused"]}
+    return {"key": out["key"], "created": out["created"], "refused": out["refused"],
+            "expect_ignored": out["expect_ignored"]}
 
 
 def apply(*, rootdir: str = "", machine: str = "") -> dict[str, Any]:
@@ -254,8 +255,8 @@ def record_outcome(item_id: str, *, text: str, met: str, by: str, rootdir: str =
         return {"ok": False, "error": _NO_DESK}
     try:
         out = verbs.record_outcome(mk_desk(rootdir or None), item_id, text=text, met=met, by=by, machine=machine or None)
-    except (KeyError, ValueError) as exc:  # the message names the item, never the desk's path
-        return {"ok": False, "error": str(exc.args[0])}
+    except (KeyError, ValueError, contract.ValidationError, verbs.NotWriterOfRecord, RuntimeError) as exc:
+        return {"ok": False, "error": str(exc.args[0])}  # the message names the item, never the desk's path
     return {"ok": True, "item": out["item"]["id"], "expectation": out["item"]["expectation"]}
 
 
