@@ -31,9 +31,11 @@ One script, three registrations (``hooks/registrations.json``, in ``settings.jso
 
 The same file is a small command line for the rest of the mechanism (``--help``):
 ``settings`` prints the resolved settings (where the digest is, who reviews),
-``digest add`` / ``digest list`` write and read the "landed on your behalf" digest, and
+``digest add`` / ``digest list`` write and read the "landed on your behalf" digest,
 ``held`` lists held write-back pull requests older than ``hold_days``, for the job that
-expires them.
+expires them, and ``retire`` lists the write-backs older than ``retire_days`` with what the
+event log says about triggers since, for the weekly look that retires rules. Every one of
+them but ``digest add`` only reads; none deletes anything.
 
 Settings: one JSON file, ``$FIX_AT_SOURCE_SETTINGS`` or ``~/.claude/fix-at-source.json``.
 Every key is optional; a missing file means the defaults in ``DEFAULTS``. The keys are
@@ -89,6 +91,7 @@ DEFAULTS = {
     "adversary": "contradictor",
     "always_hold": ["secret_or_account_change", "grant_permission", "spend", "publish", "message_person"],
     "hold_days": 7,
+    "retire_days": 90,
     "held_label": "write-back:held",
     "held_author": "@me",  # "" searches every author the label reaches
     "recall_rules": None,
@@ -494,8 +497,105 @@ def held_overdue(*, settings, run=subprocess.run):
     return sorted(out, key=lambda x: x["created"])
 
 
+# --- retirement candidates ------------------------------------------------------------
+
+ORIGIN_LINE = re.compile(r"(?m)^Origin:[ \t]*(\S.*)$")
+
+
+def _events(*, settings):
+    """The event log's rows (malformed lines skipped); none when it is missing."""
+    try:
+        text = _log_file(settings).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+    rows = []
+    for line in text.splitlines():
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict):
+            rows.append(row)
+    return rows
+
+
+def _resolvable(row):
+    """A trigger a write-back can resolve: a fix commit, or a prompt not rated ``weak``."""
+    return row.get("event") == "trigger-fix-commit" or (
+        row.get("event") == "trigger-prompt" and row.get("strength") != "weak")
+
+
+def _local_naive(when):
+    """``when`` (aware) as the log's own timestamps are written: local time, no zone."""
+    return when.astimezone().replace(tzinfo=None).strftime("%Y-%m-%dT%H:%M:%S")
+
+
+def _utc_text(text):
+    """An ISO time with any offset (``2026-12-06T10:36:55+01:00``) as the digest writes times,
+    in UTC with a ``Z``; ``""`` when it cannot be read."""
+    try:
+        when = datetime.fromisoformat(str(text).replace("Z", "+00:00"))
+    except ValueError:
+        return ""
+    if when.tzinfo is None:
+        return ""
+    return when.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def origin_commits(*, settings, before, run=subprocess.run):
+    """Commits with an ``Origin:`` line (a write-back on a private repository) authored before
+    ``before``, through ``gh search commits`` (default branches only; ``run`` is injectable).
+    Each: at (ISO), repo, url, rule (the subject), origin."""
+    cmd = ["gh", "search", "commits", "Origin:", "--author-date", "<" + before.strftime("%Y-%m-%d"),
+           "--limit", "200", "--json", "sha,url,repository,commit"]
+    if settings.get("held_author"):
+        cmd += ["--author", settings["held_author"]]
+    r = run(cmd, capture_output=True, text=True)
+    if r.returncode != 0:
+        raise RuntimeError((r.stderr or "gh search commits failed").strip())
+    out = []
+    for c in json.loads(r.stdout or "[]"):
+        message = (c.get("commit") or {}).get("message") or ""
+        found = ORIGIN_LINE.search(message)
+        if not found:
+            continue  # the search also matches "origin" anywhere in the text
+        out.append({"at": _utc_text(((c.get("commit") or {}).get("author") or {}).get("date")),
+                    "repo": (c.get("repository") or {}).get("fullName"),
+                    "url": c.get("url"), "rule": message.split("\n", 1)[0], "origin": found.group(1).strip()})
+    return out
+
+
+def retirement_candidates(*, settings, commits=False, run=subprocess.run):
+    """Write-backs older than ``retire_days``, oldest first, each with what the event log says
+    since it landed: ``triggers_since`` (triggers a write-back can resolve, anywhere) and
+    ``triggers_since_here`` (in a folder named like its repository). Rules come from the
+    digest, and with ``commits`` also from ``Origin:`` commits (:func:`origin_commits`).
+
+    Read-only: it proposes, and a person decides each deletion. Few or no triggers since is a
+    hint that the incident stopped mattering, or that the rule works; the person tells which."""
+    cutoff = _now() - timedelta(days=settings["retire_days"])
+    rows = [dict(row, source="digest", url=row.get("pr")) for row in digest_rows(settings=settings)]
+    if commits:
+        rows += [dict(c, source="commit") for c in origin_commits(settings=settings, before=cutoff, run=run)]
+    events = [e for e in _events(settings=settings) if _resolvable(e)]
+    out = []
+    for row in rows:
+        at = _parse_time(row.get("at"))
+        if at > cutoff or at == datetime.min.replace(tzinfo=timezone.utc):
+            continue
+        since = _local_naive(at)
+        name = str(row.get("repo") or "").rsplit("/", 1)[-1]
+        later = [e for e in events if str(e.get("ts", "")) >= since]
+        out.append({"source": row["source"], "at": row.get("at"), "age_days": (_now() - at).days,
+                    "repo": row.get("repo"), "url": row.get("url"), "rule": row.get("rule"),
+                    "origin": row.get("origin"), "triggers_since": len(later),
+                    "triggers_since_here": sum(bool(name) and Path(str(e.get("cwd") or "")).name == name
+                                               for e in later)})
+    return sorted(out, key=lambda x: x["at"])
+
+
 def cli(argv, *, settings=None, run=subprocess.run, stdout=sys.stdout):
-    """The command line: ``settings``, ``digest add|list``, ``held``. Returns an exit code."""
+    """The command line: ``settings``, ``digest add|list``, ``held``, ``retire``. Returns an exit code."""
     settings = settings or load_settings()
     ap = argparse.ArgumentParser(prog="fix_at_source.py", description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -510,6 +610,9 @@ def cli(argv, *, settings=None, run=subprocess.run, stdout=sys.stdout):
     ls = dsub.add_parser("list", help="print the digest's rows as JSON lines")
     ls.add_argument("--days", type=int)
     sub.add_parser("held", help="held write-back PRs older than hold_days, as JSON lines")
+    rt = sub.add_parser("retire", help="write-backs older than retire_days, with triggers since, as JSON lines "
+                                       "(read-only: a person decides each deletion)")
+    rt.add_argument("--commits", action="store_true", help="also Origin: commits, through gh search commits")
     a = ap.parse_args(argv)
     if a.cmd == "settings":
         unknown = sorted(set(load_settings()) - set(DEFAULTS))
@@ -529,6 +632,9 @@ def cli(argv, *, settings=None, run=subprocess.run, stdout=sys.stdout):
     elif a.cmd == "held":
         for pr in held_overdue(settings=settings, run=run):
             stdout.write(json.dumps(pr) + "\n")
+    elif a.cmd == "retire":
+        for row in retirement_candidates(settings=settings, commits=a.commits, run=run):
+            stdout.write(json.dumps(row) + "\n")
     return 0
 
 

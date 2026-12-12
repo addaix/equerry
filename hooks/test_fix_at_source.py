@@ -420,6 +420,83 @@ class Held(unittest.TestCase):
             fas.held_overdue(settings=_settings(), run=run)
 
 
+class Retire(unittest.TestCase):
+    def setUp(self):
+        d = Path(tempfile.mkdtemp())
+        self.settings = _settings(digest=str(d / "landed.jsonl"), event_log=str(d / "events.jsonl"))
+        self.digest, self.log = d / "landed.jsonl", d / "events.jsonl"
+
+    def ago(self, days, *, local=False):
+        when = fas._now() - fas.timedelta(days=days)
+        return fas._local_naive(when) if local else when.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def write(self, path, rows):
+        path.write_text("".join(json.dumps(r) + "\n" for r in rows) + "not json\n")
+
+    def fake_gh(self, commits, code=0):
+        calls = []
+
+        def run(cmd, **kw):
+            calls.append(cmd)
+            return subprocess.CompletedProcess(cmd, code, json.dumps(commits), "boom")
+        return run, calls
+
+    def test_old_write_backs_with_the_triggers_since(self):
+        self.write(self.digest, [
+            {"at": self.ago(100), "repo": "acme/skills", "pr": "u-old", "rule": "link issues", "origin": "skill gap"},
+            {"at": self.ago(10), "repo": "acme/skills", "pr": "u-new", "rule": "recent", "origin": "x"},
+        ])
+        self.write(self.log, [
+            {"ts": self.ago(120, local=True), "event": "trigger-prompt", "cwd": "/w/skills"},  # before it landed
+            {"ts": self.ago(50, local=True), "event": "trigger-prompt", "strength": "strong", "cwd": "/w/skills"},
+            {"ts": self.ago(40, local=True), "event": "trigger-prompt", "strength": "weak", "cwd": "/w/skills"},
+            {"ts": self.ago(30, local=True), "event": "trigger-fix-commit", "cwd": "/w/other"},
+            {"ts": self.ago(20, local=True), "event": "writeback-seen", "cwd": "/w/skills"},
+        ])
+        out = fas.retirement_candidates(settings=self.settings)
+        self.assertEqual([(r["url"], r["source"], r["triggers_since"], r["triggers_since_here"]) for r in out],
+                         [("u-old", "digest", 2, 1)])
+        self.assertEqual(out[0]["age_days"], 100)
+        self.assertEqual(fas.retirement_candidates(settings=dict(self.settings, retire_days=5))[-1]["url"], "u-new")
+
+    def test_origin_commits_are_read_with_gh_and_only_true_origin_lines_count(self):
+        old = (fas._now() - fas.timedelta(days=200)).astimezone(fas.timezone(fas.timedelta(hours=1)))
+        commits = [
+            {"url": "c1", "repository": {"fullName": "acme/_private"},
+             "commit": {"message": "Write back the link rule\n\nOrigin: a bare reference in a reply\n",
+                        "author": {"date": old.isoformat(timespec="seconds")}}},
+            {"url": "c2", "repository": {"fullName": "acme/app"},
+             "commit": {"message": "Push to origin: main\n", "author": {"date": old.isoformat(timespec="seconds")}}},
+        ]
+        run, calls = self.fake_gh(commits)
+        out = fas.retirement_candidates(settings=self.settings, commits=True, run=run)
+        self.assertEqual([(r["url"], r["rule"], r["origin"], r["age_days"]) for r in out],
+                         [("c1", "Write back the link rule", "a bare reference in a reply", 200)])
+        self.assertTrue(out[0]["at"].endswith("Z"))
+        self.assertIn("@me", calls[0])
+        self.assertIn("<" + (fas._now() - fas.timedelta(days=90)).strftime("%Y-%m-%d"), calls[0])
+        self.assertEqual(fas.retirement_candidates(settings=self.settings, run=run), [])  # commits are opt-in
+        self.assertEqual(len(calls), 1)
+
+    def test_gh_failure_raises(self):
+        run, _ = self.fake_gh([], code=1)
+        with self.assertRaises(RuntimeError):
+            fas.retirement_candidates(settings=self.settings, commits=True, run=run)
+
+    def test_the_command_only_reads(self):
+        self.write(self.digest, [{"at": self.ago(100), "repo": "a/b", "pr": "u", "rule": "r", "origin": "o"}])
+        before = self.digest.read_text()
+        out = io.StringIO()
+        self.assertEqual(fas.cli(["retire"], settings=self.settings, stdout=out), 0)
+        self.assertEqual(json.loads(out.getvalue())["url"], "u")
+        self.assertEqual(self.digest.read_text(), before)
+        self.assertFalse(self.log.exists())
+
+    def test_retire_days_is_a_setting(self):
+        self.assertEqual(fas.DEFAULTS["retire_days"], 90)
+        self.assertFalse(fas._valid("retire_days", "90"))
+
+
 class Cli(unittest.TestCase):
     def run_hook(self, payload, *args):
         return subprocess.run([sys.executable, str(HERE / "fix_at_source.py"), *args], input=payload,
