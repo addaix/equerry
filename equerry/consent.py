@@ -1163,10 +1163,13 @@ _LATCH_NAME = re.compile(r"\d+-\d+\.json")
 
 
 def _reaches(path: str, rootdir: str | Path) -> bool:
-    """Whether ``path`` is the folder at ``rootdir`` now; ``True`` when that cannot be told (fail closed:
-    a marked note at the collapsed key is then this desk's own and holds it)."""
+    """Whether ``path`` is the folder at ``rootdir`` now. A ``path`` that does not exist is not it (the
+    folder at ``rootdir`` does, so it is somewhere else: #120's case); ``True`` when it cannot be told
+    otherwise (fail closed: a marked note at the collapsed key is then this desk's own and holds it)."""
     try:
-        return os.path.samefile(path, rootdir)
+        return os.path.samefile(path, Path(rootdir).expanduser())
+    except (FileNotFoundError, NotADirectoryError):
+        return False
     except (OSError, ValueError):
         return True
 
