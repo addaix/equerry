@@ -578,7 +578,7 @@ _URL_USER = re.compile(r"(?i)^((?:[a-z][a-z0-9+.-]*://)?)[^/\s]*@")
 
 
 def _without_user(url):
-    """``url`` without its user part (``ssh://<user>:<secret>@host/o/r`` -> ``ssh://host/o/r``): what ``retire``
+    """``url`` without its user part (a user and password before ``@host`` in ``ssh://...@host/o/r`` -> ``ssh://host/o/r``): what ``retire``
     prints of a remote goes to a log the weekly run shows."""
     return _URL_USER.sub(r"\1", url, count=1)
 
