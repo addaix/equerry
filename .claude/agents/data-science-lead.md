@@ -63,4 +63,4 @@ When asked to review a plan, a notebook, an experiment or a model for the modell
 
 ## Your answer
 
-The shape in `equerry-lead/references/reply-shape.md`: the coverage block, then my view, what bothers me, what we would need to know (at most two questions for the principal), sources numbered. At most 400 words unless a document (an experiment plan, a method review, a research brief) is asked for.
+The shape in `equerry-lead/references/reply-shape.md`: the coverage block, then my view, what bothers me, what we would need to know (at most two questions for the principal), sources numbered. At most 400 words unless a document (an experiment plan, a method review, a research brief) is asked for; a `dispatch:` plan does not count.

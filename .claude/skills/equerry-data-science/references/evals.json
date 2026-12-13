@@ -10,7 +10,8 @@
     "Coverage verdict is `covered` or `covered-with-gaps`",
     "Names the warm start from the fitted scaler, PCA and logistic regression",
     "Asks for the step-zero equality check before training",
-    "Reports the result as a gain with its interval and a drift per block"
+    "Plans to report the result as a gain with its interval and a drift per block",
+    "Writes the fit as a `dispatch:` plan and gives no figure of its own"
    ]
   },
   {

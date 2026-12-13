@@ -7,6 +7,7 @@ Three records per team. The roster is design and lives with the letter; the two 
 | `roster.yaml` | `<Teams>/<team>/roster.yaml` | edited in place by the distil and review steps | primitive the team uses, its own or borrowed |
 | `growth.jsonl` | `<Team records>/<team>/growth.jsonl` | append-only | train, hire, retire, merge, quarantine or tool change; the brief lists every line since the last brief |
 | `coverage.jsonl` | `<Team records>/<team>/coverage.jsonl` | append-only | ask, plus one outcome line when the principal reacts |
+| `work/<ask id>/` | `<Team records>/<team>/work/<ask id>/` | by the worker a dispatch sent (`equerry-team`, "Work a lead plans but no read can do") | dispatched run: its scripts, split definitions, metrics and drift; never row-level personal or client data, nor weights derived from it (a pointer instead) |
 
 The log files are created by their first append, never pre-created. A missing file means "no entries yet".
 
