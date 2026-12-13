@@ -574,6 +574,15 @@ def _ssh_hostname(host, *, run):
     return ""
 
 
+_URL_USER = re.compile(r"^((?:[a-z][a-z0-9+.-]*://)?)[^@/\s]*@")
+
+
+def _without_user(url):
+    """``url`` without its user part (``ssh://user:password@host/o/r`` -> ``ssh://host/o/r``): what ``retire``
+    prints of a remote goes to a log the weekly run shows."""
+    return _URL_USER.sub(r"\1", url, count=1)
+
+
 def _github_repo(url, *, run, hosts=None, say=None):
     """``owner/name`` when the remote ``url`` is on GitHub, else ``None``. An ssh host that is not GitHub's
     by name is an alias when ``ssh -G`` resolves it to GitHub's (asked once per host when ``hosts``, a dict,
@@ -593,7 +602,8 @@ def _github_repo(url, *, run, hosts=None, say=None):
     if hosts[host] in _GITHUB_HOSTS:
         return found.group(3)
     if say and hosts[host] != host.lower():  # an alias, or ssh failed: a plain other host is not worth a line
-        say(f"{url}: ssh host {host} is not GitHub's ({hosts[host] or 'ssh -G did not say'}), so its commits match no row")
+        say(f"{_without_user(url)}: ssh host {host} is not GitHub's ({hosts[host] or 'ssh -G did not say'}), "
+            "so its commits match no row")
     return None
 
 
@@ -619,9 +629,11 @@ def _say(message):
 
 
 def _git(path, *args, run):
-    """``git -C path args`` with no inherited ``GIT_*`` setting, so ``path`` alone says which repository."""
+    """``git -C path args`` with no inherited ``GIT_*`` setting, so ``path`` alone says which repository; its
+    output read as UTF-8, a byte that is not (a commit message in latin-1) replaced rather than fatal."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    return run(["git", "-C", path, *args], capture_output=True, text=True, env=env)
+    return run(["git", "-C", path, *args], capture_output=True, text=True, encoding="utf-8", errors="replace",
+               env=env)
 
 
 def origin_commits(*, repos, run=subprocess.run, say=None):
@@ -635,7 +647,7 @@ def origin_commits(*, repos, run=subprocess.run, say=None):
     say = say or _say
     out, hosts = [], {}
     for given in repos:
-        if not isinstance(given, str) or not given.strip():
+        if not isinstance(given, str) or not given.strip() or "\0" in given:
             raise RuntimeError(f"not a checkout path: {given!r}")
         path = os.path.realpath(os.path.expanduser(given))
         top = _git(path, "rev-parse", "--show-toplevel", "--is-shallow-repository", run=run)
@@ -684,22 +696,29 @@ def _same_rule(commit, row):
     return bool(number) and str(commit.get("rule") or "").endswith(f"(#{number.group(1)})")
 
 
-def _not_landing(commits, digest):
-    """The ``commits`` that land no ``digest`` row, each commit once: copies read through two checkouts of
-    one repository count once; each row (rows repeated by a retried add count once) takes at most one
-    commit of its repository, closest in time first, whatever the order of the rows or the commits; a
-    commit read through another name (a fork, a mirror) is dropped when a row took it under one name, and
-    listed once otherwise, under its GitHub name first, then the name that sorts first."""
-    sha = lambda c: str(c.get("url") or "").rsplit("/", 1)[-1]  # noqa: E731
+def _sha(commit):
+    """The commit's sha: the end of its page's URL, or the sha itself when it has no page."""
+    return str(commit.get("url") or "").rsplit("/", 1)[-1]
+
+
+def _once_per_checkout(commits):
+    """``commits`` with copies read through two checkouts of one repository (same name in any case, same
+    sha) kept once, in order."""
     unique, seen = [], set()
     for c in commits:
-        key = (str(c.get("repo")).lower(), sha(c))
+        key = (str(c.get("repo")).lower(), _sha(c))
         if key not in seen:
             seen.add(key)
             unique.append(c)
-    rows = {}
-    for row in digest:
-        rows.setdefault(json.dumps([row.get("url"), row.get("rule")], default=str), row)
+    return unique
+
+
+def _landings(unique, rows):
+    """The indexes in ``unique`` of the commits that land one of ``rows`` (a list): each row takes at most one
+    commit of its repository with its subject or its pull request number (:func:`_same_rule`), closest in time
+    first, whatever the order of the rows or the commits. The pairs are sorted once; within one repository
+    and one rule every row meets every commit, so the time is quadratic there (3,000 rows by 3,000 commits of
+    one rule: under a minute), linear across rules."""
     by_rule, by_number = {}, {}  # a row meets only the commits of its repository and its rule or number
     for j, c in enumerate(unique):
         if isinstance(c.get("repo"), str):
@@ -709,7 +728,7 @@ def _not_landing(commits, digest):
             if number:
                 by_number.setdefault((repo, number.group(1)), []).append((j, c, at))
     pairs = []
-    for i, r in enumerate(rows.values()):
+    for i, r in enumerate(rows):
         when, repo = _parse_time(r.get("at")), str(r.get("repo")).lower()
         number = _PR_NUMBER.search(str(r.get("pr") or ""))
         near = {j: (c, at) for j, c, at in by_rule.get((repo, json.dumps(r.get("rule"), default=str)), ())}
@@ -723,14 +742,33 @@ def _not_landing(commits, digest):
         if i not in taken_rows and j not in taken:
             taken_rows.add(i)
             taken.add(j)
-    landed, left = {sha(unique[j]) for j in taken}, {}
-    rank = lambda c: (not str(c.get("url")).startswith("https://github.com/"), str(c.get("repo")).lower(),  # noqa: E731
-                      str(c.get("repo")))
+    return taken
+
+
+def _github_first(commit):
+    """How :func:`_not_landing` ranks two names of one commit: its GitHub name first, then the name that sorts
+    first."""
+    return (not str(commit.get("url")).startswith("https://github.com/"), str(commit.get("repo")).lower(),
+            str(commit.get("repo")))
+
+
+def _not_landing(commits, digest):
+    """The ``commits`` that land no ``digest`` row, each commit once: copies read through two checkouts of
+    one repository count once (:func:`_once_per_checkout`); each row (rows repeated by a retried add count
+    once) takes at most one commit (:func:`_landings`); a commit read through another name (a fork, a mirror)
+    is dropped when a row took it under one name, and listed once otherwise (:func:`_github_first`)."""
+    unique = _once_per_checkout(commits)
+    rows = {}
+    for row in digest:
+        rows.setdefault(json.dumps([row.get("url"), row.get("rule")], default=str), row)
+    landed = {_sha(unique[j]) for j in _landings(unique, list(rows.values()))}
+    left = {}
     for j, c in enumerate(unique):
-        if j not in taken and sha(c) not in landed:
-            mine = left.get(sha(c))
-            if mine is None or rank(c) < rank(mine[1]):
-                left[sha(c)] = (mine[0] if mine else j, c)
+        if _sha(c) in landed:
+            continue
+        mine = left.get(_sha(c))
+        if mine is None or _github_first(c) < _github_first(mine[1]):
+            left[_sha(c)] = (mine[0] if mine else j, c)
     return [c for _, c in sorted(left.values(), key=lambda x: x[0])]
 
 
@@ -809,7 +847,7 @@ def cli(argv, *, settings=None, run=subprocess.run, stdout=sys.stdout):
         repos = settings["retire_repos"] if a.repos is None else a.repos
         try:
             rows = retirement_candidates(settings=settings, repos=repos, run=run)
-        except (RuntimeError, OSError, OverflowError, ValueError) as e:
+        except (RuntimeError, OSError, OverflowError) as e:
             sys.stderr.write(f"retire: {e}\n")
             return 2
         for row in rows:
