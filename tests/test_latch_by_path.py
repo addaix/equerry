@@ -695,3 +695,28 @@ def test_pruning_keeps_every_note_that_can_still_hold(tmp_path):
     _a_take_over(tmp_path / "other")
     assert not gone_at_empty_path.exists()
     assert all(n.exists() for n in (latch_kept, path_kept, older, damaged, before_kept))
+
+
+def test_a_dotdot_spellings_first_read_after_a_link_swap_is_held_by_the_desks_own_note(tmp_path):
+    strict = _desk(tmp_path / "f1", "off")
+    (strict / "sub").mkdir()
+    (tmp_path / "t").mkdir()
+    link = tmp_path / "t" / "desk"
+    link.symlink_to(strict, target_is_directory=True)
+    (tmp_path / "t" / "sub").mkdir()
+    desk_gate(link)  # read once: its note is at the key of t/desk, marked
+    looser = _desk(tmp_path / "f2")
+    link.unlink()
+    link.symlink_to(looser, target_is_directory=True)
+    with pytest.raises(GateError, match="looser"):
+        desk_gate(tmp_path / "t" / "sub" / ".." / "desk")  # the same path, first read through '..' (#133)
+
+
+def test_when_the_collapsed_path_cannot_be_compared_its_marked_note_holds(tmp_path, monkeypatch):
+    from equerry import consent
+
+    def unreadable(*args):
+        raise PermissionError("cannot stat")
+
+    monkeypatch.setattr(consent.os.path, "samefile", unreadable)
+    assert consent._reaches(str(tmp_path), tmp_path) is True
