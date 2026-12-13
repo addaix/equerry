@@ -1,7 +1,7 @@
 ---
 name: equerry-team-review
 description: "Review one team of the equerry organisation, when the brief shows it struggling or on request: read its roster, growth log and coverage log; find recurring gaps (the training queue), unused or harmful primitives and the false-coverage rate; prune what goes unused, re-run the still-needed check (G6) where there is doubt, apply the changes the calling session decides, and return a one-line summary for the brief. Use for 'review the <team> team', 'which primitives are unused', 'prune the team', 'what should the team learn next', 'we switched models', 'is the team still calibrated', or when the brief flags a team (rising false coverage, a candidate that keeps coming back, revised or rejected outcomes)."
-metadata: {equerry: {team: all, class: mechanic, origin: human, origin_ask: "docs/teams.md", version: "2", status: active}}
+metadata: {equerry: {team: all, class: mechanic, origin: human, origin_ask: "docs/teams.md", version: "3", status: active}}
 ---
 
 # equerry-team-review: what the team learned, what it never uses, what it gets wrong
@@ -27,7 +27,7 @@ A team that only grows becomes noise: an uncurated skill library degrades retrie
    Missing logs mean no asks: say so, review only the letter's cadence triggers, and stop.
 
    Also list every row of the letter's deliverables table whose `Trigger` is `on ask` or missing while its cadence promises a date: nothing runs it. Each is a finding ("weekly sweep: no trigger; create one or strike the cadence"). Sum the period's `cost` over both logs for the summary line: that is information for pacing, not a budget.
-2. **Find the training queue.** Group the period's `covered-with-gaps` lines by their `candidate` and by their `similar` ids; a candidate seen three times, or once on an ask the principal called important, is a training candidate. Also read `revised` and `rejected` outcome lines: each reason is a candidate.
+2. **Find the training queue.** Group the period's `covered-with-gaps` lines by their `candidate` and by their `similar` ids, leaving out candidates that start with `dispatch:` (a declined run is a consent answer, not a gap to train); a candidate seen three times, or once on an ask the principal called important, is a training candidate. Also read `revised` and `rejected` outcome lines: each reason is a candidate.
 3. **Find unused primitives.** Every active roster entry whose id appears in no `primitives_used` over the period is a retirement candidate (fleet tools included: remove a borrow nobody uses).
 4. **Compute the false-coverage rate** with the snippet in `equerry-team/references/team-files.md`. Compare with the last review. A rate above 0.1, or rising, is itself a finding: the team is judging coverage from its own sense of competence; tighten what counts as `covered` (a stricter evidence line for one dimension).
 5. **Run G6 (still needed) where there is doubt.** For a primitive suspected of harm, and for every primitive with eval cases after a model change, re-run its cases on the model the leads now use, with and without the primitive (the G4 harness in `equerry-team/references/gate.md`), with the domain skill's seed set (`equerry-<team>/references/evals.json`) as the baseline. Passing without it: retire (the model learned it). Worse than without it: quarantine now (`equerry-team/references/gate.md`, "Pruning and quarantine"). No eval cases: say so; having the checker write three is a candidate change.
