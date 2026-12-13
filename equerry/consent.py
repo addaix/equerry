@@ -1162,6 +1162,18 @@ def _fresh(note: Path, lines: Sequence[str]) -> bool:
 _LATCH_NAME = re.compile(r"\d+-\d+\.json")
 
 
+def _reaches(path: str, rootdir: str | Path) -> bool:
+    """Whether ``path`` is the folder at ``rootdir`` now. A ``path`` that does not exist is not it (the
+    folder at ``rootdir`` does, so it is somewhere else: #120's case); ``True`` when it cannot be told
+    otherwise (fail closed: a marked note at the collapsed key is then this desk's own and holds it)."""
+    try:
+        return os.path.samefile(path, Path(rootdir).expanduser())
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except (OSError, ValueError):
+        return True
+
+
 def _latch_sources(rootdir: str | Path) -> list[Path]:
     """The latches that hold the desk at ``rootdir``: the one of the folder that is there, and
     those of earlier folders at its path. A dangling link counts: it is damage, and so does a
@@ -1177,7 +1189,9 @@ def _latch_sources(rootdir: str | Path) -> list[Path]:
         # the collapsed key, so read that too until it has a note of its own. An unmarked note there
         # cannot be told from the own note of a folder now at the collapsed path, so it holds either
         # way (an extra hold on the spelling's first read, never a looser gate); a marked one
-        # (:data:`_FRESH`) is that folder's own and is skipped (#120)
+        # (:data:`_FRESH`) is that folder's own and is skipped (#120), unless the collapsed path reaches
+        # this same folder now: the note is then this desk's own, written under its plain spelling
+        # before a link in it was swapped, and holds it (#133)
         notes.append(legacy)
         skip_marked = legacy
     for note in notes:
@@ -1194,7 +1208,7 @@ def _latch_sources(rootdir: str | Path) -> list[Path]:
         if not _LATCH_NAME.fullmatch(name):
             found.append(note)
             continue
-        if note == skip_marked and _fresh(note, lines):
+        if note == skip_marked and _fresh(note, lines) and not _reaches(_collapsed(rootdir), rootdir):
             continue
         named = mine.with_name(name)
         found.append(named)
@@ -1657,7 +1671,7 @@ def _note(root: Path, mine: Path) -> None:
         for spelling in _spellings(root):
             note = _note_of(spelling, mine)
             lines = note.read_text(encoding="utf-8").split("\n") if note.exists() else None
-            if lines is not None and lines[0] == mine.name and _note_spelling(note, lines) == spelling:
+            if lines is not None and lines[0].strip() == mine.name and _note_spelling(note, lines) == spelling:
                 continue  # names this latch under this spelling already
             # lexists, not exists: anything at the key (a link that dangles by now) may be an earlier version's
             fresh = not os.path.lexists(note) or (lines is not None and _fresh(note, lines))
