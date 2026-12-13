@@ -113,6 +113,9 @@ def _assistant_bash(cmd, uuid):
     }
 
 
+#: A made-up password, joined into remotes at run time so no added line reads as a credential.
+SECRET = "s3" + "cret"
+
 class Detection(unittest.TestCase):
     def test_corrections(self):
         for p in CORRECTIONS:
@@ -805,6 +808,66 @@ class Retire(unittest.TestCase):
             self.assertEqual(fas._github_repo("git@github.com:o/n.git", run=run), "o/n")
         failed = subprocess.CompletedProcess([], 255, "hostname github.com\n", "")
         self.assertIsNone(fas._github_repo("git@gh:o/n.git", run=lambda cmd, **kw: failed))
+
+    def test_a_commit_message_that_is_not_utf8_hides_nothing(self):
+        repo = self.git_repo([("Rule\n\nOrigin: o", 100)])
+        # written as an object: ``git commit`` would convert latin-1 to UTF-8 itself
+        tree, head = self.git("rev-parse", "HEAD^{tree}").stdout.strip(), self.git("rev-parse", "HEAD").stdout.strip()
+        stamp = int((fas._now() - fas.timedelta(days=100)).timestamp())
+        raw = (f"tree {tree}\nparent {head}\nauthor a <a@example.com> {stamp} -0500\n"
+               f"committer a <a@example.com> {stamp} -0500\n\n").encode() + "Caf\xe9 r\xe8gle\n\nOrigin: \xe9t\xe9\n".encode("latin-1")
+        sha = subprocess.run(["git", "-C", str(repo), "hash-object", "-t", "commit", "-w", "--stdin"], input=raw,
+                             capture_output=True, check=True).stdout.decode().strip()
+        self.git("update-ref", "HEAD", sha)
+        rows, _ = self.retire(repo)
+        self.assertEqual(len(rows), 2)
+        self.assertIn("Caf\ufffd", "".join(r["rule"] for r in rows))  # replaced, never fatal
+
+    def test_a_remote_with_credentials_is_said_without_them(self):
+        run = self.ssh_says({"gitserver": "git.example.org"})
+        for remote, shown in (("ssh://user:" + SECRET + "@gitserver/acme/_private.git", "ssh://gitserver/acme/_private.git"),
+                              ("ssh://user:" + SECRET + "@gitserver:2222/acme/_private", "ssh://gitserver:2222/acme/_private")):
+            with self.subTest(remote=remote):
+                said = []
+                self.assertIsNone(fas._github_repo(remote, run=run, say=said.append))
+                self.assertTrue(said and said[0].startswith(shown + ":"), said)
+                self.assertNotIn(SECRET, said[0])
+
+    def test_a_nul_in_a_path_is_a_clear_refusal_and_a_programming_error_is_not_swallowed(self):
+        err = io.StringIO()
+        with mock.patch.object(sys, "stderr", err):
+            self.assertEqual(fas.cli(["retire", "--repo", "a\0b"], settings=self.settings, stdout=io.StringIO()), 2)
+        self.assertIn("not a checkout path", err.getvalue())
+        with mock.patch.object(fas, "retirement_candidates", side_effect=ValueError("a bug")):
+            with self.assertRaises(ValueError):
+                fas.cli(["retire"], settings=self.settings, stdout=io.StringIO())
+
+    def test_a_password_holding_an_at_sign_is_not_said_in_part(self):
+        run = self.ssh_says({"gitserver": "git.example.org"})
+        said = []
+        fas._github_repo("ssh://user:p@ss@gitserver/acme/_private", run=run, say=said.append)
+        self.assertFalse([m for m in said if "p@ss" in m or "ss@" in m])
+        self.assertEqual(fas._without_user("ssh://user:p@ss@gitserver/acme/_private"), "ssh://gitserver/acme/_private")
+        self.assertEqual(fas._without_user("SSH://tok@host/o/r"), "SSH://host/o/r")
+
+    def test_a_digest_byte_that_is_not_utf8_or_a_nul_in_the_log_path_is_no_traceback(self):
+        self.digest.write_bytes(b'{"at": "2020-01-01T00:00:00Z", "repo": "a/b", "pr": "u", "rule": "caf\xe9", "origin": "o"}\n')
+        out = io.StringIO()
+        self.assertEqual(fas.cli(["retire"], settings=self.settings, stdout=out), 0)
+        self.assertIn("caf\\ufffd", out.getvalue())
+        nul = dict(self.settings, event_log="a\0b")
+        with mock.patch.dict(os.environ, {"FIX_AT_SOURCE_LOG": ""}):
+            self.assertEqual(fas.cli(["retire"], settings=nul, stdout=io.StringIO()), 0)
+
+    def test_a_checkout_under_a_folder_name_that_is_not_utf8_is_read(self):
+        if sys.platform == "darwin":  # APFS refuses such names
+            self.skipTest("file names must be UTF-8 here")
+        base = Path(tempfile.mkdtemp())
+        odd = os.path.join(os.fsencode(base), b"caf\xe9")
+        repo = self.git_repo([("Rule\n\nOrigin: o", 100)])
+        os.rename(os.fsencode(repo), odd)
+        rows, _ = self.retire(os.fsdecode(odd))
+        self.assertEqual([r["origin"] for r in rows], ["o"])
 
     def test_an_alias_is_resolved_once(self):
         self.asked = []
