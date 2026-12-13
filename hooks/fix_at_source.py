@@ -457,7 +457,7 @@ def digest_rows(*, settings, days=None):
         return []
     since = _now() - timedelta(days=days) if days is not None else None
     rows = []
-    for line in path.read_text(encoding="utf-8").splitlines():
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
         try:
             row = json.loads(line)
         except ValueError:
@@ -509,7 +509,7 @@ def _events(*, settings):
     """The event log's rows (malformed lines skipped); none when it is missing."""
     try:
         text = _log_file(settings).read_text(encoding="utf-8", errors="replace")
-    except OSError:
+    except (OSError, ValueError):  # missing, unreadable, or a path holding a NUL: no log to read
         return []
     rows = []
     for line in text.splitlines():
@@ -574,7 +574,7 @@ def _ssh_hostname(host, *, run):
     return ""
 
 
-_URL_USER = re.compile(r"^((?:[a-z][a-z0-9+.-]*://)?)[^@/\s]*@")
+_URL_USER = re.compile(r"(?i)^((?:[a-z][a-z0-9+.-]*://)?)[^/\s]*@")
 
 
 def _without_user(url):
@@ -602,7 +602,7 @@ def _github_repo(url, *, run, hosts=None, say=None):
     if hosts[host] in _GITHUB_HOSTS:
         return found.group(3)
     if say and hosts[host] != host.lower():  # an alias, or ssh failed: a plain other host is not worth a line
-        say(f"{_without_user(url)}: ssh host {host} is not GitHub's ({hosts[host] or 'ssh -G did not say'}), "
+        say(f"{_without_user(url)}: ssh host {host.rsplit('@', 1)[-1]} is not GitHub's ({hosts[host] or 'ssh -G did not say'}), "
             "so its commits match no row")
     return None
 
@@ -628,11 +628,11 @@ def _say(message):
     sys.stderr.write(f"retire: {message}\n")
 
 
-def _git(path, *args, run):
+def _git(path, *args, run, errors="replace"):
     """``git -C path args`` with no inherited ``GIT_*`` setting, so ``path`` alone says which repository; its
     output read as UTF-8, a byte that is not (a commit message in latin-1) replaced rather than fatal."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    return run(["git", "-C", path, *args], capture_output=True, text=True, encoding="utf-8", errors="replace",
+    return run(["git", "-C", path, *args], capture_output=True, text=True, encoding="utf-8", errors=errors,
                env=env)
 
 
@@ -650,7 +650,7 @@ def origin_commits(*, repos, run=subprocess.run, say=None):
         if not isinstance(given, str) or not given.strip() or "\0" in given:
             raise RuntimeError(f"not a checkout path: {given!r}")
         path = os.path.realpath(os.path.expanduser(given))
-        top = _git(path, "rev-parse", "--show-toplevel", "--is-shallow-repository", run=run)
+        top = _git(path, "rev-parse", "--show-toplevel", "--is-shallow-repository", run=run, errors="surrogateescape")
         lines = [x for x in (top.stdout or "").split("\n") if x]
         if top.returncode != 0 or len(lines) != 2 or os.path.realpath(lines[0]) != path:
             raise RuntimeError(f"{given}: not the top folder of a git checkout"

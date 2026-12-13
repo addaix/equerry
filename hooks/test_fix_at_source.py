@@ -839,6 +839,33 @@ class Retire(unittest.TestCase):
             with self.assertRaises(ValueError):
                 fas.cli(["retire"], settings=self.settings, stdout=io.StringIO())
 
+    def test_a_password_holding_an_at_sign_is_not_said_in_part(self):
+        run = self.ssh_says({"gitserver": "git.example.org"})
+        said = []
+        fas._github_repo("ssh://user:p@ss@gitserver/acme/_private", run=run, say=said.append)
+        self.assertFalse([m for m in said if "p@ss" in m or "ss@" in m])
+        self.assertEqual(fas._without_user("ssh://user:p@ss@gitserver/acme/_private"), "ssh://gitserver/acme/_private")
+        self.assertEqual(fas._without_user("SSH://tok@host/o/r"), "SSH://host/o/r")
+
+    def test_a_digest_byte_that_is_not_utf8_or_a_nul_in_the_log_path_is_no_traceback(self):
+        self.digest.write_bytes(b'{"at": "2020-01-01T00:00:00Z", "repo": "a/b", "pr": "u", "rule": "caf\xe9", "origin": "o"}\n')
+        out = io.StringIO()
+        self.assertEqual(fas.cli(["retire"], settings=self.settings, stdout=out), 0)
+        self.assertIn("caf\\ufffd", out.getvalue())
+        nul = dict(self.settings, event_log="a\0b")
+        with mock.patch.dict(os.environ, {"FIX_AT_SOURCE_LOG": ""}):
+            self.assertEqual(fas.cli(["retire"], settings=nul, stdout=io.StringIO()), 0)
+
+    def test_a_checkout_under_a_folder_name_that_is_not_utf8_is_read(self):
+        if sys.platform == "darwin":  # APFS refuses such names
+            self.skipTest("file names must be UTF-8 here")
+        base = Path(tempfile.mkdtemp())
+        odd = os.path.join(os.fsencode(base), b"caf\xe9")
+        repo = self.git_repo([("Rule\n\nOrigin: o", 100)])
+        os.rename(os.fsencode(repo), odd)
+        rows, _ = self.retire(os.fsdecode(odd))
+        self.assertEqual([r["origin"] for r in rows], ["o"])
+
     def test_an_alias_is_resolved_once(self):
         self.asked = []
         run = self.ssh_says({"github-work": "github.com"})
