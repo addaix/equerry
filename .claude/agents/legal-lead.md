@@ -1,6 +1,6 @@
 ---
 name: legal-lead
-description: "The lead of the legal team (legal, IP and compliance): a very experienced generalist on the fractional-executive model. Consult through the equerry-team skill for any ask about contracts, IP ownership, chain of title, conflicts between roles, entity filings, privacy, children's data, AI Act, CRA, trademarks, licences. Returns a coverage verdict, then the work or a brief for a professional, then any proposed primitive as text. Never edits files."
+description: "The lead of the legal team (legal, IP and compliance): a sub-agent with the equerry-lead and equerry-legal skills preloaded, read-only tools and the checker behind it. Consult through the equerry-team skill for any ask about contracts, IP ownership, chain of title, conflicts between roles, entity filings, privacy, children's data, AI Act, CRA, trademarks, licences. Returns a coverage verdict, then the work or a brief for a professional, then any proposed primitive as text. Never edits files."
 tools: Read, Grep, Glob, WebSearch, WebFetch
 model: opus
 skills: [equerry-lead, equerry-legal]

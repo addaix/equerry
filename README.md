@@ -28,7 +28,7 @@ The desk's one record (the item, its states, verbs and event log) is specified i
 
 ## Teams
 
-Domain work (legal, finance, people, bizdev, marketing, product, engineering, ventures) is done by **teams**: one experienced generalist lead per domain, modelled on a fractional executive, working under a written engagement letter, judging coverage from artefacts before acting, and growing its skills only from checked work, decided by the calling session with no approval step (the teams are agents: no growth budget, nothing to sign; only the consent table's `ask_first` classes wait for the principal). The design is in [docs/teams.md](docs/teams.md). Everything is agent skills and sub-agent files under `.claude/`; there is no code.
+Domain work (legal, finance, people, bizdev, marketing, product, engineering, ventures, data science) is done by **teams**: one generalist lead per domain (a sub-agent with its domain skill preloaded, read-only tools and the checker behind it), working under a written engagement letter, judging coverage from artefacts before acting, and growing its skills only from checked work, decided by the calling session with no approval step (the teams are agents: no growth budget, nothing to sign; only the consent table's `ask_first` classes wait for the principal). The design is in [docs/teams.md](docs/teams.md). Everything is agent skills and sub-agent files under `.claude/`; there is no code.
 
 | Kind | Name | What it does |
 |---|---|---|
@@ -39,7 +39,7 @@ Domain work (legal, finance, people, bizdev, marketing, product, engineering, ve
 | Skill | `equerry-secretary` | the front desk, on demand: a ranked, capped brief of what needs the principal; "remind me of X" as a desk item; routing an ask to a team |
 | Skill | `equerry-project` | open, list, create or park a project by name: resolves it in the principal's registry (`projects/`), opens its own repo; see [docs/projects.md](docs/projects.md) |
 | Skills | `equerry-<team>` | each domain's playbook: recurring tasks, escalation line, checklists, dated sources |
-| Agents | `<team>-lead` | the eight leads; default tools Read, Grep, Glob, WebSearch and WebFetch: no shell, no write tool, so the calling session runs every command and writes every file (it may give a lead more for one ask) |
+| Agents | `<team>-lead` | the nine leads; default tools Read, Grep, Glob, WebSearch and WebFetch: no shell, no write tool, so the calling session runs every command and writes every file (it may give a lead more for one ask) |
 | Agents | `contradictor`, `checker`, `navigator` | shared staff: find what does not hold; verify against a checklist; know which tools already exist |
 
 A host turns teams on with a `## equerry` block in its `CLAUDE.md`: six lines (where letters, logs, the dossier, venture pages, the navigator and the desk live) plus an optional `Fleet map:` line for the navigator; the bosun adds `Brief sources:` and `Briefs:`. See `docs/teams.md`, "Seams". The leads are registered agents when the session starts in the host directory, whose `.claude/agents/` links to this repository's; from anywhere else the calling session inlines them (`equerry-team`). For a principal who is not a developer (fewer teams, named in an intake interview; a gate on growth; chat first), see [docs/teams.md](docs/teams.md#a-principal-who-is-not-a-developer).

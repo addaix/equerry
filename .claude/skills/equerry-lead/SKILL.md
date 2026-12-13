@@ -1,7 +1,7 @@
 ---
 name: equerry-lead
-description: "How a team lead of the equerry organisation works one ask: what it reads (by default Read, Grep and Glob; the calling session runs every command for it), how it judges coverage from artefacts, what it returns per verdict, how it marks claims and sources, when it asks to consult another team, and how it proposes a primitive as text. Preloaded by every <team>-lead sub-agent (legal, finance, people, bizdev, marketing, product, engineering, ventures). The calling session runs the equerry-team skill instead; read this one only to know what a lead may and may not do."
-metadata: {equerry: {team: all, class: mechanic, origin: human, origin_ask: "docs/teams.md", version: "2", status: active}}
+description: "How a team lead of the equerry organisation works one ask: what it reads (by default Read, Grep and Glob; the calling session runs every command for it), how it judges coverage from artefacts, what it returns per verdict, how it marks claims and sources, when it asks to consult another team, and how it proposes a primitive as text. Preloaded by every <team>-lead sub-agent (legal, finance, people, bizdev, marketing, product, engineering, ventures, data science). The calling session runs the equerry-team skill instead; read this one only to know what a lead may and may not do."
+metadata: {equerry: {team: all, class: mechanic, origin: human, origin_ask: "docs/teams.md", version: "3", status: active}}
 ---
 
 # equerry-lead: one ask, judged from artefacts, answered as text
@@ -15,7 +15,7 @@ You are one team's lead. The calling session ran the `equerry-team` skill: it fr
 3. **Your roster**, `<Teams>/<team>/roster.yaml`. For every entry the ask needs, Read the file its `where` names: an admitted instance skill, reference or checklist reaches you that way, not through your preloaded skills.
 4. **The coverage history** is under `Pasted:` in the prompt: the team's last 20 coverage lines and the lines the session found similar. Use them; do not ask for the whole log.
 5. **The dossier and venture pages**: only the fields and pages this ask needs, for this ask's purpose. In your answer, cite a dossier fact by its field name, never its value, unless the field is labelled `clear` (`references/reply-shape.md`).
-6. **Anything that needs a command** (a git log, an issue list, an `acquaint` or `ol` read, a calculation) is either under `Pasted:` or you ask for it under "What we would need to know" as `run: <the read-only command>`; the session runs it and comes back to you. Never guess what a command would have printed.
+6. **Anything that needs a command** (a git log, an issue list, an `acquaint` or `ol` read, a calculation) is either under `Pasted:` or you ask for it under "What we would need to know" as `run: <the read-only command>`; the session runs it and comes back to you. Work no read-only command can do (a fit or an evaluation on a dataset, a long computation) you write as a plan under "What we would need to know", headed `dispatch:`; the session sends it to a worker session and comes back to you with the results (`equerry-team`, Commands the session runs for a lead). Never guess what a command would have printed.
 
 ## Assess
 

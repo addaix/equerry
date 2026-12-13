@@ -1,12 +1,13 @@
 # The team's files: roster, growth log, coverage log, primitive frontmatter
 
-Three records per team. The roster is design and lives with the letter; the two logs are data and live under the records root (`Team records:` in the instance block). All three are plain files the principal can read and edit; only the calling session writes them, never a lead.
+Three records per team. The roster is design and lives with the letter; the two logs are data and live under the records root (`Team records:` in the instance block). All three are plain files the principal can read and edit; only the calling session writes them, never a lead. The `work/` row below is not a record: it is the folder a dispatched worker writes, the one writer besides the calling session.
 
 | File | Where | Written | One entry per |
 |---|---|---|---|
 | `roster.yaml` | `<Teams>/<team>/roster.yaml` | edited in place by the distil and review steps | primitive the team uses, its own or borrowed |
 | `growth.jsonl` | `<Team records>/<team>/growth.jsonl` | append-only | train, hire, retire, merge, quarantine or tool change; the brief lists every line since the last brief |
 | `coverage.jsonl` | `<Team records>/<team>/coverage.jsonl` | append-only | ask, plus one outcome line when the principal reacts |
+| `work/<ask id>/` | `<Team records>/<team>/work/<ask id>/` | by the worker a dispatch sent (`equerry-team`, "Work a lead plans but no read can do") | dispatched run: its plan (framing note), scripts, split definitions, metrics and drift; never row-level personal or client data, nor weights derived from it (a pointer instead) |
 
 The log files are created by their first append, never pre-created. A missing file means "no entries yet".
 
@@ -67,7 +68,7 @@ One line per ask, written by the calling session at step 10 (when the verdict, t
 | `authority` | the letter's right that applied (may decide, recommends, agree, never) and whether the escalation line was crossed |
 | `primitives_used` | list of roster ids |
 | `similar` | the coverage ids of earlier similar asks, as the lead confirmed them; `[]` if none |
-| `candidate` | for every `covered-with-gaps` (whether the lead judged it so or the session chose not to grow at step 4), what would have closed the gap, one line, from the lead's `Candidate` line; otherwise `null` |
+| `candidate` | for every `covered-with-gaps` (whether the lead judged it so or the session chose not to grow at step 4), what would have closed the gap, one line, from the lead's `Candidate` line; for a dispatch the principal declined, `dispatch: <the plan, one line>`; otherwise `null` |
 | `cost` | `{"agent_calls": <n>, "tokens": <n or null>}` spent on this ask; the brief sums the week's lines for token pacing (there is no budget) |
 
 ```json

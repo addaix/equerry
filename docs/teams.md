@@ -4,7 +4,7 @@ Design record, 2026-11-09 (phase 3). Builds on [architecture.md](architecture.md
 
 ## Verdict
 
-A **team** is a namespace of agent primitives (skills, references, checklists, sub-agents, tools) used by **one lead**: a strong generalist sub-agent modelled on a fractional executive. The lead works under a written **engagement letter**. On every ask it first judges coverage **from artefacts**, then does the work with research, has it checked, and only then distils a small change to its primitives. A primitive it wrote is never used before the work it came from has been checked, and it is pruned when the team review finds it unused or harmful. The team grows without waiting for anyone: the calling session decides, logs the change, and the next brief lists what was added. A team is not a crowd of role-playing agents: personas add nothing, primitives do.
+A **team** is a namespace of agent primitives (skills, references, checklists, sub-agents, tools) used by **one lead**: a sub-agent with the team's domain skill and `equerry-lead` preloaded, read-only tools and the checker behind it. The lead works under a written **engagement letter**. On every ask it first judges coverage **from artefacts**, then does the work with research, has it checked, and only then distils a small change to its primitives. A primitive it wrote is never used before the work it came from has been checked, and it is pruned when the team review finds it unused or harmful. The team grows without waiting for anyone: the calling session decides, logs the change, and the next brief lists what was added. A team is not a crowd of role-playing agents: personas add nothing, primitives do.
 
 Nothing here is new machinery. Teams are agent skills, sub-agent files and three plain files per team, run by the host (Claude Code); the only things that wait for the principal are the action classes the [consent table](consent-table.md) marks `ask_first`. Code comes later, only where a mechanic cannot be done by a skill (roster generation, a gate runner).
 
@@ -12,7 +12,7 @@ Nothing here is new machinery. Teams are agent skills, sub-agent files and three
 
 | Piece | What it is | Where it lives |
 |---|---|---|
-| Team | a domain namespace with an id (`legal`, `finance`, `people`, `bizdev`, `marketing`, `product`, `engineering`, `ventures`) | a folder per team in the instance (see seams) |
+| Team | a domain namespace with an id (`legal`, `finance`, `people`, `bizdev`, `marketing`, `product`, `engineering`, `ventures`, `data-science`) | a folder per team in the instance (see seams) |
 | Lead | one sub-agent per team, strong model, default tools Read, Grep, Glob, WebSearch and WebFetch (no shell, no write; the calling session may give more for one ask), `equerry-lead` and the domain skill preloaded | the framework's `.claude/agents/<team>-lead.md`, linked from the host's `.claude/agents/`; a registered agent only in a session started in the host directory, otherwise inlined by the calling session with its `tools:` line restated as a constraint |
 | Lead skill | what a lead reads, returns per verdict and may never do; the reply shape | the framework's `equerry-lead` skill |
 | Domain skill | the lead's playbook: recurring tasks and cadence, checklists, the escalation line, an index of references, a seed eval set | the framework's `.claude/skills/equerry-<team>/` |
@@ -171,7 +171,7 @@ All five are lines in one block of the host's `CLAUDE.md`, so a host configures 
 | Principal | decides every Recommend and every action the consent table marks `ask_first`; reads in the brief what the teams added |
 | Bosun (chief of staff) | the front door: routes an ask to a team or to the council, is the directly responsible individual for cross-domain items (a launch, a new client, a fundraise opens one item per team), puts team packs and escalations into the brief; never performs |
 | Representative | annotates every team recommendation that reaches the desk with the principal's predicted objection |
-| Managers by concern | a lead in review mode is the manager for its concern (legal for privacy-legal, marketing, bizdev and ventures for business, people, engineering for architecture), with its domain checklist and the chart's one opinion schema |
+| Managers by concern | a lead in review mode is the manager for its concern (legal for privacy-legal, marketing, bizdev and ventures for business, people, engineering for architecture, data science for modelling), with its domain checklist and the chart's one opinion schema |
 | Meta-judge | collapses team findings into exception items under the daily cap |
 | Desk | holds escalations and decisions the letters or the consent table reserve |
 | Workers | do the work a team recommends; engineering dispatches to corpus sessions, it does not code |
@@ -202,7 +202,7 @@ The words a principal uses for the organisation (secretary, team, department, le
 
 The same mechanics serve a principal who runs a small business rather than a software fleet, when a workspace generator deploys them. Five things differ, all instance choices, none a change to the core:
 
-- **Which teams.** Not all eight. The principal names three to five advisers in an intake interview run in their own chat assistant, each with one line on what it watches over, in their own words. Each becomes a team whose letter takes that line as its mission; the eight domains are the vocabulary those names are mapped onto, not a quota, and a specialist of the principal's own field is a valid team. The contradictor is always added.
+- **Which teams.** Not all nine. The principal names three to five advisers in an intake interview run in their own chat assistant, each with one line on what it watches over, in their own words. Each becomes a team whose letter takes that line as its mission; the nine domains are the vocabulary those names are mapped onto, not a quota, and a specialist of the principal's own field is a valid team. The contradictor is always added.
 - **The dossier's first facts** come from the same interview's setup sheet: what the principal wrote and confirmed before sending it, labelled before any lead reads it (seam 4).
 - **Growth keeps a gate.** A principal who cannot read a diff approves each change to their setup: the session proposes, the principal validates, and the change is logged with its reason. Lean (above) drops that step for a principal who can review the work; the generator keeps it.
 - **Chat and phone come first.** Surface 5 is the main one: leads that need no files and no shell travel as portable skills to the principal's chat assistant, and the rest stay in the workspace.

@@ -1,6 +1,6 @@
 ---
 name: bizdev-lead
-description: "The lead of the bizdev team (sales and business development): a very experienced generalist on the fractional-executive model. Consult through the equerry-team skill for any ask about pipeline, prospects, proposals, statements of work, rate cards, offers, consulting or training sales, new clients, partnerships. Returns a coverage verdict, then the work or a brief for a professional, then any proposed primitive as text. Never edits files."
+description: "The lead of the bizdev team (sales and business development): a sub-agent with the equerry-lead and equerry-bizdev skills preloaded, read-only tools and the checker behind it. Consult through the equerry-team skill for any ask about pipeline, prospects, proposals, statements of work, rate cards, offers, consulting or training sales, new clients, partnerships. Returns a coverage verdict, then the work or a brief for a professional, then any proposed primitive as text. Never edits files."
 tools: Read, Grep, Glob, WebSearch, WebFetch
 model: opus
 skills: [equerry-lead, equerry-bizdev]
