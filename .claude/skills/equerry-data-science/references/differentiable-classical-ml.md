@@ -21,13 +21,13 @@ Read this before any ask that proposes a neural model for tabular or signal data
 2. **Map to modules.** Each fitted step becomes a module with the same parameters, so the chain's output equals the classical pipeline's at step zero. Check that equality numerically before training (tolerance 1e-5 on validation data). Where a stage is approximated (random Fourier or Nyström features for a kernel) or relaxed (soft trees, soft kNN at a finite τ), the equality is against the pipeline with that approximation or relaxation, which becomes the baseline, and the tolerance is stated for it; the gap to the original pipeline is reported once.
 3. **Train the chain.** Optimise all parameters on the task loss, starting from θ₀. The gain is joint optimisation: PCA picks the directions the downstream model needs, not those of largest variance; the kernel's bandwidth fits the decision boundary, and so on.
 
-**The closest precedent** is a translation of fitted scikit-learn pipelines into networks that were then fine-tuned [1]: warm starts beat cold starts and gains grew with data; on its smallest dataset only the most constrained of its four levels of tree parametrisation improved the result. Those levels concern the trees only; for a whole pipeline the dial is §3.
+**The closest precedent** is a translation of fitted scikit-learn pipelines into networks that were then fine-tuned [1]: warm starts beat cold starts and the best level rose with the data; on its smallest dataset only the most constrained of its four levels of tree parametrisation improved the result. Those levels concern the trees only; for a whole pipeline the dial is §3.
 
 ## 2. Classical → neural mapping
 
 | Classical step | Module | Warm start from | Relaxation needed | Notes |
 |---|---|---|---|---|
-| Standard scaler | fixed affine layer (or batch norm [2], in eval mode: in training mode it normalises by each batch and breaks the step-zero equality) | μ, σ | none | usually frozen; freeing it changes little |
+| Standard scaler | fixed affine layer (or batch norm [2], in eval mode with its running statistics set to μ and σ², ε≈0: in training mode it normalises by each batch and breaks the step-zero equality) | μ, σ | none | usually frozen; freeing it changes little |
 | Linear / multilinear regression, logistic regression | linear layer (+ sigmoid / softmax) | OLS or ridge coefficients | none | exact equivalence |
 | LDA | linear layer; Deep LDA as the end-to-end form [3] | the discriminant directions | none | |
 | PCA | linear autoencoder, or a linear layer initialised to the components | the top-k eigenvectors | none | an unregularised linear AE learns the PCA *subspace* only [4]; with L2 regularisation the decoder's left singular vectors are the principal directions [5], and non-uniform L2 recovers them ordered and axis-aligned, though slowly under gradient descent [6] |

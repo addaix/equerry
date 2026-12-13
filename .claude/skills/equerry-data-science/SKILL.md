@@ -20,7 +20,7 @@ Fitting and comparing is cheap for agents: several pipelines can be run against 
 
 ## Who runs what, and where it is written
 
-The lead has no shell. A quick calculation is run by the calling session; a fit, a fine-tune or an evaluation on a dataset is run by a worker session with a shell, sent through the host's dispatch skill with the experiment plan as its brief. Each experiment has one folder (by default `<Team records>/data-science/work/<ask id>/`, never inside a code repository), holding the framing note, the split definition, the baseline score, the results with their intervals and the drift per block. The worker writes there; the `checker` and later sessions read there, since nothing else survives the session.
+The lead has no shell. A quick calculation is run by the calling session; a fit, a fine-tune or an evaluation on a dataset is run by a worker session with a shell, sent through the host's dispatch skill with the experiment plan as its brief. Each experiment has one folder (by default `<Team records>/data-science/work/<ask id>/`, never inside a code repository, and holding no row-level personal or client data, only a pointer to it), holding the framing note, the split definition, the baseline score, the results with their intervals and the drift per block. The worker writes there; the `checker` and later sessions read there, since nothing else survives the session.
 
 ## Recurring work (all on ask; no cadence)
 

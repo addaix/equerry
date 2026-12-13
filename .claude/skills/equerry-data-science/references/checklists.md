@@ -6,7 +6,7 @@ Each checklist is something the `checker` sub-agent can verify a deliverable aga
 
 - [ ] **Decision**: the decision the model serves, and what changes if it is right or wrong.
 - [ ] **Target and unit**: what is predicted, for which unit (a row, a user, a session, a time step), at which moment, with which information available then.
-- [ ] **Metric**: one primary metric that matches the decision's costs, plus its interval, computed by script: a bootstrap of the test rows, or nested cross-validation (the spread of plain repeated cross-validation understates the uncertainty [5]).
+- [ ] **Metric**: one primary metric that matches the decision's costs, plus its interval, computed by script: a bootstrap of the test rows, or nested cross-validation (the naive cross-validation interval covers less than stated [5]).
 - [ ] **Splits written before the first fit**: train, validation, test; grouped or time-ordered when rows are not independent; the test set touched once [1].
 - [ ] **Leakage listed**: features computed after the prediction moment, duplicates across splits, preprocessing fitted on all data (fit every transform inside the pipeline, on training folds only [2]).
 - [ ] **Baseline**: a trivial one (majority, mean, last value) and a classical one (linear or tree ensemble), on the same splits.
@@ -20,7 +20,7 @@ Each checklist is something the `checker` sub-agent can verify a deliverable aga
 1. **Question before model.** The decision and target are stated before the method.
 2. **Baseline present.** A classical baseline on the same splits; the challenger's gain is the paired difference on the same test rows (a paired bootstrap, or the corrected resampled t-test over repeated splits [6]) and its interval excludes zero, never two separate intervals compared.
 3. **No leakage.** Transforms fitted inside cross-validation; no future information; no duplicates across splits.
-4. **Uncertainty reported.** Every headline number has an interval or a spread over seeds and splits.
+4. **Uncertainty reported.** Every headline number has an interval (a bootstrap of the test rows, or nested cross-validation); a spread over seeds is not one.
 5. **Held-out, once.** The test set was not used to choose anything.
 6. **Classical start considered.** A neural model trained from scratch on data a classical pipeline already fits is a finding: "no classical baseline and no warm start" (`differentiable-classical-ml.md` §4).
 7. **Interpretability kept or declared.** What each part of the model means is stated, or the loss of it is declared and justified.
@@ -33,7 +33,7 @@ After `differentiable-classical-ml.md` §1 to §4.
 
 - [ ] **Classical fit first**: each stage fitted classically; its test score recorded as the baseline.
 - [ ] **Mapping per stage**: the module, the warm start, frozen or free, and the relaxation and its temperature where one is needed (mapping table, §2).
-- [ ] **Step-zero equality**: the module chain reproduces the classical pipeline's held-out outputs within a stated tolerance before any training.
+- [ ] **Step-zero equality**: before any training, the module chain reproduces the classical pipeline, or its stated approximation or relaxation (the gap to the original reported), on validation data, within a stated tolerance.
 - [ ] **Pull towards the start**: λ for ‖θ − θ₀‖² per free block, or a stated reason for none {30}.
 - [ ] **Staged unfreezing**: the order in which blocks are freed and their learning rates.
 - [ ] **Tuned on validation, scored on test once**: early stopping, λ, τ and the unfreezing order are chosen on the validation split, never on the training loss (warm starts can generalise worse {37}) and never on the test set, which gives the final score once.

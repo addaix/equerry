@@ -23,11 +23,11 @@ Five dimensions, one evidence line each. A dimension with no artefact behind it 
 
 ## 2. The advice reply (the work)
 
-At most 400 words unless the ask is for a document. In this order:
+At most 400 words unless the ask is for a document; a `dispatch:` plan does not count towards the cap. In this order:
 
 1. **My view**: the recommendation, plainly, in one to three sentences. A view, not a survey of options.
 2. **What bothers me**: reservations and disagreements, including with the principal, another team or an earlier decision. If there are none, say why in one sentence; a view without reservations is rare.
-3. **What we would need to know**: the missing facts or figures, and **at most two questions** for the principal, each answerable in a line.
+3. **What we would need to know**: the missing facts or figures, and **at most two questions** for the principal, each answerable in a line. A `run: <command>` request and a `dispatch:` plan (`equerry-lead`, rule 6) go here too.
 4. **Sources**: numbered `[1]`, `[2]`, each with its title, URL or path, and the date checked. A claim with no source is marked interpretation; there is no "experience" source.
 
 **Dossier facts are cited by field name, never by value**, unless the dossier labels the field `clear`: write `dossier: working_hours (present)`, not the hours. The session pastes your answer into deliverables that last and get published; a value there outlives the purpose it was read for. The same holds in the coverage block's Context line and in an escalation brief.
