@@ -374,6 +374,10 @@ class Events(unittest.TestCase):
             "cat notes.md | grep \"git commit -q -m 'fix\"",
             'git commit -q -m "chore: x"; git log -1 --grep "git commit -m \'fix: y\'"',
             "git commit -qm \"docs: explain git commit -m 'fix: y'\"",
+            "gh issue comment 5 --body-file - <<'EOF'\nTo reproduce:\ngit commit -qm \"fix: x\"\nEOF",
+            "cat > notes.md <<'EOF'\ngit add -A && git commit -qm 'fix: y'\nEOF",
+            "gh pr create --body \"Steps:\ngit commit -qm 'fix: z'\n\"",
+            "# git commit -qm 'fix: a comment'\nls",
         ):
             with self.subTest(command=command):
                 ev = {"hook_event_name": "PostToolUse", "session_id": command, "tool_name": "Bash",
@@ -396,6 +400,36 @@ class Events(unittest.TestCase):
         for command in ('git -c user.name=x commit -m "fix: y"', 'git -C d -c k=v commit -qm "fix: y"'):
             with self.subTest(command=command):
                 self.assertTrue(fas.is_fix_commit(command))
+
+    def test_fix_commits_after_quotes_prefixes_and_lines_are_read(self):
+        """Shapes from real sessions: a multi-line string or an apostrophe before the commit,
+        a prefix before git, a continued line."""
+        for command in (
+            'python3 -c "\nimport x\nx.run()\n" && git add -A && git commit -q -m "fix: harden"',
+            "sed -i '' '3i\\\nline' f && git commit -qam \"Fix the order\"",
+            'gh issue comment 9 --body "reverting the PR\'s squash commit." && git commit -q -m "fix: items"',
+            "echo $'it\\'s' && git commit -qm 'fix: y'",
+            'GIT_EDITOR=true git commit -qm "fix: y"',
+            'env X=1 nice -n 10 git commit -qm "fix: y"',
+            'if true; then git commit -qm "fix: y"; fi',
+            '(cd x && git commit -qm "fix: y")',
+            '/usr/bin/git --git-dir=.git commit -qm "fix: y"',
+            'git commit -q \\\n  -m "fix: y"',
+            'git commit -m "fix: y" -q',
+            "git commit -q -F - <<'EOF'\nfix: y\n\nbody\nEOF",
+            'git commit -q -m "$(cat <<\'EOF\'\nfix: y\n\nbody\nEOF\n)"',
+        ):
+            with self.subTest(command=command):
+                self.assertTrue(fas.is_fix_commit(command))
+                self.assertTrue(fas._quiet_commit(command))
+
+    def test_a_dry_run_on_a_continued_line_is_not_a_commit(self):
+        self.assertFalse(fas._quiet_commit('git commit -q \\\n  --dry-run -m "fix: y"'))
+
+    def test_a_long_run_of_mentions_stays_fast(self):
+        start = time.monotonic()
+        fas.is_fix_commit("git commit " * 20000)
+        self.assertLess(time.monotonic() - start, 2.0)
 
     def test_a_quiet_helper_run_does_nothing_at_all(self):
         """crowsnest's ``claude -p`` synthesiser quotes the owner and runs with the quiet variable."""

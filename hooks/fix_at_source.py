@@ -79,6 +79,7 @@ Run the tests with ``python3 hooks/test_fix_at_source.py``.
 import argparse
 import json
 import os
+import bisect
 import re
 import subprocess
 import sys
@@ -202,10 +203,13 @@ WEAK = re.compile(
 # heredoc (`-F - <<'EOF'` or `-m "$(cat <<'EOF'`). Body lines never count.
 MESSAGE_START = re.compile(r"""(?:\s-[a-zA-Z]*m\s*|\s--message[=\s]\s*)(?:["']?\$\(cat\s+)?|<<-?\s*["']?EOF["']?[^\n]*\n""")
 FIX_SUBJECT = re.compile(r"""(?i)\s*["']?\s*(?:(?:bug|hot)?fix(?:es|ed)?\b(?!-))""")
-COMMIT_CALL = re.compile(r"\bgit\b(?:\s+-[cC]\s+\S+)*\s+commit\b")
-# What may come right before a command: nothing, or a separator (&&, ||, ;, |, a newline,
-# an opening parenthesis or $( ), then a "cd x &&"-free run of spaces.
-_COMMAND_START = re.compile(r"(?:^|&&|\|\||[;|\n(]|\$\()\s*$")
+COMMIT_CALL = re.compile(r"(?<![\w/.-])(?:\S*/)?git(?:\s+(?:-[cC]\s+\S+|--[\w-]+(?:=\S+)?))*\s+commit\b")
+# What may stand between where a command starts and its program: assignments (X=1) and
+# wrappers or keywords (env, nice -n 10, time, command, sudo, then, do, else, {, !).
+_PREFIXES = re.compile(
+    r"(?:(?:\w+=\S*|env|nice(?:\s+-n\s*-?\d+)?|time|command|sudo|then|do|else|\{|!)\s+)*"
+)
+_PREFIX_SPAN = 200  # characters: a longer run between a command start and git is not a prefix
 COMMITTED = re.compile(r"(?m)^\[[^\]\n]+ [0-9a-f]{7,}\]")  # git's "[branch abc1234] subject"
 # What git prints when a commit did not happen. ``git commit -q`` prints nothing at all when it
 # succeeds, so a quiet commit is judged by the absence of these.
@@ -213,7 +217,7 @@ NOT_COMMITTED = re.compile(
     r"(?im)^(?:nothing to commit|nothing added to commit|no changes added to commit|"
     r"fatal:|error:|aborting commit)|\.{3,}\s*Failed\s*$"  # the last: a pre-commit hook's verdict
 )
-# A quiet flag among a commit's options, up to and including the message flag (-qam).
+# A quiet flag among a commit's own arguments (-q, --quiet, -qam), quoted text blanked out.
 QUIET_FLAG = re.compile(r"(?:^|\s)(?:--quiet|-[a-zA-Z]*q[a-zA-Z]*)(?=[\s\"']|$)")
 
 # The reply footer: a rule, then the Write-back and Recap lines as one blockquote.
@@ -262,39 +266,149 @@ def is_correction(prompt, *, strong_only=False):
     return bool(STRONG.search(prompt)) or (not strong_only and bool(WEAK.search(prompt)))
 
 
-def _fix_commit_calls(command):
-    """``[(options, rest_of_line)]`` for each ``git commit`` in ``command`` whose own message's
-    first line says fix, where ``options`` is the text from ``commit`` to its message.
+_HEREDOC = re.compile(r"""<<(-?)\s*(["']?)([\w.-]+)\2""")
 
-    A call counts only where a command starts (the start, or after ``&&``, ``||``, ``;``,
-    ``|``, a newline, ``(`` or ``$(``), outside quotes on its line: ``echo "git commit -m
-    'fix: x'"`` and ``rg 'git commit -q -m "fix' .`` mention a commit without making one.
+
+def _lex(command):
+    """``(plain, starts, ends)`` of a shell command line, in one left-to-right pass.
+
+    ``plain`` is ``command`` with every quoted character (the quotes too), comment and
+    heredoc body replaced by a NUL, same length. ``starts`` are the positions where a
+    command begins outside quotes: the start, and after ``&&``, ``||``, ``;``, ``|``,
+    ``&``, a newline (not a ``\\`` continuation), ``(`` or ``$(`` (also inside ``"..."``).
+    ``ends`` are the positions of those separators (``(`` and ``$(`` aside), which end a
+    command's arguments. Not a full shell grammar: enough to tell a command from a mention.
     """
-    calls = [m for m in COMMIT_CALL.finditer(command or "")
-             if _COMMAND_START.search(command, 0, m.start()) and not _inside_quotes(command, m.start())]
+    n, out, starts, ends = len(command), list(command), [], []
+    frames = [["n", 0]]  # "n" plain shell (with its open-paren depth), '"' a double-quoted string
+    pending = []  # heredoc delimiters seen on this line: (delimiter, strip leading tabs)
+    i = 0
+
+    def start_at(j):
+        while j < n and command[j] in " \t":
+            j += 1
+        starts.append(j)
+
+    start_at(0)
+    while i < n:
+        c, kind = command[i], frames[-1][0]
+        if kind == '"':
+            if c == "\\":
+                out[i:i + 2] = "\0" * len(command[i:i + 2])
+                i += 2
+            elif c == '"':
+                out[i] = "\0"
+                frames.pop()
+                i += 1
+            elif command.startswith("$(", i):
+                frames.append(["n", 0])
+                start_at(i + 2)
+                i += 2
+            else:
+                if c != "\n":
+                    out[i] = "\0"
+                i += 1
+            continue
+        if c == "\\":
+            i += 2
+        elif c == "'" or command.startswith("$'", i):
+            j = i + (2 if c == "$" else 1)
+            while j < n and command[j] != "'":
+                j += 2 if (c == "$" and command[j] == "\\") else 1
+            out[i:j + 1] = "\0" * len(command[i:j + 1])
+            i = j + 1
+        elif c == '"':
+            out[i] = "\0"
+            frames.append(['"', 0])
+            i += 1
+        elif c == "#" and (i == 0 or command[i - 1] in " \t\n;&|("):
+            j = command.find("\n", i)
+            j = n if j < 0 else j
+            out[i:j] = "\0" * (j - i)
+            i = j
+        elif command.startswith("<<", i) and not command.startswith("<<<", i):
+            m = _HEREDOC.match(command, i)
+            if m:
+                pending.append((m.group(3), m.group(1) == "-"))
+                i = m.end()
+            else:
+                i += 2
+        elif c == "\n":
+            ends.append(i)
+            i += 1
+            for delim, tabs in pending:  # skip each heredoc's body, through its delimiter line
+                while i < n:
+                    j = command.find("\n", i)
+                    j = n if j < 0 else j
+                    line = command[i:j]
+                    out[i:j] = "\0" * (j - i)
+                    i = j + 1
+                    if (line.lstrip("\t") if tabs else line) == delim:
+                        break
+            pending = []
+            start_at(i)
+        elif command.startswith(("&&", "||"), i):
+            ends.append(i)
+            start_at(i + 2)
+            i += 2
+        elif c in ";|" or (c == "&" and command[i - 1:i] not in "<>" and command[i + 1:i + 2] != ">"):
+            ends.append(i)
+            start_at(i + 1)
+            i += 1
+        elif command.startswith("$(", i) or c == "(":
+            frames[-1][1] += 1
+            step = 2 if c == "$" else 1
+            start_at(i + step)
+            i += step
+        elif c == ")":
+            ends.append(i)
+            if frames[-1][1] > 0:
+                frames[-1][1] -= 1
+            elif len(frames) > 1:
+                frames.pop()  # the end of a $( ) inside a double-quoted string
+            i += 1
+        else:
+            i += 1
+    return "".join(out)[:n], starts, ends
+
+
+def _fix_commit_calls(command):
+    """``[options]`` for each ``git commit`` in ``command`` whose own message's first line
+    says fix, where ``options`` is that call's arguments with quoted text blanked out.
+
+    A call counts only where a command starts (after optional ``X=1``, ``env``, ``nice``,
+    ``then`` and the like), outside quotes, comments and heredoc bodies, as :func:`_lex`
+    reads them: ``echo "git commit -m 'fix: x'"``, ``rg 'git commit -q -m "fix' .`` and a
+    heredoc that shows a commit mention one without making one. Its subject is its own first
+    message (the heredoc's first line for ``-m "$(cat <<'EOF'"``); a later ``-m`` is a body
+    paragraph.
+    """
+    command = command or ""
+    if "commit" not in command:
+        return []
+    plain, starts, ends = _lex(command)
+    calls = []
+    for m in COMMIT_CALL.finditer(command):
+        if plain[m.start()] == "\0":
+            continue
+        k = bisect.bisect_right(starts, m.start()) - 1
+        if k < 0 or m.start() - starts[k] > _PREFIX_SPAN:
+            continue
+        if _PREFIXES.fullmatch(command, starts[k], m.start()):
+            calls.append(m)
     out = []
-    for i, call in enumerate(calls):
-        stop = calls[i + 1].start() if i + 1 < len(calls) else len(command)
-        starts = list(MESSAGE_START.finditer(command, call.end(), stop))
-        if not starts:
+    for call in calls:
+        e = bisect.bisect_right(ends, call.end())
+        span_end = ends[e] if e < len(ends) else len(command)
+        messages = [ms for ms in MESSAGE_START.finditer(command, call.end(), len(command))
+                    if ms.start() < span_end][:2]
+        if not messages:
             continue
-        # The call's own first message: the first -m (or heredoc), or, for -m "$(cat <<'EOF'",
-        # the heredoc's first line. A later -m is a body paragraph, and a later quoted
-        # "-m 'fix'" belongs to another command.
-        subject = starts[1] if len(starts) > 1 and command[starts[0].end():].lstrip().startswith("<<") else starts[0]
-        if not FIX_SUBJECT.match(command, subject.end()):
+        heredoc_subject = len(messages) > 1 and command[messages[0].end():].lstrip().startswith("<<")
+        if not FIX_SUBJECT.match(command, messages[1 if heredoc_subject else 0].end()):
             continue
-        line_end = command.find("\n", call.end())
-        rest = command[call.end(): len(command) if line_end < 0 else line_end]
-        options = command[call.end(): starts[0].end()]
-        out.append((options, rest))
+        out.append(plain[call.end():span_end].replace("\0", " "))
     return out
-
-
-def _inside_quotes(command, pos):
-    """Is ``pos`` inside a quoted string on its own line (an odd count of a quote before it)?"""
-    line = command[command.rfind("\n", 0, pos) + 1: pos]
-    return line.count('"') % 2 == 1 or line.count("'") % 2 == 1
 
 
 def is_fix_commit(command):
@@ -474,11 +588,11 @@ def log(event, name, *, log_file, fields=None):
 
 
 def _quiet_commit(command):
-    """Is a fix commit in ``command`` quiet (``-q``, ``--quiet``, ``-qam`` before its message)
-    and not a dry run? The same call must be both: a quiet ``chore:`` commit beside a mention
-    of a fix commit is not a quiet fix commit."""
-    return any(QUIET_FLAG.search(options) and "--dry-run" not in rest
-               for options, rest in _fix_commit_calls(command))
+    """Is a fix commit in ``command`` quiet (``-q``, ``--quiet`` or ``-qam`` among its own
+    arguments, outside its message) and not a dry run? The same call must be both: a quiet
+    ``chore:`` commit beside a mention of a fix commit is not a quiet fix commit."""
+    return any(QUIET_FLAG.search(options) and "--dry-run" not in options
+               for options in _fix_commit_calls(command))
 
 
 def _commit_succeeded(event):
