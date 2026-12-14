@@ -148,6 +148,7 @@ def _settings(**kw):
 class Events(unittest.TestCase):
     def setUp(self):
         os.environ.pop("CLAUDE_CODE_ENTRYPOINT", None)  # the tests run as an interactive session
+        os.environ.pop(fas.QUIET_ENV, None)  # even when a quiet helper runs the suite
         self.state = tempfile.mkdtemp()
         self.log = Path(tempfile.mkdtemp()) / "events.jsonl"
 
@@ -353,9 +354,37 @@ class Events(unittest.TestCase):
                 ev2 = dict(ev, session_id="q-" + str(len(out + err)),
                            tool_response={"stdout": out, "stderr": err})
                 self.assertIsNone(self.handle(ev2))
-        # A pre-commit hook's chatter on stderr does not hide a quiet commit that was made.
+        # A pre-commit hook's chatter on stderr does not hide a quiet commit that was made...
         ev3 = dict(ev, session_id="q3", tool_response={"stdout": "", "stderr": "ruff....Passed\n"})
         self.assertIsNotNone(self.handle(ev3))
+        # ...and its rejection, in a command that still exits 0, is not a commit.
+        ev4 = dict(ev, session_id="q4", tool_input={"command": 'git commit -qam "fix: x" || true'},
+                   tool_response={"stdout": "", "stderr": "ruff.....................Failed\n- hook id: ruff"})
+        self.assertIsNone(self.handle(ev4))
+        self.assertIsNotNone(self.handle(dict(ev4, session_id="q5", tool_response={"stdout": "", "stderr": ""})))
+
+    def test_a_command_that_only_mentions_a_fix_commit_is_not_one(self):
+        """Without git's [branch sha] line, only a quiet commit counts as made."""
+        for command in (
+            "rg -n 'git commit -m \"fix' hooks/",
+            "echo git commit -m 'fix: x'",
+            'git commit -m "fix: x" --dry-run -q',
+            'git commit -q --dry-run -m "fix: x"',
+        ):
+            with self.subTest(command=command):
+                ev = {"hook_event_name": "PostToolUse", "session_id": command, "tool_name": "Bash",
+                      "tool_input": {"command": command}, "tool_response": {"stdout": "", "stderr": ""}}
+                self.assertIsNone(self.handle(ev))
+        self.assertFalse(self.log.exists())
+
+    def test_a_fix_commit_is_logged_once_per_session(self):
+        ev = {"hook_event_name": "PostToolUse", "session_id": "once", "tool_name": "Bash",
+              "tool_input": {"command": FIX_COMMITS[0]},
+              "tool_response": {"stdout": "[main 1a2b3c4] fix: keep focus\n", "stderr": ""}}
+        self.handle(ev)
+        self.handle(ev)
+        events = [json.loads(line)["event"] for line in self.log.read_text().splitlines()]
+        self.assertEqual(events, ["trigger-fix-commit"])
 
     def test_a_quiet_helper_run_does_nothing_at_all(self):
         """crowsnest's ``claude -p`` synthesiser quotes the owner and runs with the quiet variable."""
@@ -364,29 +393,46 @@ class Events(unittest.TestCase):
                   "tool_input": {"command": FIX_COMMITS[0]}}
         stop = {"hook_event_name": "Stop", "session_id": "h",
                 "transcript_path": _transcript([_user(CORRECTIONS[0], "u1")])}
-        for value in ("1", "yes"):
-            with self.subTest(value=value), mock.patch.dict(os.environ, {fas.QUIET_ENV: value}):
-                for ev in (prompt, commit, stop):
-                    self.assertIsNone(self.handle(ev))
+        with mock.patch.dict(os.environ, {fas.QUIET_ENV: "1"}):
+            for ev in (prompt, commit, stop):
+                self.assertIsNone(self.handle(ev))
         self.assertFalse(self.log.exists())
-        with mock.patch.dict(os.environ, {fas.QUIET_ENV: "0"}):
-            self.assertIsNotNone(self.handle(prompt))
+        for value in ("0", "true", ""):  # crowsnest reads only "1" as quiet; so does this hook
+            with self.subTest(value=value), mock.patch.dict(os.environ, {fas.QUIET_ENV: value}):
+                self.assertIsNotNone(self.handle(prompt))
 
-    def test_a_scratch_folder_outside_git_is_a_helper_run(self):
-        tmp = Path(tempfile.mkdtemp()).resolve()
+    def test_a_headless_run_in_a_scratch_folder_outside_git_is_a_helper_run(self):
+        tmp = Path(tempfile.mkdtemp())
         scratch, repo = tmp / "crowsnest-action-x", tmp / "clone"
         (repo / ".git").mkdir(parents=True)
         (repo / "sub").mkdir()
         scratch.mkdir()
-        self.assertTrue(fas._is_helper_run({"cwd": str(scratch)}, temp_roots=[tmp]))
-        self.assertFalse(fas._is_helper_run({"cwd": str(repo / "sub")}, temp_roots=[tmp]))
-        self.assertFalse(fas._is_helper_run({"cwd": str(HERE)}, temp_roots=[tmp]))
-        self.assertFalse(fas._is_helper_run({}, temp_roots=[tmp]))
+        link = Path(tempfile.mkdtemp()) / "tmp-link"
+        link.symlink_to(tmp)  # a temp root reached through a symlink (/tmp -> /private/tmp)
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_ENTRYPOINT": "sdk-cli"}):
+            self.assertTrue(fas._is_helper_run({"cwd": str(scratch)}, temp_roots=[tmp]))
+            self.assertTrue(fas._is_helper_run({"cwd": str(scratch)}, temp_roots=[link]))
+            self.assertTrue(fas._is_helper_run({"cwd": str(link / scratch.name)}, temp_roots=[tmp]))
+            self.assertFalse(fas._is_helper_run({"cwd": str(repo / "sub")}, temp_roots=[tmp]))
+            self.assertFalse(fas._is_helper_run({"cwd": str(HERE)}, temp_roots=[tmp]))
+            self.assertFalse(fas._is_helper_run({}, temp_roots=[tmp]))
+            with mock.patch.object(fas, "_temp_roots", return_value=[str(tmp)]):
+                ev = {"hook_event_name": "UserPromptSubmit", "session_id": "t", "cwd": str(scratch),
+                      "prompt": CORRECTIONS[0]}
+                self.assertIsNone(self.handle(ev))
+                self.assertIsNotNone(self.handle(dict(ev, cwd=str(repo))))
+
+    def test_an_interactive_session_in_its_scratchpad_is_not_silenced(self):
+        """The event's cwd is where the session is now: an interactive one may sit in a scratchpad."""
+        tmp = Path(tempfile.mkdtemp())
+        scratch = tmp / "scratchpad"
+        scratch.mkdir()
+        self.assertFalse(fas._is_helper_run({"cwd": str(scratch)}, temp_roots=[tmp]))
         with mock.patch.object(fas, "_temp_roots", return_value=[str(tmp)]):
-            ev = {"hook_event_name": "UserPromptSubmit", "session_id": "t", "cwd": str(scratch),
-                  "prompt": CORRECTIONS[0]}
-            self.assertIsNone(self.handle(ev))
-            self.assertIsNotNone(self.handle(dict(ev, cwd=str(repo))))
+            t = _transcript([_user(CORRECTIONS[0], "u1")])
+            out = self.handle({"hook_event_name": "Stop", "session_id": "sp", "cwd": str(scratch),
+                               "transcript_path": t})
+            self.assertEqual(out["decision"], "block")
 
     def test_failed_commit_is_not_a_trigger(self):
         ev = {"hook_event_name": "PostToolUse", "session_id": "s", "tool_name": "Bash",

@@ -17,8 +17,9 @@ One script, three registrations (``hooks/registrations.json``, in ``settings.jso
     line pointing at the skill and asking for a ``Write-back:`` line in the reply.
 ``PostToolUse`` on ``Bash``
     If the command was a ``git commit`` whose message starts with fix / bugfix / hotfix, and
-    its output does not say it failed (``git commit -q`` prints nothing when it succeeds),
-    inject one line asking for the fix's origin. Once per session.
+    its output shows it was made (git's ``[branch sha]`` line, or, for ``git commit -q``,
+    which prints nothing when it succeeds, no sign of a failure), inject one line asking for
+    the fix's origin, and log the trigger. Once per session.
 ``Stop``
     Read the transcript since the last compaction. If a trigger (a strong correction
     typed by the human, or a fix commit) came after the last ``Write-back:`` line the
@@ -30,9 +31,10 @@ One script, three registrations (``hooks/registrations.json``, in ``settings.jso
     once after a second. Task notifications, peer messages, subagent hand-backs and
     compaction summaries are not the human typing.
 
-A helper run does nothing at all, logs included: one with ``CROWSNEST_QUIET_HOOKS`` set (the
+A helper run does nothing at all, logs included: one with ``CROWSNEST_QUIET_HOOKS=1`` (the
 ``claude -p`` runs crowsnest and other tools start for themselves, which quote a session's
-prompts), or one working under the system temp folder outside any git checkout.
+prompts), or a headless run (``claude -p``) working under the system temp folder outside any
+git checkout. An interactive session that moved into a scratch folder is not one.
 
 The same file is a small command line for the rest of the mechanism (``--help``):
 ``settings`` prints the resolved settings (where the digest is, who reviews),
@@ -155,8 +157,8 @@ def _expand(p):
 # `> **Write-back:** ...` counts as well as a plain `Write-back: ...`.
 MARKER = re.compile(r"(?m)^[ \t]*(?:>[ \t]*)*[*_]{0,3}Write-back[*_]{0,3}:")
 FENCE = re.compile(r"```.*?(?:```|\Z)", re.S)
-# Set (to anything but "0") on a ``claude -p`` run a tool starts for itself: the hook then
-# does nothing. crowsnest's name for it, which other fleet tools set too.
+# Set to "1" on a ``claude -p`` run a tool starts for itself: the hook then does nothing.
+# crowsnest's variable (its own hooks read it the same way), which other fleet tools set too.
 QUIET_ENV = "CROWSNEST_QUIET_HOOKS"
 STATE_DIR = Path(
     os.environ.get("FIX_AT_SOURCE_STATE_DIR") or Path(tempfile.gettempdir()) / "fix-at-source"
@@ -202,8 +204,10 @@ COMMITTED = re.compile(r"(?m)^\[[^\]\n]+ [0-9a-f]{7,}\]")  # git's "[branch abc1
 # succeeds, so a quiet commit is judged by the absence of these.
 NOT_COMMITTED = re.compile(
     r"(?im)^(?:nothing to commit|nothing added to commit|no changes added to commit|"
-    r"fatal:|error:|aborting commit)"
+    r"fatal:|error:|aborting commit)|\.{3,}\s*Failed\s*$"  # the last: a pre-commit hook's verdict
 )
+# A quiet flag among a commit's options, up to and including the message flag (-qam).
+QUIET_FLAG = re.compile(r"(?:^|\s)(?:--quiet|-[a-zA-Z]*q[a-zA-Z]*)(?=[\s\"']|$)")
 
 # The reply footer: a rule, then the Write-back and Recap lines as one blockquote.
 FOOTER = (
@@ -366,16 +370,17 @@ def _in_git_checkout(path):
 def _is_helper_run(event, *, temp_roots=None):
     """A helper run, not a session with a human in it: the hook stays out of it entirely.
 
-    Either the run says so (``QUIET_ENV``, which crowsnest and other tools set on the
-    ``claude -p`` runs they start for themselves), or it works in a folder under the system
-    temp folder that is in no git checkout (a synthesiser's empty scratch folder). The
-    principal's words such a run quotes are not a correction given to it, and nothing it says
-    could write one back.
+    Either the run says so (``QUIET_ENV=1``, which crowsnest and other tools set on the
+    ``claude -p`` runs they start for themselves), or it is headless and works in a folder
+    under the system temp folder that is in no git checkout (a synthesiser's empty scratch
+    folder). The principal's words such a run quotes are not a correction given to it, and
+    nothing it says could write one back. An interactive session in its scratchpad is not a
+    helper run: the event's ``cwd`` is where the session is now, not where it started.
     """
-    if os.environ.get(QUIET_ENV, "") not in ("", "0"):
+    if os.environ.get(QUIET_ENV) == "1":
         return True
     cwd = event.get("cwd")
-    if not cwd:
+    if not cwd or not _is_headless_env():
         return False
     try:
         path = Path(cwd).resolve()
@@ -427,11 +432,24 @@ def log(event, name, *, log_file, fields=None):
         pass
 
 
-def _commit_succeeded(event):
-    """False only when the tool response shows the commit did not happen.
+def _quiet_commit(command):
+    """Is a ``git commit`` in ``command`` quiet (``-q``, ``--quiet``, ``-qam``) and not a dry run?"""
+    for call in COMMIT_CALL.finditer(command or ""):
+        line_end = command.find("\n", call.end())
+        rest = command[call.end(): len(command) if line_end < 0 else line_end]
+        message = MESSAGE_START.search(command, call.end())
+        options = command[call.end(): message.end() if message else len(command)]
+        if QUIET_FLAG.search(options) and "--dry-run" not in rest:
+            return True
+    return False
 
-    git's ``[branch abc1234]`` line proves it did. Without it (``git commit -q`` prints
-    nothing when it succeeds), the commit counts as made unless the output says it was not.
+
+def _commit_succeeded(event):
+    """Does the tool response show the commit was made?
+
+    git's ``[branch abc1234]`` line proves it. ``git commit -q`` prints nothing when it
+    succeeds, so a quiet commit counts as made unless the output shows a failure; any other
+    commit without that line (a command that only mentions one) does not count.
     """
     resp = event.get("tool_response")
     if not isinstance(resp, dict) or "stdout" not in resp:
@@ -439,7 +457,8 @@ def _commit_succeeded(event):
     out = resp.get("stdout") or ""
     if COMMITTED.search(out):
         return True
-    return not NOT_COMMITTED.search(out + "\n" + (resp.get("stderr") or ""))
+    command = (event.get("tool_input") or {}).get("command", "")
+    return _quiet_commit(command) and not NOT_COMMITTED.search(out + "\n" + (resp.get("stderr") or ""))
 
 
 def handle(event, *, settings=None, state_dir=STATE_DIR, log_file=None, settle_seconds=1.0):
@@ -459,8 +478,8 @@ def handle(event, *, settings=None, state_dir=STATE_DIR, log_file=None, settle_s
     elif name == "PostToolUse" and event.get("tool_name") == "Bash":
         command = (event.get("tool_input") or {}).get("command", "")
         if is_fix_commit(command) and _commit_succeeded(event):
-            log(event, "trigger-fix-commit", log_file=log_file)
             if _claim(event, "commit-line", state_dir=state_dir):
+                log(event, "trigger-fix-commit", log_file=log_file)
                 return {
                     "suppressOutput": True,
                     "hookSpecificOutput": {"hookEventName": name, "additionalContext": lines["commit"]},
