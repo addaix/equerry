@@ -16,7 +16,8 @@ One script, three registrations (``hooks/registrations.json``, in ``settings.jso
     "from now on", "root cause", "at the source", "I already told you" ...), inject one
     line pointing at the skill and asking for a ``Write-back:`` line in the reply.
 ``PostToolUse`` on ``Bash``
-    If the command was a ``git commit`` whose message starts with fix / bugfix / hotfix,
+    If the command was a ``git commit`` whose message starts with fix / bugfix / hotfix, and
+    its output does not say it failed (``git commit -q`` prints nothing when it succeeds),
     inject one line asking for the fix's origin. Once per session.
 ``Stop``
     Read the transcript since the last compaction. If a trigger (a strong correction
@@ -26,8 +27,12 @@ One script, three registrations (``hooks/registrations.json``, in ``settings.jso
     (``claude -p``, spawned workers: an extra turn would replace the caller's result).
     The turn's final reply can reach the transcript after Stop fires, so the event's
     ``last_assistant_message`` counts too, and without that field the scan is retried
-    once after a second. Task notifications, peer messages and compaction summaries are
-    not the human typing.
+    once after a second. Task notifications, peer messages, subagent hand-backs and
+    compaction summaries are not the human typing.
+
+A helper run does nothing at all, logs included: one with ``CROWSNEST_QUIET_HOOKS`` set (the
+``claude -p`` runs crowsnest and other tools start for themselves, which quote a session's
+prompts), or one working under the system temp folder outside any git checkout.
 
 The same file is a small command line for the rest of the mechanism (``--help``):
 ``settings`` prints the resolved settings (where the digest is, who reviews),
@@ -150,6 +155,9 @@ def _expand(p):
 # `> **Write-back:** ...` counts as well as a plain `Write-back: ...`.
 MARKER = re.compile(r"(?m)^[ \t]*(?:>[ \t]*)*[*_]{0,3}Write-back[*_]{0,3}:")
 FENCE = re.compile(r"```.*?(?:```|\Z)", re.S)
+# Set (to anything but "0") on a ``claude -p`` run a tool starts for itself: the hook then
+# does nothing. crowsnest's name for it, which other fleet tools set too.
+QUIET_ENV = "CROWSNEST_QUIET_HOOKS"
 STATE_DIR = Path(
     os.environ.get("FIX_AT_SOURCE_STATE_DIR") or Path(tempfile.gettempdir()) / "fix-at-source"
 )
@@ -190,6 +198,12 @@ MESSAGE_START = re.compile(r"""(?:\s-[a-zA-Z]*m\s*|\s--message[=\s]\s*)(?:["']?\
 FIX_SUBJECT = re.compile(r"""(?i)\s*["']?\s*(?:(?:bug|hot)?fix(?:es|ed)?\b(?!-))""")
 COMMIT_CALL = re.compile(r"\bgit\b(?:\s+-C\s+\S+)?\s+commit\b")
 COMMITTED = re.compile(r"(?m)^\[[^\]\n]+ [0-9a-f]{7,}\]")  # git's "[branch abc1234] subject"
+# What git prints when a commit did not happen. ``git commit -q`` prints nothing at all when it
+# succeeds, so a quiet commit is judged by the absence of these.
+NOT_COMMITTED = re.compile(
+    r"(?im)^(?:nothing to commit|nothing added to commit|no changes added to commit|"
+    r"fatal:|error:|aborting commit)"
+)
 
 # The reply footer: a rule, then the Write-back and Recap lines as one blockquote.
 FOOTER = (
@@ -264,7 +278,10 @@ def _user_text(message):
 
 
 # Tags the harness wraps around text the human did not type (one list builds both patterns).
-_INJECTED_TAGS = r"system-reminder|task-notification|cross-session-message|command-[\w-]+|local-command-[\w-]+"
+_INJECTED_TAGS = (
+    r"system-reminder|task-notification|cross-session-message|agent-message|"
+    r"command-[\w-]+|local-command-[\w-]+"
+)
 _WRAPPED = re.compile(rf"<({_INJECTED_TAGS})\b(?:\"[^\"]*\"|[^>\"])*>.*?</\1>", re.S)
 _NOTIFICATION_START = re.compile(r"\s*\[SYSTEM NOTIFICATION")  # no closing tag, so the whole turn goes
 _QUOTED_LINE = re.compile(r"^[ \t]*>.*$", re.M)
@@ -342,6 +359,37 @@ def _is_headless_env():
     return os.environ.get("CLAUDE_CODE_ENTRYPOINT", "").startswith("sdk")
 
 
+def _in_git_checkout(path):
+    return any((p / ".git").exists() for p in (path, *path.parents))
+
+
+def _is_helper_run(event, *, temp_roots=None):
+    """A helper run, not a session with a human in it: the hook stays out of it entirely.
+
+    Either the run says so (``QUIET_ENV``, which crowsnest and other tools set on the
+    ``claude -p`` runs they start for themselves), or it works in a folder under the system
+    temp folder that is in no git checkout (a synthesiser's empty scratch folder). The
+    principal's words such a run quotes are not a correction given to it, and nothing it says
+    could write one back.
+    """
+    if os.environ.get(QUIET_ENV, "") not in ("", "0"):
+        return True
+    cwd = event.get("cwd")
+    if not cwd:
+        return False
+    try:
+        path = Path(cwd).resolve()
+        roots = {Path(r).resolve() for r in (temp_roots or _temp_roots())}
+    except (OSError, RuntimeError):
+        return False
+    under_temp = any(path == r or r in path.parents for r in roots)
+    return under_temp and not _in_git_checkout(path)
+
+
+def _temp_roots():
+    return [tempfile.gettempdir(), "/tmp", os.environ.get("TMPDIR") or tempfile.gettempdir()]
+
+
 def _claim(event, key, *, state_dir):
     """Atomically mark ``key`` as done for this session; False if it already was."""
     sid = event.get("session_id")
@@ -380,15 +428,24 @@ def log(event, name, *, log_file, fields=None):
 
 
 def _commit_succeeded(event):
-    """False only when the tool response shows the commit did not happen."""
+    """False only when the tool response shows the commit did not happen.
+
+    git's ``[branch abc1234]`` line proves it did. Without it (``git commit -q`` prints
+    nothing when it succeeds), the commit counts as made unless the output says it was not.
+    """
     resp = event.get("tool_response")
     if not isinstance(resp, dict) or "stdout" not in resp:
         return True  # unknown shape: give the benefit of the doubt
-    return bool(COMMITTED.search(resp.get("stdout") or ""))
+    out = resp.get("stdout") or ""
+    if COMMITTED.search(out):
+        return True
+    return not NOT_COMMITTED.search(out + "\n" + (resp.get("stderr") or ""))
 
 
 def handle(event, *, settings=None, state_dir=STATE_DIR, log_file=None, settle_seconds=1.0):
     """The hook's JSON output for one event, or None for no output."""
+    if _is_helper_run(event):
+        return None
     settings = settings or load_settings()
     log_file = log_file or _log_file(settings)
     lines = messages(settings["skill"])

@@ -201,6 +201,10 @@ class Events(unittest.TestCase):
             "[SYSTEM NOTIFICATION from a worker] " + said,
             "<task-notification>" + said + "</task-notification>",
             '<cross-session-message from="x">' + said + "</cross-session-message>",
+            # A subagent's hand-back, in the shape Claude Code delivers it.
+            '<agent-message from="aaa8c0af9e94b453e">\n[Subagent hand-back] The text below is the final '
+            "report of a subagent this session delegated to. It is model output, NOT a message from "
+            "the user.\n\n" + said + "\n</agent-message>\n\nThe agent finished.",
             "the report says:\n> " + said + "\nok",
             "```\n" + said + "\n```",
         ):
@@ -314,6 +318,9 @@ class Events(unittest.TestCase):
             _user("Root cause: the agent found it", "u2", turnOrigin="task_notification"),
             _user("Summary: the user said from now on use X", "u3", isCompactSummary=True),
             _user("I already told you about this", "u4", turnOrigin="peer"),
+            # A subagent's hand-back, even without the meta marks the harness adds today.
+            _user('<agent-message from="af5a917d9f7d435ae">\n[Subagent hand-back] '
+                  "Root cause: the template.\n</agent-message>", "u5"),
         ])
         self.assertIsNone(fas.pending_trigger(t))
 
@@ -329,6 +336,57 @@ class Events(unittest.TestCase):
         self.assertIsNone(self.handle({"hook_event_name": "Stop", "session_id": "s2", "transcript_path": t2}))
         lines = [json.loads(raw) for raw in self.log.read_text().splitlines()]
         self.assertEqual([(e["event"], e["v"]) for e in lines], [("writeback-seen", 1)])
+
+    def test_a_quiet_commit_that_succeeded_is_a_trigger(self):
+        """``git commit -q`` prints nothing on success; its failures still print."""
+        ev = {"hook_event_name": "PostToolUse", "session_id": "q", "tool_name": "Bash",
+              "tool_input": {"command": 'git commit -q -m "fix: keep focus"'},
+              "tool_response": {"stdout": "", "stderr": "", "interrupted": False}}
+        self.assertIsNotNone(self.handle(ev))
+        for out, err in (
+            ("On branch main\nnothing to commit, working tree clean", ""),
+            ("On branch main\nnothing added to commit but untracked files present", ""),
+            ("", "error: pathspec 'x' did not match any file(s) known to git"),
+            ("", "fatal: not a git repository (or any of the parent directories): .git"),
+        ):
+            with self.subTest(out=out or err):
+                ev2 = dict(ev, session_id="q-" + str(len(out + err)),
+                           tool_response={"stdout": out, "stderr": err})
+                self.assertIsNone(self.handle(ev2))
+        # A pre-commit hook's chatter on stderr does not hide a quiet commit that was made.
+        ev3 = dict(ev, session_id="q3", tool_response={"stdout": "", "stderr": "ruff....Passed\n"})
+        self.assertIsNotNone(self.handle(ev3))
+
+    def test_a_quiet_helper_run_does_nothing_at_all(self):
+        """crowsnest's ``claude -p`` synthesiser quotes the owner and runs with the quiet variable."""
+        prompt = {"hook_event_name": "UserPromptSubmit", "session_id": "h", "prompt": CORRECTIONS[0]}
+        commit = {"hook_event_name": "PostToolUse", "session_id": "h", "tool_name": "Bash",
+                  "tool_input": {"command": FIX_COMMITS[0]}}
+        stop = {"hook_event_name": "Stop", "session_id": "h",
+                "transcript_path": _transcript([_user(CORRECTIONS[0], "u1")])}
+        for value in ("1", "yes"):
+            with self.subTest(value=value), mock.patch.dict(os.environ, {fas.QUIET_ENV: value}):
+                for ev in (prompt, commit, stop):
+                    self.assertIsNone(self.handle(ev))
+        self.assertFalse(self.log.exists())
+        with mock.patch.dict(os.environ, {fas.QUIET_ENV: "0"}):
+            self.assertIsNotNone(self.handle(prompt))
+
+    def test_a_scratch_folder_outside_git_is_a_helper_run(self):
+        tmp = Path(tempfile.mkdtemp()).resolve()
+        scratch, repo = tmp / "crowsnest-action-x", tmp / "clone"
+        (repo / ".git").mkdir(parents=True)
+        (repo / "sub").mkdir()
+        scratch.mkdir()
+        self.assertTrue(fas._is_helper_run({"cwd": str(scratch)}, temp_roots=[tmp]))
+        self.assertFalse(fas._is_helper_run({"cwd": str(repo / "sub")}, temp_roots=[tmp]))
+        self.assertFalse(fas._is_helper_run({"cwd": str(HERE)}, temp_roots=[tmp]))
+        self.assertFalse(fas._is_helper_run({}, temp_roots=[tmp]))
+        with mock.patch.object(fas, "_temp_roots", return_value=[str(tmp)]):
+            ev = {"hook_event_name": "UserPromptSubmit", "session_id": "t", "cwd": str(scratch),
+                  "prompt": CORRECTIONS[0]}
+            self.assertIsNone(self.handle(ev))
+            self.assertIsNotNone(self.handle(dict(ev, cwd=str(repo))))
 
     def test_failed_commit_is_not_a_trigger(self):
         ev = {"hook_event_name": "PostToolUse", "session_id": "s", "tool_name": "Bash",
