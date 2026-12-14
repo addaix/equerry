@@ -448,6 +448,32 @@ class Events(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertTrue(fas.is_fix_commit(command))
 
+    def test_an_assignment_before_a_separator_is_not_a_prefix(self):
+        for command in ("PAGER=cat;echo git commit -m 'fix: x'",
+                        "X=1&&echo git commit -q -m 'fix: x'",
+                        "A=$(echo git commit -q -m 'fix: x')",
+                        "cd=1;printf git commit -q -m fix:x",
+                        'git -c a=b;echo commit -m "fix: x"'):
+            with self.subTest(command=command):
+                self.assertFalse(fas.is_fix_commit(command))
+
+    def test_adversarial_one_liners_stay_fast(self):
+        for command in ("A=x;" * 32000 + " git commit -m 'fix: a'",
+                        "git commit -q;" * 16000,
+                        "$(git commit -m 'fix: a' -m b " * 4000 + ";" * 16000 + ")" * 4000):
+            start = time.monotonic()
+            fas.is_fix_commit(command)
+            self.assertLess(time.monotonic() - start, 2.0)
+
+    def test_shifts_by_a_variable_and_other_heredoc_messages(self):
+        for command in ('echo $((1<<n))\ngit commit -m "fix: x"',
+                        'echo $(( a << bits ))\ngit commit -m "fix: x"',
+                        "git commit -F - <<\\EOF\nfix: x\nEOF",
+                        "git commit -F - <<'MSG'\nfix: x\nMSG",
+                        'git commit -m "$(cat <<\\EOF\nfix: x\nEOF\n)"'):
+            with self.subTest(command=command):
+                self.assertTrue(fas.is_fix_commit(command))
+
     def test_flags_after_a_heredoc_message_are_the_commits_own(self):
         msg = 'git commit -q -m "$(cat <<\'EOF\'\nfix: x\n\nbody; more)\nEOF\n)"'
         self.assertTrue(fas._quiet_commit(msg))

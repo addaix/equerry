@@ -201,14 +201,18 @@ WEAK = re.compile(
 )
 # Where a commit message's first line starts: -m / -am / --message, or the first line of a
 # heredoc (`-F - <<'EOF'` or `-m "$(cat <<'EOF'`). Body lines never count.
-MESSAGE_START = re.compile(r"""(?:\s-[a-zA-Z]*m\s*|\s--message[=\s]\s*)(?:["']?\$\(cat\s+)?|<<-?\s*["']?EOF["']?[^\n]*\n""")
+MESSAGE_START = re.compile(
+    r"""(?:\s-[a-zA-Z]*m\s*|\s--message[=\s]\s*)(?:["']?\$\(cat\s+)?|<<-?\s*\\?["']?[A-Za-z_][\w.-]*["']?[^\n]*\n"""
+)
+# Where MESSAGE_START can begin: searched only inside a call's own arguments.
+_MESSAGE_CANDIDATE = re.compile(r"\s-[a-zA-Z]*m|\s--message[=\s]|<<")
 FIX_SUBJECT = re.compile(r"""(?i)\s*["']?\s*(?:(?:bug|hot)?fix(?:es|ed)?\b(?!-))""")
 # A git commit, matched only where a command starts (so no search over the whole command).
 COMMIT_CALL = re.compile(r"(?:[^\s/]*/)*git(?:\s+(?:-[cC]\s+\S+|--[\w-]+(?:=\S+)?))*\s+commit\b")
 # What may stand between where a command starts and its program: assignments (X=1) and
 # wrappers or keywords (env, nice -n 10, time, command, sudo, then, do, else, {, !).
 _PREFIXES = re.compile(
-    r"(?:(?:\w+=\S*|env|nice(?:\s+-n\s*-?\d+)?|time|command|sudo|then|do|else|\{|!)\s+)*"
+    r"(?:(?:\w+=[^\s;&|()<>]*|env|nice(?:\s+-n\s*-?\d+)?|time|command|sudo|then|do|else|\{|!)\s+)*"
 )
 COMMITTED = re.compile(r"(?m)^\[[^\]\n]+ [0-9a-f]{7,}\]")  # git's "[branch abc1234] subject"
 # What git prints when a commit did not happen. ``git commit -q`` prints nothing at all when it
@@ -334,6 +338,12 @@ def _lex(command):
             j = n if j < 0 else j
             out[i:j] = "\0" * (j - i)
             i = j
+        elif command.startswith("$((", i):  # arithmetic: its << is a shift, its ( ) no command
+            j, parens = i + 3, 2
+            while j < n and parens:
+                parens += {"(": 1, ")": -1}.get(command[j], 0)
+                j += 1
+            i = j
         elif command.startswith("<<<", i):
             i += 3  # a here-string, not a heredoc
         elif command.startswith("<<", i):
@@ -401,25 +411,35 @@ def _fix_commit_calls(command):
         return []
     plain, starts, ends = _lex(command)
     end_positions = [pos for pos, _ in ends]
-    out = []
+    calls = []  # (match, depth), in order
     for at, depth in starts:
         if at >= len(command) or plain[at] == "\0":
             continue
-        call = COMMIT_CALL.match(command, _PREFIXES.match(command, at).end())
-        if not call:
-            continue
-        span_end = len(command)  # the call's arguments end at the first end at its own depth
-        for k in range(bisect.bisect_right(end_positions, call.end()), len(ends)):
-            if ends[k][1] <= depth:
-                span_end = ends[k][0]
-                break
+        k = bisect.bisect_right(end_positions, at)
+        seg_end = end_positions[k] if k < len(ends) else len(command)  # never past its segment
+        call = COMMIT_CALL.match(command, _PREFIXES.match(command, at, seg_end).end(), seg_end)
+        if call:
+            calls.append((call, depth))
+    # Each call's arguments end at the first end, after it, at its own depth or shallower: one
+    # sweep, with the calls still open on a stack.
+    span_ends, stack, ci = [len(command)] * len(calls), [], 0
+    for pos, d in ends:
+        while ci < len(calls) and calls[ci][0].end() < pos:
+            stack.append(ci)
+            ci += 1
+        while stack and calls[stack[-1]][1] >= d:
+            span_ends[stack.pop()] = pos
+    out = []
+    for (call, _), span_end in zip(calls, span_ends):
         line_end = command.find("\n", span_end)
         stop = len(command) if line_end < 0 else line_end + 1  # a heredoc opener's newline
         messages = []
-        for ms in MESSAGE_START.finditer(command, call.end(), stop):
-            if ms.start() >= span_end or len(messages) == 2:
-                break
-            messages.append(ms)
+        for cand in _MESSAGE_CANDIDATE.finditer(command, call.end(), span_end):
+            ms = MESSAGE_START.match(command, cand.start(), stop)
+            if ms:
+                messages.append(ms)
+                if len(messages) == 2:
+                    break
         if not messages:
             continue
         heredoc_subject = len(messages) > 1 and command[messages[0].end():].lstrip().startswith("<<")
