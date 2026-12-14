@@ -14,6 +14,7 @@ any later MCP or HTTP adapter expose; the core knows nothing of them.
 from __future__ import annotations
 
 import functools
+import os
 
 from typing import Any
 import json
@@ -108,6 +109,8 @@ def respond(invocation: dict[str, Any], *, rootdir: str = "", machine: str = "")
     return verbs.respond(desk, invocation, machine=machine or None, gate=gate)
 
 
+#: the library commands a reference check may run, comma-separated, when the caller names none
+LIBRARIES_ENV = "EQUERRY_LIBRARIES"
 _NO_DESK = "no desk at that root"  # reading never creates a desk, and never names the path
 
 
@@ -149,7 +152,7 @@ def decision_stats(*, rootdir: str = "", since: str = "", quick_seconds: float =
 
 
 def team_log(log: str, line: dict[str, Any] | str, *, team: str = "", records: str = "") -> dict[str, Any]:
-    """Append a validated line (an object, or its JSON text) to a team's ``coverage`` or ``growth`` log. See :func:`equerry.teams.log_line`."""
+    """Append a validated line (an object, or its JSON text) to a team's ``coverage``, ``growth`` or ``exams`` log. See :func:`equerry.teams.log_line`."""
     if isinstance(line, str):
         try:
             line = _loads(line)
@@ -223,22 +226,39 @@ def team_roster(root: str = ".", *, team: str = "") -> list[dict[str, Any]]:
     return teams.roster(root, team=team)
 
 
-def team_refs(root: str = ".", *, team: str = "", teams_dir: str = "teams", write_index: bool = False,
-              libraries: str = "") -> dict[str, Any]:
+def _libraries(libraries: str) -> tuple[str, ...]:
+    """The library commands a check may run: the argument, else ``$EQUERRY_LIBRARIES``, comma-separated."""
+    return tuple(name.strip() for name in (libraries or os.environ.get(LIBRARIES_ENV, "")).split(",") if name.strip())
+
+
+def team_refs(root: str = ".", *, team: str = "", teams_dir: str = "teams", libraries: str = "") -> dict[str, Any]:
     """A team's reference cards (``<teams_dir>/<team>/references/<slug>.md``), read from their frontmatter and
-    checked: ``{ok, cards, legacy, problems, due, notes, index}``. ``problems`` lists a card missing a field or
-    a section, whose original does not resolve, or absent from the team's index; ``due`` the cards whose
-    recheck date has passed; ``legacy`` the reference files that are not cards (never a problem).
-    ``write_index`` first rewrites the generated region of each team's ``references/README.md`` from the
-    cards (``team`` empty: every team that has cards). ``libraries``: the library commands, comma-separated,
-    that an ``original: <library>:<id>`` may be asked of (``<library> path <id>``); empty reads
-    ``$EQUERRY_LIBRARIES``, and a library not named is left unchecked. See :mod:`equerry.refs`."""
-    resolver = functools.partial(refs.resolve_original, libraries=tuple(n.strip() for n in libraries.split(",") if n.strip())) if libraries else refs.resolve_original
-    written = []
-    if write_index:
-        names = [team] if team else sorted({row["team"] for row in refs.cards(root, teams_dir=teams_dir, resolver=resolver)["cards"]})
-        written = [refs.write_index(root, team=name, teams_dir=teams_dir, resolver=resolver) for name in names]
-    return {**refs.check(root, team=team, teams_dir=teams_dir, resolver=resolver), "index": written}
+    checked; writes nothing: ``{ok, cards, legacy, problems, due, notes}``. ``problems`` lists a card whose
+    frontmatter breaks the contract (``ReferenceCard``), missing a section, whose original is missing, or a team
+    index whose generated rows differ from the cards (then run ``team-refs-index``); ``due`` the cards whose
+    recheck date has passed; ``legacy`` the reference files that are not cards (never a problem). ``libraries``:
+    the library commands, comma-separated, that an ``original: <library>:<id>`` may be asked of (``<library>
+    path <id>``: exit 0 found, 1 not found); empty reads ``$EQUERRY_LIBRARIES``, and a library not named is left
+    unchecked (a note). See :mod:`equerry.refs`."""
+    resolver = functools.partial(refs.resolve_original, libraries=_libraries(libraries))
+    return refs.check(root, team=team, teams_dir=teams_dir, resolver=resolver)
+
+
+def team_refs_index(root: str = ".", *, team: str = "", teams_dir: str = "teams") -> dict[str, Any]:
+    """Rewrite the generated region of a team's ``references/README.md`` from its cards (``team`` empty: every
+    team that has cards). Only that region changes; a file whose markers are duplicated or unpaired is refused
+    and left alone. Returns ``{"ok": bool, "indexes": [{ok, path, changed | problem}]}``."""
+    names = [team] if team else sorted({row["team"] for row in refs.cards(root, teams_dir=teams_dir)["cards"]})
+    written = [refs.write_index(root, team=name, teams_dir=teams_dir) for name in names]
+    return {"ok": all(one["ok"] for one in written), "indexes": written}
+
+
+def team_exams(root: str = ".", *, team: str = "", teams_dir: str = "teams", records: str = "", model: str = "") -> dict[str, Any]:
+    """Where each rostered primitive stands in the exam registry: its last result, and the ids never examined,
+    with cases written and never run, examined at another version, or (``model`` given) on another model.
+    Reads the rosters under ``<root>/<teams_dir>`` and the exam logs under ``records``; writes nothing.
+    See :func:`equerry.teams.exam_standing`."""
+    return teams.exam_standing(root, team=team, teams_dir=teams_dir, records=records, model=model)
 
 
 def gate_check(*, rootdir: str = "") -> dict[str, Any]:
@@ -289,4 +309,4 @@ def expectations_due(*, rootdir: str = "") -> list[dict[str, Any]] | dict[str, A
 
 
 TOOLS = [validate_file, kinds, list_items, get_item, submit, record, apply, respond, attempt, record_outcome,
-         expectations_due, decision_stats, team_log, team_roster, team_refs, consent_decide, gate_check]
+         expectations_due, decision_stats, team_log, team_roster, team_refs, team_refs_index, team_exams, consent_decide, gate_check]

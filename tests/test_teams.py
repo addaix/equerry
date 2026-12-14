@@ -113,12 +113,12 @@ def test_the_vocabularies_are_the_schemas_and_the_line_shapes_are_contract_defin
 
 
 EXAM = {"when": "2026-12-14T16:20", "team": "legal", "subject": "legal/contract-register", "exam": "teams/legal/evals/contract-register.json",
-        "kind": "value-added", "pass": 9, "total": 10}
+        "kind": "value-added", "status": "run", "pass": 9, "total": 10}
 
 
 def test_an_exam_line_is_appended_with_its_other_facts(tmp_path):
     line = {**EXAM, "subject_version": "2", "model": "some-model", "trials": 3, "baseline": {"pass": 6, "total": 10, "arm": "without"},
-            "graders": ["model-blind"], "run_by": "session"}
+            "graders": ["model-blind"], "cases_by": "checker", "run_by": "session", "cost": {"agent_calls": 60}}
     answer = teams.log_line("exams", line, records=str(tmp_path))
     assert answer == {"ok": True, "written": str(tmp_path / "legal" / "exams.jsonl")}
     assert json.loads((tmp_path / "legal" / "exams.jsonl").read_text()) == line
@@ -127,19 +127,50 @@ def test_an_exam_line_is_appended_with_its_other_facts(tmp_path):
 @pytest.mark.parametrize("line, expect", [
     ({**EXAM, "kind": "vibes"}, "kind"),
     ({k: v for k, v in EXAM.items() if k != "subject"}, "subject"),
+    ({k: v for k, v in EXAM.items() if k != "status"}, "status"),
     ({**EXAM, "pass": -1}, "pass"),
     ({**EXAM, "pass": "9"}, "pass"),
+    ({**EXAM, "pass": 11}, "pass: more than total"),
+    ({k: v for k, v in EXAM.items() if k != "total"}, "they come together"),
+    ({k: v for k, v in EXAM.items() if k not in ("pass", "total")}, "a run carries pass and total, or a rate"),
+    ({**EXAM, "status": "written"}, "carry no pass, total or rate"),
+    ({**EXAM, "rate": "high"}, "rate"),
+    ({**EXAM, "rate": 1.4}, "rate"),
+    ({**EXAM, "trials": 0}, "trials"),
+    ({**EXAM, "graders": ["vibes"]}, "graders"),
 ])
 def test_a_bad_exam_line_writes_nothing(tmp_path, line, expect):
     answer = teams.log_line("exams", line, records=str(tmp_path))
-    assert not answer["ok"] and any(expect in p for p in answer["problems"])
+    assert not answer["ok"] and any(expect in p for p in answer["problems"]), answer
     assert not (tmp_path / "legal").exists()
 
 
 def test_cases_written_and_not_run_and_a_result_known_only_as_a_rate_are_exam_lines(tmp_path):
-    not_run = {**EXAM, "kind": "trigger", "pass": None, "total": None, "note": "written, not yet run"}
-    imported = {**EXAM, "kind": "value-added", "pass": None, "total": None, "rate": 0.958, "baseline": {"rate": 0.95, "arm": "without"}, "source": "an earlier run"}
-    assert teams.log_line("exams", not_run, records=str(tmp_path))["ok"]
-    assert teams.log_line("exams", imported, records=str(tmp_path))["ok"]
-    assert len((tmp_path / "legal" / "exams.jsonl").read_text().splitlines()) == 2
+    bare = {k: v for k, v in EXAM.items() if k not in ("pass", "total")}
+    not_run = {**bare, "kind": "trigger", "status": "written", "cases_by": "checker"}
+    rated = {**bare, "status": "run", "rate": 0.8, "trials": 5}
+    imported = {**bare, "status": "imported", "rate": 0.6, "baseline": {"rate": 0.4, "arm": "without"}, "source": "an earlier run"}
+    dated_only = {**bare, "status": "imported", "note": "a date only"}
+    for line in (not_run, rated, imported, dated_only):
+        assert teams.log_line("exams", line, records=str(tmp_path)) == {"ok": True, "written": str(tmp_path / "legal" / "exams.jsonl")}
     assert set(teams.EXAM_KINDS) == {"static", "trigger", "value-added", "capability", "regression", "nuance", "reference-use"}
+
+
+def test_the_exam_standing_of_rostered_primitives_is_read_from_the_logs(tmp_path):
+    root, records = tmp_path / "instance", tmp_path / "records"
+    (root / "teams" / "legal").mkdir(parents=True)
+    entry = "- {{id: legal/{name}, kind: skill, version: '{version}', status: {status}, evals: teams/legal/evals/{name}.json}}\n"
+    (root / "teams" / "legal" / "roster.yaml").write_text("".join(entry.format(name=n, version=v, status=s) for n, v, s in [
+        ("examined", "2", "active"), ("moved-on", "3", "active"), ("cases-only", "1", "active"), ("untouched", "1", "active"), ("gone", "1", "retired")]))
+    bare = {k: v for k, v in EXAM.items() if k not in ("pass", "total", "subject")}
+    for line in [{**EXAM, "subject": "legal/examined", "subject_version": "2", "model": "model-a"},
+                 {**EXAM, "subject": "legal/moved-on", "subject_version": "2", "model": "model-b", "when": "2026-11-01T09:00"},
+                 {**bare, "subject": "legal/cases-only", "status": "written"},
+                 {**EXAM, "team": "other", "subject": "a-skill-on-no-roster"}]:
+        assert teams.log_line("exams", line, records=str(records))["ok"]
+    out = tools.team_exams(str(root), records=str(records), model="model-a")
+    assert [row["id"] for row in out["subjects"]] == ["legal/examined", "legal/moved-on", "legal/cases-only", "legal/untouched"]  # a retired entry is not owed an exam
+    assert out["never"] == ["legal/untouched"] and out["written"] == ["legal/cases-only"]
+    assert out["old_version"] == ["legal/moved-on"] and out["other_model"] == ["legal/moved-on"] and out["unlisted"] == ["a-skill-on-no-roster"]
+    assert out["subjects"][0]["last"] == {"when": "2026-12-14T16:20", "kind": "value-added", "status": "run", "pass": 9, "total": 10, "model": "model-a", "subject_version": "2"}
+    assert tools.team_exams(str(root), records=str(records))["other_model"] == []  # no model named: no claim about models

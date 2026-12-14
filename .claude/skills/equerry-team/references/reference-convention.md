@@ -16,33 +16,37 @@ Use only a copy that is legal to hold (the principal's own file, an open-access 
 
 ## 2. The card: `<Teams>/<team>/references/<slug>.md`
 
-One flat file per source. The frontmatter is the single source for the index row and the roster entry. Required keys first, then the optional ones.
+One flat file per source. The frontmatter is the single source for the index row and the roster entry. Required keys first (through `status`), then the optional ones; the example is a made-up source.
+
+```yaml
+---
+ref: things-hold-2025               # equals the file name; the roster id is <team>/<ref>
+title: "Things mostly hold: a study of ten settings"   # quote any value that contains ": " or starts with a special character
+kind: paper                         # paper | book | report | article | standard | dataset | talk
+original: shelf:things-hold-2025    # how to reach the original: see "Locators" below
+retrieved: 2026-12-14               # when the original was obtained or last read
+read_when: "an ask about whether things hold, or how many settings were tested"   # the asks that should open this card, in the asker's words
+verdict: use-with-care              # use | use-with-care | background | do-not-use
+recheck: 2027-06-01                 # when to verify again (table below), or never
+status: active                      # proposed | active | superseded | retired
+authors: "A. Author, B. Author"
+year: 2025
+edition: 2                          # edition or version, when it matters
+identifier: "10.1234/things.2025"   # DOI or ISBN
+url: https://example.org/things
+archived: https://archive.example.org/things   # an archived copy, for a web source
+claims_as_of: 2025-06               # date of the underlying claims (publication, or the data's cut-off)
+not_for: "pricing of things"        # asks that look close but that this card does not settle
+evidence: "one lab, ten settings, no replication"   # what kind of evidence, how strong
+recheck_on: [a change of the model the team runs on, a new edition]   # events that should trigger a recheck
+conflicts_with: [things-do-not-hold]   # another card of this team that disagrees; recorded on both cards
+read_by: {model: some-model, date: 2026-12-14, depth: full}   # full | skim | sections <a>-<b>
+---
+```
+
+Add `superseded_by: <slug>` when `status` is `superseded` (the check requires it). The keys and their words are the contract's (`ReferenceCard` in `equerry.schema.json`); a key the contract does not know is kept and not indexed. The body follows the frontmatter in the same file:
 
 ```markdown
----
-ref: <slug>                         # equals the file name; the roster id is <team>/<slug>
-title: "<full title>"                # quote any value that contains ": " or starts with a special character
-kind: paper                         # paper | book | report | article | standard | dataset | talk
-original: <library>:<source-id>     # how to reach the original: see "Locators" below
-retrieved: 2026-12-14               # when the original was obtained or last read
-read_when: "<one line: the asks that should open this card, in the asker's words>"
-verdict: use                        # use | use-with-care | background | do-not-use
-recheck: 2027-06-01                 # when to verify again (table below), or "never"
-status: active                      # proposed | active | superseded | retired
-authors: "<as cited>"
-year: 2025
-edition: <edition or version, when it matters>
-identifier: <DOI or ISBN>
-url: <canonical URL>
-archived: <URL of an archived copy, for a web source>
-claims_as_of: 2025-06               # date of the underlying claims (publication, or the data's cut-off)
-not_for: "<one line: asks that look close but that this card does not settle>"
-evidence: "<one line: what kind of evidence, how strong>"
-recheck_on: [<an event that should trigger a recheck: a model change, a release of X>]
-conflicts_with: [<slug of another card of this team that disagrees>]   # recorded on both cards
-superseded_by: <slug>               # when status is superseded
-read_by: {model: <id>, date: 2026-12-14, depth: full}   # full | skim | sections <a>-<b>
----
 # <Title, as a claim when possible>
 
 ## Use this when
@@ -66,7 +70,7 @@ read_by: {model: <id>, date: 2026-12-14, depth: full}   # full | skim | sections
 <the questions this card cannot answer, with pointers: a section, a page range, a heading>
 ```
 
-**Locators** (`original:`): `<library>:<source-id>` for a source in the host's library, where `<library>` is the library's command (the check runs `<library> path <source-id>`, which must exit 0 when the library holds that source, and only for a library the caller named with `--libraries` or `EQUERRY_LIBRARIES`: a card never chooses the command that runs); a path relative to the instance's root; `$PP/<path>` under the host's projects folder; a URL or a DOI.
+**Locators** (`original:`): `<library>:<source-id>` for a source in the host's library, where `<library>` is the library's command (the check runs `<library> path <source-id>`: exit 0 says the library holds that source, exit 1 that it does not, anything else leaves the card unchecked; and only for a library the caller named with `--libraries` or `EQUERRY_LIBRARIES`: a card never chooses the command that runs); a path relative to the instance's root; `$PP/<path>` under the host's projects folder; a URL or a DOI.
 
 **Rules for the card.**
 
@@ -92,7 +96,7 @@ read_by: {model: <id>, date: 2026-12-14, depth: full}   # full | skim | sections
 
 ## 3. Routing: the index, the domain skill, the roster, the exam
 
-- **Index.** `<Teams>/<team>/references/README.md` has a generated region listing one row per card: the card, its `read_when` in bold (and `not_for`), then what it is and its recheck date. Write it with `python -m equerry team-refs -r <instance root> --team <team> --write-index`; never edit those rows by hand. Pointers that are not cards (a folder of another repository, a tool) stay in the hand-written rows above the region.
+- **Index.** `<Teams>/<team>/references/README.md` has a generated region listing one row per card: the card, its `read_when` in bold (and `not_for`), then what it is and its recheck date. Write it with `python -m equerry team-refs-index -r <instance root> [--team <team>]`; never edit those rows by hand. Only the region between its two marker lines changes, and a file whose markers are duplicated or have lost their pair is refused and left alone. Pointers that are not cards (a folder of another repository, a tool) stay in hand-written rows outside the region.
 - **Domain skill.** The team's `SKILL.md` says: read the index before answering, open the card whose `read_when` matches the ask, and names any default lens (a card read for every ask of a kind). It never restates a card's content.
 - **Roster.** One entry per card: `kind: reference`, `where: <Teams>/<team>/references/<slug>.md`, `sources: [<the original's locator>]`, `evals:` as below.
 - **Exam.** `<Teams>/<team>/evals/<slug>.json`: three to six asks the card should settle (each with the expected point and the number of the takeaway it rests on) and one or two asks that look close and should not open it. Written by the `checker` or another agent that did not write the card. Each run of it is one line of the team's exam registry (`team-files.md`), `kind: reference-use`.
@@ -103,14 +107,14 @@ From the card: the `original:` locator and "Open the original for". Without the 
 
 ## 5. The check
 
-`python -m equerry team-refs -r <instance root> [--team <team>] [--libraries <library>]` prints `{ok, cards, legacy, problems, due, notes, index}`:
+`python -m equerry team-refs -r <instance root> [--team <team>] [--libraries <library>]` reads and checks, and writes nothing. It prints `{ok, cards, legacy, problems, due, notes}`:
 
-- `problems` (then `ok` is false): a card whose frontmatter is not valid YAML (an unquoted value containing `: ` is the usual cause), missing a required key or a body section, naming a kind, verdict or status outside the vocabulary, with a takeaway that has no mark, whose `original` does not resolve, whose `conflicts_with` is not mutual, or whose index row is missing or out of date;
+- `problems` (then `ok` is false): a card whose frontmatter is not valid YAML (an unquoted value containing `: ` is the usual cause) or breaks the contract (a required key missing, a kind, verdict or status outside the vocabulary, a date that is not one), missing a body section, with a takeaway that has no mark, whose `original` is missing, whose `conflicts_with` is not mutual; and an index whose generated rows differ from the cards (a row missing, out of date, or left behind by a retired card: write the index again);
 - `due`: active cards whose `recheck` date has passed;
 - `legacy`: files in `references/` that are not cards (no `ref` in their frontmatter). They are never a problem: a team adopts the convention one source at a time;
 - `notes`: what could not be checked on this machine (no library command, no projects folder set).
 
-Run it after writing or editing a card, and in the team review.
+Run it after writing or editing a card. Nothing else has to remember it: a non-empty `due` or `problems` is the trigger for a maintenance pass, so the host's brief or the team review runs this command and acts on what it prints.
 
 ## Sources
 

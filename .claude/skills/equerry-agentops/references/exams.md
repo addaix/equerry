@@ -22,7 +22,7 @@ Write negative cases in every set: an exam with only "should" cases rewards a pr
 
 ## 3. Who writes, who runs, who grades
 
-- **The author never writes its own exam and never grades it.** Cases come from the `checker` or another agent given the primitive's purpose and its failing cases, not its text alone; a person's real failed ask is the best case there is [9].
+- **The author never writes its own exam and never grades it.** Cases come from the `checker`, or another agent, in a fresh context that is given the primitive's files and its failing cases by path and never the author's reasoning; a sub-agent briefed with the author's rationale is still the author. A person's real failed ask is the best case there is [9]. The writer is recorded twice: `written_by` in the case file, `cases_by` on each registry line, beside the primitive's own `author_model`. The same name on both sides is a finding, not a pass.
 - **Cases live outside what an improvement loop may edit.** A loop that can rewrite its own exam will pass it.
 - **A program grades whatever a program can decide** (a file exists, a test passes, a tool was called). A model grades the rest, blind to the arm, with the expectations written before the run.
 - **The model is recorded.** A result holds for the model it was run on; a model change makes it history, not evidence.
@@ -30,7 +30,7 @@ Write negative cases in every set: an exam with only "should" cases rewards a pr
 ## 4. How many, and reading a difference
 
 - Start with 20 to 50 cases drawn from real failures for a primitive that matters [9]; a handful (3 to 10) is the floor this organisation accepts for a new primitive, and says only "not obviously broken".
-- Several trials per case and arm: answers vary between runs (the harness's own evaluator defaults to three [11]).
+- Several trials per case and arm: answers vary between runs (the harness's own evaluator defaults to three [11]). So a run costs cases x arms x trials sessions: say that number before starting, in one dispatch per change (`SKILL.md`, "Running exams").
 - Both arms answer the same cases, so compare case by case (the paired difference), and treat cases that share a source as one group [12]. With a handful of cases, report the counts and the cases that flipped; do not report a percentage as if it were a rate.
 - A with-versus-without difference that is zero is a finding: the primitive is a retirement candidate, or the cases do not need it.
 - Count the cost before running: cases x arms x trials x primitives. Examining everything is rarely worth it; examine what is used most, what guards a costly mistake, and what just changed.
@@ -47,6 +47,6 @@ Write negative cases in every set: an exam with only "should" cases rewards a pr
 
 ## 6. The registry: one line per run
 
-Every run, of any kind, by any tool, is one line of the owning team's `exams.jsonl` (`python -m equerry team-log exams`; fields in `equerry-team/references/team-files.md`). A primitive that belongs to no team is logged under `agentops`. The line says what was examined and at which version, with which cases, on which model, how many passed of how many, the baseline when there was one, who ran it and where the transcripts are. "Written, not yet run" is a line too (`pass` and `total` null), so the gap is visible instead of silent.
+Every run, of any kind, by any tool, is one line of the owning team's `exams.jsonl` (`python -m equerry team-log exams`; fields in `equerry-team/references/team-files.md`). A primitive that belongs to no team is logged under `agentops`. The line says what was examined and at which version, with which cases, on which model, how many passed of how many, the baseline when there was one, who ran it and where the transcripts are. "Written, not yet run" is a line too (`status: written`, no result), so the gap is on record.
 
-Read the registry before trusting a primitive, before editing it (what must still pass?) and in the maintenance pass (what was never examined, what was examined on a model no longer in use).
+Nothing depends on remembering to read it: `python -m equerry team-exams -r <instance root> [--model <id>]` joins the rosters with every team's log and lists what was never examined, what has cases never run, and what was last examined at another version or on another model. Run it before trusting a primitive, before editing one (what must still pass?) and as the trigger of a maintenance pass; a lead reads `<Team records>/*/exams.jsonl` itself.

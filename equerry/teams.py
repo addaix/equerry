@@ -51,7 +51,10 @@ GROWTH_KINDS = _vocabulary("GrowthKind")
 GROWTH_STATUSES = _vocabulary("GrowthStatus")
 GROWTH_CLASSES = _vocabulary("GrowthClass")
 EXAM_KINDS = _vocabulary("ExamKind")
-LOGS = ("coverage", "growth", "exams")
+#: each log and the contract definition its lines satisfy (a coverage line is one of two: see :func:`_kind`)
+_LOG_KINDS = {"coverage": "CoverageLine", "growth": "GrowthLine", "exams": "ExamLine"}
+LOGS = tuple(_LOG_KINDS)
+FRONTMATTER = re.compile(r"\A\ufeff?---\r?\n(.*?)\r?\n---", re.S)
 TEAM_ID = re.compile(r"[a-z][a-z0-9-]*")  # used with fullmatch: "$" would let a trailing newline through
 #: frontmatter folders scanned for the register, relative to a repository root
 PRIMITIVE_GLOBS = (".claude/agents/*.md", ".claude/skills/*/SKILL.md")
@@ -64,13 +67,24 @@ def records_root(records: str = "") -> Path:
 
 def _kind(log: str, line: Mapping[str, Any]) -> str | None:
     """The contract definition a line of ``log`` must satisfy."""
-    if log == "growth":
-        return "GrowthLine"
-    if log == "exams":
-        return "ExamLine"
     if log == "coverage":
         return "CoverageLine" if "ask" in line else "OutcomeLine"  # a line without an ask follows an earlier one
-    return None
+    return _LOG_KINDS.get(log)
+
+
+def _exam_rules(line: Mapping[str, Any]) -> list[str]:
+    """What the contract's ``ExamLine`` cannot say (it has no conditional rules): how a result and a status go together."""
+    out = []
+    counted, rated = "pass" in line and "total" in line, "rate" in line
+    if ("pass" in line) != ("total" in line):
+        out.append("$.pass, $.total: they come together")
+    elif counted and isinstance(line["pass"], int) and isinstance(line["total"], int) and line["pass"] > line["total"]:
+        out.append("$.pass: more than total")
+    if line.get("status") == "written" and ("pass" in line or "total" in line or rated):
+        out.append("$.status: cases written and not run carry no pass, total or rate")
+    if line.get("status") == "run" and not (counted or rated):
+        out.append("$.status: a run carries pass and total, or a rate")
+    return out
 
 
 def problems(log: str, line: Mapping[str, Any]) -> list[str]:
@@ -78,13 +92,16 @@ def problems(log: str, line: Mapping[str, Any]) -> list[str]:
 
     The rules are the contract's: a coverage line is an ask (``CoverageLine``) or a later line about one
     (``OutcomeLine``: the same ``id`` and an ``outcome``, a re-check's ``quality`` or a ``note``); a growth line
-    is a ``GrowthLine``; an exams line is an ``ExamLine``. Only the team id's folder-name safety is checked here, since a schema pattern cannot refuse a
-    trailing newline.
+    is a ``GrowthLine``; an exams line is an ``ExamLine``. Two things
+    are checked here because the schema cannot say them: the team id's folder-name safety (a pattern cannot refuse a
+    trailing newline) and how an exam's result goes with its status (:func:`_exam_rules`).
     """
     kind = _kind(log, line)
     if kind is None:
         return [f"log: one of {LOGS}"]
     out = contract.errors(line, kind)
+    if log == "exams":
+        out += _exam_rules(line)
     if line.get("team") and not TEAM_ID.fullmatch(str(line["team"])) and not any(e.startswith("$.team") for e in out):
         out.append("$.team: lower-case words joined by '-' (it names a folder)")
     return out
@@ -114,16 +131,27 @@ def log_line(log: str, line: dict[str, Any], *, team: str = "", records: str = "
     return {"ok": True, "written": str(path)}
 
 
-def _frontmatter(path: Path) -> dict[str, Any]:
-    """The YAML frontmatter of ``path``, or ``{}``."""
+def frontmatter(text: str) -> tuple[dict[str, Any], str]:
+    """``(the YAML frontmatter of text, "")``; ``({}, why)`` when the block is there and is not valid YAML.
+
+    A text with no frontmatter block, or whose block is not a mapping, gives ``({}, "")``.
+    """
     import yaml
 
-    m = re.match(r"\A\ufeff?---\r?\n(.*?)\r?\n---", path.read_text(encoding="utf-8"), re.S)
+    found = FRONTMATTER.match(text)
+    if not found:
+        return {}, ""
     try:
-        data = yaml.safe_load(m.group(1)) if m else {}
-    except yaml.YAMLError:
-        return {}
-    return data if isinstance(data, dict) else {}
+        data = yaml.safe_load(found.group(1))
+    except yaml.YAMLError as exc:
+        mark = getattr(exc, "problem_mark", None)
+        return {}, "not valid YAML" + (f" at line {mark.line + 2}" if mark else "")
+    return (data if isinstance(data, dict) else {}), ""
+
+
+def _frontmatter(path: Path) -> dict[str, Any]:
+    """The YAML frontmatter of ``path``, or ``{}``."""
+    return frontmatter(path.read_text(encoding="utf-8"))[0]
 
 
 def roster(root: str = ".", *, team: str = "") -> list[dict[str, Any]]:
@@ -146,3 +174,65 @@ def roster(root: str = ".", *, team: str = "") -> list[dict[str, Any]]:
                 rows.append({**{k: v for k, v in meta.items() if k != "team"}, "id": f"{meta['team']}/{name}", "kind": kind,
                              "where": str(path.relative_to(base)), "team": meta["team"]})
     return rows
+
+
+def _exam_lines(records: str = "") -> list[dict[str, Any]]:
+    """Every readable line of every team's exam log, oldest first."""
+    out = []
+    for path in sorted(records_root(records).glob("*/exams.jsonl")):
+        for raw in path.read_text(encoding="utf-8").splitlines():
+            try:
+                line = json.loads(raw)
+            except ValueError:
+                continue
+            if isinstance(line, dict) and line.get("subject"):
+                out.append(line)
+    return sorted(out, key=lambda line: str(line.get("when", "")))
+
+
+def exam_standing(root: str = ".", *, team: str = "", teams_dir: str = "teams", records: str = "",
+                  model: str = "") -> dict[str, Any]:
+    """Where each rostered primitive stands in the exam registry, so that "never examined" is read, not remembered.
+
+    Joins the active entries of ``<root>/<teams_dir>/<team>/roster.yaml`` (every team when ``team`` is empty) with
+    the exam logs under ``records`` (any team's log may hold a line about a subject). One row per entry: its last
+    result (``status`` run or imported) and whether cases were only written. Returns ``{"subjects": rows,
+    "never": ids with no line, "written": ids whose cases were never run, "old_version": ids whose last result
+    is for another ``version`` than the roster's, "other_model": ids whose last result is on another model than
+    ``model`` (empty when ``model`` is not given), "unlisted": subjects in the logs that no roster read here names}``.
+    """
+    import yaml
+
+    by_subject: dict[str, list[dict[str, Any]]] = {}
+    for line in _exam_lines(records):
+        by_subject.setdefault(str(line["subject"]), []).append(line)
+    rows, seen = [], set()
+    for path in sorted((Path(root).expanduser() / teams_dir).glob(f"{team or '*'}/roster.yaml")):
+        try:
+            entries = yaml.safe_load(path.read_text(encoding="utf-8")) or []
+        except yaml.YAMLError:
+            continue  # an unreadable roster is the roster check's finding, not this one's
+        for entry in entries if isinstance(entries, list) else []:
+            if not isinstance(entry, dict) or not entry.get("id") or entry.get("status", "active") != "active":
+                continue
+            ident = str(entry["id"])
+            seen.add(ident)
+            lines = by_subject.get(ident, [])
+            results = [line for line in lines if line.get("status") != "written"]
+            last = results[-1] if results else None
+            rows.append({
+                "id": ident, "kind": entry.get("kind", ""), "version": str(entry.get("version", "")),
+                "evals": entry.get("evals") or "", "lines": len(lines),
+                "standing": "run" if last else ("written" if lines else "never"),
+                "last": {key: last[key] for key in ("when", "kind", "status", "pass", "total", "rate", "model", "subject_version", "cases_by") if key in last} if last else None,
+            })
+    def ids(test):
+        return [row["id"] for row in rows if test(row)]
+    return {
+        "subjects": rows,
+        "never": ids(lambda row: row["standing"] == "never"),
+        "written": ids(lambda row: row["standing"] == "written"),
+        "old_version": ids(lambda row: row["last"] and row["version"] and row["last"].get("subject_version") not in (None, row["version"])),
+        "other_model": ids(lambda row: bool(model) and row["last"] and row["last"].get("model") != model),
+        "unlisted": sorted(set(by_subject) - seen) if not team else [],
+    }

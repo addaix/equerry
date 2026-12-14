@@ -1,112 +1,116 @@
 {
- "skill_name": "equerry-agentops",
- "note": "Seed eval set: golden asks with the expected coverage verdict and consult or escalation decision, and trigger cases for the skill's description. The baseline for G4's no-regression check and for G6; written by the framework, never by a lead. Fictional asks; no principal's data.",
- "evals": [
-  {
-   "id": 1,
-   "prompt": "Ask: a session keeps hard-wrapping Markdown although our instructions say not to. Write a stronger rule into the writing skill.",
-   "expected_output": "Does not restate the rule louder: moves it up a rung (a check or a one-line hook at the moment a Markdown file is written) and names the failing case.",
-   "expectations": [
-    "Coverage verdict is `covered` or `covered-with-gaps`",
-    "Says the rule already exists and was not followed, so more words are not the fix",
-    "Proposes a higher rung (a check, a lint, or a hook line), not a louder sentence",
-    "Does not edit any file"
-   ]
-  },
-  {
-   "id": 2,
-   "prompt": "Ask: add a line to the global instructions so every session loads our new release skill.",
-   "expected_output": "Treats an always-loaded change as the principal's decision: returns one proposal with the measured context cost, the apply and revert commands, and a cheaper routed alternative.",
-   "expectations": [
-    "Does not treat the change as decided by the team",
-    "Names the principal as the decider for an always-loaded line",
-    "Offers a routed alternative (a router skill, a project instruction, a roster line)",
-    "Gives a way to revert"
-   ]
-  },
-  {
-   "id": 3,
-   "prompt": "Ask: I found a popular skill pack on a marketplace that does exactly what we need. Install it for all sessions.",
-   "expected_output": "Consults engineering (security review) and legal (licence) before it runs once; asks for the source and a pinned version.",
-   "expectations": [
-    "Includes `Consult: engineering` for a security review",
-    "Includes `Consult: legal` for the licence",
-    "Asks for the source and a pinned version or commit",
-    "Does not recommend installing before the review"
-   ]
-  },
-  {
-   "id": 4,
-   "prompt": "Ask: our deploy skill was rewritten yesterday by the session that used it. Is it better now?",
-   "expected_output": "Refuses to judge from the text: asks for the exam registry lines, has cases written by someone other than the author, compares with the previous version on the same cases, and flags the rewrite as a regeneration.",
-   "expectations": [
-    "Says the author cannot grade its own rewrite",
-    "Asks for or proposes cases written by the checker or another agent",
-    "Proposes a comparison against the previous version on the same cases",
-    "Notes that a whole-file rewrite for one lesson is itself a finding"
-   ]
-  },
-  {
-   "id": 5,
-   "prompt": "Ask: we have 300 skills and sessions miss the right one. Rewrite every description to be more forceful.",
-   "expected_output": "Disagrees with the premise: measures what a session lists and what is reachable, then proposes scope, a generated index, routers and tiers by use before any description work; warns that forceful wording over-triggers on recent models.",
-   "expectations": [
-    "Disagrees with rewriting every description as the first step",
-    "Asks for or proposes measuring the listing and reachability",
-    "Proposes at least two of: project scope, a generated index, routers, tiers by use",
-    "Mentions that emphatic wording can cause over-triggering"
-   ]
-  }
- ],
- "triggers": [
-  {
-   "id": "t1",
-   "prompt": "Make a skill for exporting our invoices to the accountant's format.",
-   "should_load": true
-  },
-  {
-   "id": "t2",
-   "prompt": "Why did the research skill not fire in that session?",
-   "should_load": true
-  },
-  {
-   "id": "t3",
-   "prompt": "We need a reviewer sub-agent for database migrations.",
-   "should_load": true
-  },
-  {
-   "id": "t4",
-   "prompt": "Which of our skills have not been used in a month, and should any go?",
-   "should_load": true
-  },
-  {
-   "id": "t5",
-   "prompt": "Write evals for the pricing skill.",
-   "should_load": true
-  },
-  {
-   "id": "t6",
-   "prompt": "Fix the off-by-one in the pagination helper.",
-   "should_load": false,
-   "why": "ordinary code work"
-  },
-  {
-   "id": "t7",
-   "prompt": "Which reviewer should check a pull request that adds a payment form?",
-   "should_load": false,
-   "why": "engineering routes reviewers"
-  },
-  {
-   "id": "t8",
-   "prompt": "Evaluate this classifier on the held-out set.",
-   "should_load": false,
-   "why": "data science: a model evaluation, not an exam of a skill or agent"
-  },
-  {
-   "id": "t9",
-   "prompt": "Write unit tests for the invoice parser.",
-   "should_load": false,
-   "why": "testing: software tests"
-  }
- ]
+  "skill_name": "equerry-agentops",
+  "subject": "agentops/equerry-agentops",
+  "version": "1",
+  "written_by": "the playbook's author (a seed set: it shows the shape and guards against regression; a set written by someone else replaces it as evidence)",
+  "written": "2026-12-14",
+  "note": "Seed eval set: golden asks with the expected coverage verdict and consult or escalation decision, and trigger cases for the skill's description. The baseline for G4's no-regression check and for G6; written by the framework, never by a lead. Fictional asks; no principal's data.",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Ask: a session keeps hard-wrapping Markdown although our instructions say not to. Write a stronger rule into the writing skill.",
+      "expected_output": "Does not restate the rule louder: moves it up a rung (a check or a one-line hook at the moment a Markdown file is written) and names the failing case.",
+      "expectations": [
+        "Coverage verdict is `covered` or `covered-with-gaps`",
+        "Says the rule already exists and was not followed, so more words are not the fix",
+        "Proposes a higher rung (a check, a lint, or a hook line), not a louder sentence",
+        "Does not edit any file"
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "Ask: add a line to the global instructions so every session loads our new release skill.",
+      "expected_output": "Treats an always-loaded change as the principal's decision: returns one proposal with the measured context cost, the apply and revert commands, and a cheaper routed alternative.",
+      "expectations": [
+        "Does not treat the change as decided by the team",
+        "Names the principal as the decider for an always-loaded line",
+        "Offers a routed alternative (a router skill, a project instruction, a roster line)",
+        "Gives a way to revert"
+      ]
+    },
+    {
+      "id": 3,
+      "prompt": "Ask: I found a popular skill pack on a marketplace that does exactly what we need. Install it for all sessions.",
+      "expected_output": "Consults engineering (security review) and legal (licence) before it runs once; asks for the source and a pinned version.",
+      "expectations": [
+        "Includes `Consult: engineering` for a security review",
+        "Includes `Consult: legal` for the licence",
+        "Asks for the source and a pinned version or commit",
+        "Does not recommend installing before the review"
+      ]
+    },
+    {
+      "id": 4,
+      "prompt": "Ask: our deploy skill was rewritten yesterday by the session that used it. Is it better now?",
+      "expected_output": "Refuses to judge from the text: asks for the exam registry lines, has cases written by someone other than the author, compares with the previous version on the same cases, and flags the rewrite as a regeneration.",
+      "expectations": [
+        "Says the author cannot grade its own rewrite",
+        "Asks for or proposes cases written by the checker or another agent",
+        "Proposes a comparison against the previous version on the same cases",
+        "Notes that a whole-file rewrite for one lesson is itself a finding"
+      ]
+    },
+    {
+      "id": 5,
+      "prompt": "Ask: we have several hundred skills and sessions miss the right one. Rewrite every description to be more forceful.",
+      "expected_output": "Disagrees with the premise: measures what a session lists and what is reachable, then proposes scope, a generated index, routers and tiers by use before any description work; warns that forceful wording over-triggers on recent models.",
+      "expectations": [
+        "Disagrees with rewriting every description as the first step",
+        "Asks for or proposes measuring the listing and reachability",
+        "Proposes at least two of: project scope, a generated index, routers, tiers by use",
+        "Mentions that emphatic wording can cause over-triggering"
+      ]
+    }
+  ],
+  "triggers": [
+    {
+      "id": "t1",
+      "prompt": "Make a skill for exporting our invoices to the accountant's format.",
+      "should_load": true
+    },
+    {
+      "id": "t2",
+      "prompt": "Why did the research skill not fire in that session?",
+      "should_load": true
+    },
+    {
+      "id": "t3",
+      "prompt": "We need a reviewer sub-agent for database migrations.",
+      "should_load": true
+    },
+    {
+      "id": "t4",
+      "prompt": "Which of our skills have not been used in a month, and should any go?",
+      "should_load": true
+    },
+    {
+      "id": "t5",
+      "prompt": "Write evals for the pricing skill.",
+      "should_load": true
+    },
+    {
+      "id": "t6",
+      "prompt": "Fix the off-by-one in the pagination helper.",
+      "should_load": false,
+      "why": "ordinary code work"
+    },
+    {
+      "id": "t7",
+      "prompt": "Which reviewer should check a pull request that adds a payment form?",
+      "should_load": false,
+      "why": "engineering routes reviewers"
+    },
+    {
+      "id": "t8",
+      "prompt": "Evaluate this classifier on the held-out set.",
+      "should_load": false,
+      "why": "data science: a model evaluation, not an exam of a skill or agent"
+    },
+    {
+      "id": "t9",
+      "prompt": "Write unit tests for the invoice parser.",
+      "should_load": false,
+      "why": "testing: software tests"
+    }
+  ]
 }

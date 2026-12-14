@@ -1,10 +1,15 @@
 """A team's reference cards: read from frontmatter, checked, and the index generated from them."""
 
+import re
 from pathlib import Path
 
 import pytest
 
-from equerry import refs, tools
+from equerry import contract, refs, tools
+from equerry.kit import regions
+
+STALE = "the generated rows differ from the cards"
+CONVENTION = Path(__file__).parent.parent / ".claude" / "skills" / "equerry-team" / "references" / "reference-convention.md"
 
 CARD = """---
 ref: {ref}
@@ -55,12 +60,18 @@ def _write(folder: Path, ref: str, *, original: str = "https://example.org/thing
     return path
 
 
+def _index(root: Path, team: str = "legal") -> dict:
+    return refs.write_index(str(root), team=team)
+
+
 def test_a_good_card_with_its_index_row_passes(tmp_path):
     folder = _team(tmp_path)
     _write(folder, "things")
-    assert refs.check(str(tmp_path))["problems"] == ["teams/legal/references/things.md: its row in README.md is missing or out of date (run team-refs with write_index)"]
-    out = tools.team_refs(str(tmp_path), write_index=True)
-    assert out["ok"] and out["problems"] == [] and out["index"] == [str(folder / "README.md")]
+    assert refs.check(str(tmp_path))["problems"] == [f"teams/legal/references/README.md: {STALE} (write the index again)"]
+    assert tools.team_refs(str(tmp_path))["ok"] is False and not (folder / "README.md").exists()  # the check writes nothing
+    assert tools.team_refs_index(str(tmp_path)) == {"ok": True, "indexes": [{"ok": True, "path": str(folder / "README.md"), "changed": True}]}
+    out = tools.team_refs(str(tmp_path))
+    assert out["ok"] and out["problems"] == []
     assert "**an ask about things, or whether a thing holds**" in (folder / "README.md").read_text()
 
 
@@ -68,15 +79,43 @@ def test_the_index_keeps_hand_written_rows_and_is_stable(tmp_path):
     folder = _team(tmp_path)
     (folder / "README.md").write_text("# Legal: references\n\n| Pointer | For |\n|---|---|\n| `somewhere/else` | a pointer that is not a card |\n")
     _write(folder, "things")
-    refs.write_index(str(tmp_path), team="legal")
+    assert _index(tmp_path)["changed"]
     first = (folder / "README.md").read_text()
-    assert "a pointer that is not a card" in first and first.count(refs.END) == 1
+    assert "a pointer that is not a card" in first and regions.count_regions(first, refs.INDEX_REGION) == 1
+    (folder / "README.md").write_text(first + "\n## After the cards\n\nA section a person added below.\n")
     _write(folder, "more-things", extra="not_for: pricing\n")
-    refs.write_index(str(tmp_path), team="legal")
+    _index(tmp_path)
     second = (folder / "README.md").read_text()
-    assert second.count(refs.END) == 1 and "more-things.md" in second and "Not for: pricing" in second
-    refs.write_index(str(tmp_path), team="legal")
-    assert (folder / "README.md").read_text() == second
+    assert regions.count_regions(second, refs.INDEX_REGION) == 1 and "more-things.md" in second and "Not for: pricing" in second
+    assert second.endswith("\n## After the cards\n\nA section a person added below.\n")
+    assert _index(tmp_path)["changed"] is False and (folder / "README.md").read_text() == second
+
+
+def test_markers_that_are_duplicated_or_unpaired_are_refused_and_nothing_is_written(tmp_path):
+    folder = _team(tmp_path)
+    _write(folder, "things")
+    _index(tmp_path)
+    good = (folder / "README.md").read_text()
+    end = [line for line in good.splitlines() if line.startswith(regions.END_PREFIX)][0]
+    for broken, why in [(good.replace(end, "") + "\nText a person wrote after the rows.\n", "lost its end marker"),
+                        (good + "\n" + good, "2 generated regions"),
+                        ("# Legal\n\n" + end + "\n", "an end marker with no generated region")]:
+        (folder / "README.md").write_text(broken)
+        answer = _index(tmp_path)
+        assert answer["ok"] is False and why in answer["problem"]
+        assert (folder / "README.md").read_text() == broken  # the person's text is not touched
+        assert any(why in problem for problem in refs.check(str(tmp_path))["problems"])
+        assert tools.team_refs_index(str(tmp_path))["ok"] is False
+
+
+def test_a_region_in_the_first_drafts_markers_is_replaced_in_place(tmp_path):
+    folder = _team(tmp_path)
+    _write(folder, "things")
+    (folder / "README.md").write_text("# Legal\n\n## Cards\n\n<!-- cards:begin (generated) -->\n| old | rows |\n<!-- cards:end -->\n\n## After\n\nKept.\n")
+    assert _index(tmp_path)["changed"]
+    text = (folder / "README.md").read_text()
+    assert "cards:begin" not in text and "| old | rows |" not in text and text.endswith("\n## After\n\nKept.\n")
+    assert text.index("## Cards") < text.index("things.md") < text.index("## After") and refs.check(str(tmp_path))["ok"]
 
 
 def test_a_file_with_no_frontmatter_is_legacy_not_a_failure(tmp_path):
@@ -88,17 +127,40 @@ def test_a_file_with_no_frontmatter_is_legacy_not_a_failure(tmp_path):
 
 @pytest.mark.parametrize("edit, expect", [
     (lambda s: s.replace("kind: paper", "kind: scroll"), "kind: 'scroll' is not one of"),
-    (lambda s: s.replace("read_when: an ask about things, or whether a thing holds\n", ""), "read_when: missing"),
+    (lambda s: s.replace("read_when: an ask about things, or whether a thing holds\n", ""), "'read_when' is a required property"),
     (lambda s: s.replace("ref: things", "ref: other"), "ref: 'other' is not the file name 'things'"),
     (lambda s: s.replace("## Limits\nOne lab, one year.\n\n", ""), "section missing: Limits"),
     (lambda s: s.replace(" [authors' claim]", ""), "Takeaways without a mark"),
-    (lambda s: s.replace("recheck: 2099-01-01", "recheck: soon"), "recheck: 'soon' is neither a date"),
-    (lambda s: s.replace("status: active", "status: superseded"), "superseded_by: missing"),
+    (lambda s: s.replace("recheck: 2099-01-01", "recheck: soon"), "recheck: 'soon'"),
+    (lambda s: s.replace("status: active", "status: superseded"), "superseded_by: missing on a superseded card"),
+    (lambda s: s.replace("status: active", "status: active\nrecheck_on: a model change"), "recheck_on: 'a model change'"),
 ])
 def test_what_is_wrong_with_a_card_is_named(tmp_path, edit, expect):
     path = _write(_team(tmp_path), "things")
     path.write_text(edit(path.read_text()))
-    assert any(expect in problem for problem in refs.check(str(tmp_path))["problems"])
+    problems = refs.check(str(tmp_path))["problems"]
+    assert any(expect in problem for problem in problems), problems
+
+
+def test_the_conventions_own_example_is_a_valid_card():
+    text = CONVENTION.read_text()
+    block = re.search(r"```yaml\n---\n(.*?)\n---\n```", text, re.S)
+    assert block, "the convention shows a card's frontmatter in a fenced yaml block"
+    import yaml
+
+    example = refs._plain(yaml.safe_load(block.group(1)))
+    assert contract.errors(example, "ReferenceCard") == []
+    assert set(example) <= set(refs.CARD_REQUIRED) | set(refs.CARD_OPTIONAL)  # every key the convention shows is the contract's
+    for word in (*contract.schema()["$defs"]["RefKind"]["enum"], *contract.schema()["$defs"]["RefVerdict"]["enum"], *contract.schema()["$defs"]["RefStatus"]["enum"]):
+        assert f"`{word}`" in text or word in block.group(1), word  # the convention names each word of the vocabulary
+
+
+def test_optional_facts_keep_their_shape(tmp_path):
+    folder = _team(tmp_path)
+    _write(folder, "things", extra="recheck_on: [a model change, a new edition]\nread_by: {model: some-model, date: 2026-12-14, depth: full}\n")
+    (row,) = refs.cards(str(tmp_path))["cards"]
+    assert row["recheck_on"] == ["a model change", "a new edition"] and row["read_by"]["date"] == "2026-12-14"
+    assert row["retrieved"] == "2026-12-14" and row["year"] == 2025 and row["problems"] == []
 
 
 def test_an_original_that_is_a_path_must_exist(tmp_path, monkeypatch):
@@ -109,82 +171,85 @@ def test_an_original_that_is_a_path_must_exist(tmp_path, monkeypatch):
     _write(folder, "gone", original="docs/missing.md")
     monkeypatch.setenv("PP", str(tmp_path))
     _write(folder, "pp", original="$PP/docs/report.md")
-    refs.write_index(str(tmp_path), team="legal")
+    _index(tmp_path)
     assert refs.check(str(tmp_path))["problems"] == ["teams/legal/references/gone.md: original: no file at docs/missing.md"]
 
 
-def test_a_library_original_is_asked_of_the_resolver(tmp_path):
+def test_a_library_original_is_asked_of_the_resolver_once(tmp_path):
     folder = _team(tmp_path)
     _write(folder, "book", original="shelf:some-book")
-    refs.write_index(str(tmp_path), team="legal")
-    known = refs.check(str(tmp_path), resolver=lambda locator, root: "")
-    unknown = refs.check(str(tmp_path), resolver=lambda locator, root: "shelf has no source 'some-book'")
-    unchecked = refs.check(str(tmp_path), resolver=lambda locator, root: "unchecked: no shelf command on this machine")
+    asked = []
+    refs.cards(str(tmp_path))
+    _index(tmp_path)  # reading and indexing ask nothing of a library
+    known = refs.check(str(tmp_path), resolver=lambda locator, root: asked.append(locator) or ("ok", ""))
+    assert asked == ["shelf:some-book"]
+    unknown = refs.check(str(tmp_path), resolver=lambda locator, root: ("missing", "shelf has no source 'some-book'"))
+    unchecked = refs.check(str(tmp_path), resolver=lambda locator, root: ("unchecked", "no shelf command on this machine"))
     assert known["ok"] and not unknown["ok"] and unchecked["ok"]
     assert unchecked["notes"] == ["teams/legal/references/book.md: original: unchecked: no shelf command on this machine"]
 
 
 def test_a_recheck_date_that_passed_is_due(tmp_path):
     folder = _team(tmp_path)
-    _write(folder, "stale", recheck="2026-01-01")
-    _write(folder, "fresh", recheck="never")
-    assert refs.check(str(tmp_path), today="2026-12-14")["due"] == ["teams/legal/references/stale.md"]
+    _write(folder, "old", recheck="2026-01-01")
+    _write(folder, "kept", recheck="never")
+    assert refs.check(str(tmp_path), today="2026-12-14")["due"] == ["teams/legal/references/old.md"]
 
 
 def test_a_conflict_is_recorded_on_both_cards(tmp_path):
     folder = _team(tmp_path)
     _write(folder, "a", extra="conflicts_with: [b, c]\n")
     _write(folder, "b")
-    refs.write_index(str(tmp_path), team="legal")
-    problems = refs.check(str(tmp_path))["problems"]
-    assert any("'b' does not name 'a' back" in p for p in problems) and any("no card 'c'" in p for p in problems)
-    _write(folder, "b", extra="conflicts_with: [a]\n")
-    _write(folder, "a", extra="conflicts_with: [b]\n")
-    assert refs.check(str(tmp_path))["ok"]
+    _index(tmp_path)
+    assert refs.check(str(tmp_path))["problems"] == [
+        "teams/legal/references/a.md: conflicts_with: 'b' does not name 'a' back",
+        "teams/legal/references/a.md: conflicts_with: no card 'c' in team legal",
+    ]
 
 
-def test_a_retired_card_leaves_the_index_and_a_team_filter_holds(tmp_path):
+def test_a_retired_card_leaves_the_index_and_its_stale_row_is_found(tmp_path):
     legal, finance = _team(tmp_path), _team(tmp_path, "finance")
     path = _write(legal, "things")
-    path.write_text(path.read_text().replace("status: active", "status: retired"))
     _write(finance, "rates")
-    out = tools.team_refs(str(tmp_path), write_index=True)
-    assert out["ok"] and "things.md" not in (legal / "README.md").read_text() if (legal / "README.md").exists() else True
+    assert tools.team_refs_index(str(tmp_path))["ok"] and tools.team_refs(str(tmp_path))["ok"]
+    path.write_text(path.read_text().replace("status: active", "status: retired"))
+    assert tools.team_refs(str(tmp_path))["problems"] == [f"teams/legal/references/README.md: {STALE} (write the index again)"]  # the row left behind
+    tools.team_refs_index(str(tmp_path), team="legal")
+    assert "things.md" not in (legal / "README.md").read_text() and tools.team_refs(str(tmp_path))["ok"]
     assert [row["ref"] for row in refs.check(str(tmp_path), team="finance")["cards"]] == ["rates"]
 
 
-def test_a_library_locator_runs_the_library_command(tmp_path, monkeypatch):
+def test_a_library_locator_runs_only_a_command_the_caller_named(tmp_path, monkeypatch):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     shelf = bin_dir / "shelf"
-    shelf.write_text('#!/bin/sh\n[ "$1" = path ] && [ "$2" = held-book ]\n')
+    shelf.write_text('#!/bin/sh\n[ "$2" = crash ] && exit 2\n[ "$1" = path ] && [ "$2" = held-book ]\n')
     shelf.chmod(0o755)
-    assert refs.resolve_original("shelf:held-book", tmp_path).startswith("unchecked: shelf is not a library named")
-    assert refs.resolve_original("shelf:held-book", tmp_path, libraries=("shelf",)).startswith("unchecked: no shelf command")
+    named = {"libraries": ("shelf",)}
+    assert refs.resolve_original("shelf:held-book", tmp_path) == ("unchecked", "shelf is not a library named to this check")
+    assert refs.resolve_original("shelf:held-book", tmp_path, **named) == ("unchecked", "no shelf command on this machine")
     monkeypatch.setenv("PATH", str(bin_dir), prepend=":")
-    assert refs.resolve_original("shelf:held-book", tmp_path).startswith("unchecked: shelf is not a library named")  # a card never picks the command
-    assert refs.resolve_original("shelf:held-book", tmp_path, libraries=("shelf",)) == ""
-    assert refs.resolve_original("shelf:other", tmp_path, libraries=("shelf",)) == "shelf has no source 'other'"
-    monkeypatch.setenv(refs.LIBRARIES_ENV, "other, shelf")
-    assert refs.resolve_original("shelf:held-book", tmp_path) == ""
-    card = tmp_path / "teams" / "legal" / "references"
-    card.mkdir(parents=True)
-    _write(card, "book", original="shelf:other")
-    monkeypatch.delenv(refs.LIBRARIES_ENV)
-    assert tools.team_refs(str(tmp_path), write_index=True)["ok"]
-    assert tools.team_refs(str(tmp_path), libraries="shelf")["problems"] == ["teams/legal/references/book.md: original: shelf has no source 'other'"]
-    assert refs.resolve_original("https://example.org/x", tmp_path) == "" and refs.resolve_original("doi:10.1/x", tmp_path) == ""
+    monkeypatch.setenv(tools.LIBRARIES_ENV, "other, shelf")
+    assert refs.resolve_original("shelf:held-book", tmp_path)[0] == "unchecked"  # a card never picks the command, and the core reads no setting
+    assert refs.resolve_original("shelf:held-book", tmp_path, **named) == ("ok", "")
+    assert refs.resolve_original("shelf:other", tmp_path, **named) == ("missing", "shelf has no source 'other'")
+    assert refs.resolve_original("shelf:crash", tmp_path, **named) == ("unchecked", "shelf path exited 2")
+    assert refs.resolve_original("https://example.org/x", tmp_path) == ("ok", "") == refs.resolve_original("doi:10.1/x", tmp_path)
+    _write(_team(tmp_path), "book", original="shelf:other")
+    tools.team_refs_index(str(tmp_path))
+    missing = ["teams/legal/references/book.md: original: shelf has no source 'other'"]
+    assert tools.team_refs(str(tmp_path))["problems"] == missing  # the surface reads the environment
+    monkeypatch.delenv(tools.LIBRARIES_ENV)
+    assert tools.team_refs(str(tmp_path))["ok"] and tools.team_refs(str(tmp_path), libraries="shelf")["problems"] == missing
 
 
 def test_a_card_whose_frontmatter_does_not_parse_is_a_problem_not_a_legacy_file(tmp_path):
-    folder = tmp_path / "teams" / "legal" / "references"
-    folder.mkdir(parents=True)
+    folder = _team(tmp_path)
     _write(folder, "book")
     text = (folder / "book.md").read_text()
     (folder / "book.md").write_text(text.replace("title: ", "title: Evals: a guide, part ", 1).replace("read_when: ", "read_when: asked: ", 1))
     answer = refs.check(str(tmp_path))
     assert answer["legacy"] == [] and not answer["ok"]
-    (problem,) = answer["problems"]
-    assert problem.startswith("teams/legal/references/book.md: frontmatter: not valid YAML at line ")
-    assert "quote a value" in problem
-    assert refs.index_rows(refs.cards(str(tmp_path))["cards"]) == []  # a broken card gets no index row
+    assert answer["problems"][0].startswith("teams/legal/references/book.md: frontmatter: not valid YAML at line ")
+    assert "quote a value" in answer["problems"][0]
+    assert "book.md" not in refs.render_index(refs.cards(str(tmp_path))["cards"])  # a broken card gets no index row

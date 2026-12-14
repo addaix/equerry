@@ -35,7 +35,7 @@ A harness lists every skill's name and, within a budget, its description; over b
 1. **Scope**: a primitive that serves one project lives in that project, so other sessions never list it.
 2. **A generated index, always loaded and short**: one line per domain or router, naming where to look, generated from the skills themselves so that it cannot drift. A passive index outperformed self-triggering skills in the one study that compared them [3].
 3. **Routers**: a small number of skills listed with their description, each routing by name to a tail of skills listed by name only. A name-only skill is still invocable by name.
-4. **Tiers by measured use**: which skills keep their description is decided from invocation counts, reviewed on a schedule, never by hand.
+4. **Tiers by measured use**: which skills keep their description is decided from invocation counts, recomputed by a command whenever the listing is regenerated, never by hand and never on a date somebody must remember.
 5. **Search on demand**, where the harness or the host offers one, for the long tail.
 
 Check reachability by construction, not by hope: for each skill, is there a path from something a session always sees (an instruction file, a listed description, an agent's preloaded skills, a roster) to its name? A skill with no path is either routed or retired.

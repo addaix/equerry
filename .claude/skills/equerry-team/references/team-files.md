@@ -108,7 +108,7 @@ One line per event, written by the calling session when it decides; nobody appro
 
 ## Exam log
 
-The registry of what was examined, when, on which model and with what result: one line per run of a primitive's eval cases, by any tool (a G4 comparison, a trigger check in fresh sessions, a card's exam, a validator), written by whoever ran it. A team logs the primitives on its roster; a primitive that belongs to no team is logged under `agentops`. Cases that were written and not run get a line too, with `pass` and `total` null, so that "never examined" can be told from "nobody looked". Keys:
+The registry of what was examined, when, on which model and with what result: one line per run of a primitive's eval cases, by any tool (a G4 comparison, a trigger check in fresh sessions, a card's exam, a validator), written by whoever ran it. A team logs the primitives on its roster; a primitive that belongs to no team is logged under `agentops`. Cases that were written and not run get a line too (`status: written`, no result), so that "never examined" can be told from "nobody looked". The line is the contract's `ExamLine`; `python -m equerry team-exams -r <instance root> [--model <id>]` joins the rosters with these logs and lists what was never examined, what has cases that were never run, and what was last examined at another version or on another model. Keys:
 
 | Field | Meaning |
 |---|---|
@@ -117,19 +117,21 @@ The registry of what was examined, when, on which model and with what result: on
 | `subject` | what was examined: the roster id (`<team>/<name>`), or a skill's or agent's name |
 | `exam` | where the cases are (a path or URL), or the tool's name for a `static` check |
 | `kind` | `static`, `trigger`, `value-added`, `capability`, `regression`, `nuance`, `reference-use` (`equerry-agentops/references/exams.md`) |
-| `pass`, `total` | cases passed and cases run, integers; both `null` when the cases were not run |
+| `status` | `written` (cases exist, not run: no `pass`, `total` or `rate`), `run` (carries `pass` and `total`, or a `rate`), `imported` (an earlier result copied from another record, with whatever it gave) |
+| `pass`, `total` | optional, together: cases (or trials of one case) passed and run; `pass` never above `total` |
 | `subject_version`, `exam_version` | optional: the versions examined |
-| `model` | optional but expected: the model the subject ran on |
+| `model` | optional but expected on a `run` line: the model the subject ran on. A result is evidence for that model only |
 | `trials` | optional: runs per case and arm |
 | `baseline` | optional: `{"pass": <n>, "total": <n>, "arm": "without"}` (or `"arm": "v<previous>"`) for a comparison |
-| `rate` | optional: a pass rate, for a result reported only as a rate (an imported or older run) |
+| `rate` | optional: a share between 0 and 1, for a result known only as a rate or averaged over trials |
 | `graders` | optional: `program`, `model-blind`, `checker`, `person` |
 | `cost` | optional: `{"agent_calls": <n>, "tokens": <n or null>}` |
 | `transcripts` | optional: where the runs' outputs are |
+| `cases_by` | optional but expected: who wrote the cases (an agent type and model, a session, a person). Compared with the primitive's `author_model` and author: the same on both sides is a finding |
 | `run_by`, `source`, `note` | optional: who ran it; where an imported result came from; one line |
 
 ```json
-{"when": "2026-12-14T16:20", "team": "legal", "subject": "legal/contract-register", "exam": "teams/legal/evals/contract-register.json", "kind": "value-added", "pass": 9, "total": 10, "subject_version": "2", "model": "<model id>", "trials": 3, "baseline": {"pass": 6, "total": 10, "arm": "without"}, "graders": ["model-blind"], "run_by": "session"}
+{"when": "2026-12-14T16:20", "team": "legal", "subject": "legal/contract-register", "exam": "teams/legal/evals/contract-register.json", "kind": "value-added", "status": "run", "pass": 9, "total": 10, "subject_version": "2", "model": "<model id>", "trials": 3, "baseline": {"pass": 6, "total": 10, "arm": "without"}, "graders": ["model-blind"], "cases_by": "checker (<model id>)", "run_by": "session"}
 ```
 
 When a G4 or G6 run finishes, write the exam line first, then copy its date, model, pass rate and baseline into the roster entry's `last_validated`: the log is the history, the roster shows the latest.

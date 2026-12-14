@@ -1768,6 +1768,23 @@
       ],
       "description": "What an exam measures: whether the right primitive is selected (trigger), whether work is better with it than without (value-added), whether a hard thing can be done at all (capability), whether what worked still works (regression), whether a rule is applied only where it fits (nuance), whether the right reference is found and used (reference-use), or a deterministic check of the files (static: lint, reachability, links)."
     },
+    "ExamStatus": {
+      "enum": [
+        "written",
+        "run",
+        "imported"
+      ],
+      "description": "Where an exam line comes from: cases were written and not yet run (written: no counts), an exam was run (run: counts or a rate), or an earlier result was copied in from another record (imported: whatever that record gave)."
+    },
+    "ExamGrader": {
+      "enum": [
+        "program",
+        "model-blind",
+        "checker",
+        "person"
+      ],
+      "description": "Who decided pass or fail: a program (a test, a compiler, a pattern), a model that did not know which arm it was grading, the checker against written expectations, or a person."
+    },
     "ExamLine": {
       "type": "object",
       "required": [
@@ -1776,10 +1793,9 @@
         "subject",
         "exam",
         "kind",
-        "pass",
-        "total"
+        "status"
       ],
-      "description": "One line of a team's exam registry: one run of one exam on one primitive (a skill, a sub-agent, a reference, a hook). `pass` and `total` count the cases, or the trials of one case; null when the source of a backfilled result gave only a rate (then `rate` carries it). Other facts (subject_version, exam_version, model, trials, rate, baseline, graders, cost, transcripts, run_by, source, note) are kept as written by the Python writer; a Zod consumer should parse with `.passthrough()`, which drops nothing.",
+      "description": "One line of a team's exam registry: one run of one exam on one primitive (a skill, a sub-agent, a reference, a hook), or one set of cases written and not yet run. `pass` and `total` count the cases (or the trials of one case) and come together; a result known only as a rate carries `rate`. Rules the writers enforce and this schema cannot say: `pass` and `total` come together and `pass` is never above `total`; a `written` line carries no result; a `run` line carries counts or a rate. Other facts (subject_version, exam_version, cost, transcripts, source, note) are kept as written by the Python writer; a Zod consumer should parse with `.passthrough()`, which drops nothing.",
       "properties": {
         "when": {
           "type": "string",
@@ -1793,29 +1809,236 @@
         "subject": {
           "type": "string",
           "minLength": 1,
-          "description": "The primitive examined: a roster id (`<team>/<name>`) or a path."
+          "description": "The primitive examined: a roster id (`<team>/<name>`, the `primitive` of a growth line) or a path."
         },
         "exam": {
           "type": "string",
           "minLength": 1,
-          "description": "The eval set or check that ran: a path, or a command."
+          "description": "The eval set or check: a path, or a command."
         },
         "kind": {
           "$ref": "#/$defs/ExamKind"
         },
+        "status": {
+          "$ref": "#/$defs/ExamStatus"
+        },
         "pass": {
-          "type": [
-            "integer",
-            "null"
-          ],
+          "type": "integer",
           "minimum": 0
         },
         "total": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "rate": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "description": "The share of cases or trials passed, when counts are not known or trials were averaged."
+        },
+        "trials": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Runs per case and arm."
+        },
+        "model": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The model the primitive ran on. A result is evidence for that model only."
+        },
+        "baseline": {
+          "type": "object",
+          "description": "The comparison arm's result (`pass` and `total`, or `rate`) and its `arm`: `without`, or the earlier version's name.",
+          "properties": {
+            "pass": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "total": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "rate": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "arm": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "graders": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ExamGrader"
+          }
+        },
+        "cases_by": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Who wrote the cases (an agent type and model, a session, a person): compared with the primitive's author, since an author's own cases prove little."
+        },
+        "run_by": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Who ran it."
+        }
+      }
+    },
+    "RefKind": {
+      "enum": [
+        "paper",
+        "book",
+        "report",
+        "article",
+        "standard",
+        "dataset",
+        "talk"
+      ],
+      "description": "What kind of source a reference card is about."
+    },
+    "RefVerdict": {
+      "enum": [
+        "use",
+        "use-with-care",
+        "background",
+        "do-not-use"
+      ],
+      "description": "A team's verdict on a source: rely on it (use), rely on it with the stated caution (use-with-care), read it for orientation only (background), or do not rest anything on it (do-not-use)."
+    },
+    "RefStatus": {
+      "enum": [
+        "proposed",
+        "active",
+        "superseded",
+        "retired"
+      ],
+      "description": "Where a reference card is in its life. A retired card is kept and leaves the index; a superseded one names its successor."
+    },
+    "ReferenceCard": {
+      "type": "object",
+      "required": [
+        "ref",
+        "title",
+        "kind",
+        "original",
+        "retrieved",
+        "read_when",
+        "verdict",
+        "recheck",
+        "status"
+      ],
+      "description": "The frontmatter of a reference card, `<teams>/<team>/references/<ref>.md`: what the source is, where its one original lives, when to read the card, the team's verdict and when to verify it again. Dates are ISO strings (a YAML date is read as one). Unknown keys are kept. A `superseded` card names its successor in `superseded_by` (a rule of the reader, which this schema cannot say).",
+      "properties": {
+        "ref": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9.-]*$",
+          "description": "The card's slug: its file name without `.md`."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "$ref": "#/$defs/RefKind"
+        },
+        "original": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Where the original lives: `<library>:<id>`, a path (relative to the instance root, or `$PP/...`), a URL or a DOI."
+        },
+        "retrieved": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "description": "The day the original was obtained or last fetched."
+        },
+        "read_when": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The asks this card answers, in the asker's words: the index row is made from it."
+        },
+        "verdict": {
+          "$ref": "#/$defs/RefVerdict"
+        },
+        "recheck": {
+          "type": "string",
+          "pattern": "^(\\d{4}-\\d{2}-\\d{2}|never)$",
+          "description": "The day the card is due for verification against its source and against what has changed, or `never`."
+        },
+        "status": {
+          "$ref": "#/$defs/RefStatus"
+        },
+        "year": {
           "type": [
             "integer",
-            "null"
+            "string"
+          ]
+        },
+        "authors": {
+          "type": [
+            "string",
+            "array"
           ],
-          "minimum": 0
+          "items": {
+            "type": "string"
+          }
+        },
+        "url": {
+          "type": "string",
+          "minLength": 1
+        },
+        "identifier": {
+          "type": "string",
+          "minLength": 1,
+          "description": "A DOI or an ISBN."
+        },
+        "edition": {
+          "type": [
+            "string",
+            "integer",
+            "number"
+          ]
+        },
+        "archived": {
+          "type": "string",
+          "minLength": 1
+        },
+        "claims_as_of": {
+          "type": "string",
+          "pattern": "^\\d{4}(-\\d{2}(-\\d{2})?)?$",
+          "description": "The date of the underlying claims (publication, or the data's cut-off)."
+        },
+        "not_for": {
+          "type": "string",
+          "minLength": 1
+        },
+        "evidence": {
+          "type": "string",
+          "minLength": 1
+        },
+        "recheck_on": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Events that should trigger a recheck before its date."
+        },
+        "conflicts_with": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Slugs of the team's cards this one disagrees with; each names this one back."
+        },
+        "superseded_by": {
+          "type": "string",
+          "minLength": 1
+        },
+        "read_by": {
+          "type": "object",
+          "description": "Who read the source for the card: `model`, `date`, `depth` (full, skim, or sections a-b)."
         }
       }
     },

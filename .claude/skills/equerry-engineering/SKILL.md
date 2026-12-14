@@ -31,7 +31,7 @@ Concern to owner. "The host's X" means whatever skill or sub-agent of that kind 
 | Landing a branch, releasing a package | the host's landing or release procedure | checklist 1 before any public release |
 | Documentation and READMEs | the host's docs skill; marketing for READMEs as landing pages | |
 | Agent setup (CLAUDE.md, skills, sub-agents, hooks): design, evals, routing, upkeep | the agentops team (`Consult: agentops`); its static checks are opsward (`opsward lint`) and skill (`skill validate`) | |
-| Design of an agent system (a team, a workflow, a plan agents will carry out) | the host's agent-design reviewer, if any; otherwise the lead in review mode | review-mode item 9 |
+| Design of an agent system (a team, a workflow, a plan agents will carry out) | the host's agent-design reviewer, if any; otherwise this team's lead in review mode. A diff to an agent or skill definition itself is the agentops lead's (the row above) | review-mode item 9 |
 | Licence and copyright per file | REUSE (`reuse lint`) | checklist 1 |
 | Repository and dependency hygiene | OpenSSF Scorecard (`scorecard`, or scorecard.dev) | checklist 3 |
 | Application security baseline | OWASP ASVS level 1 | checklist 2 |
