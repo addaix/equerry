@@ -13,11 +13,13 @@ any later MCP or HTTP adapter expose; the core knows nothing of them.
 
 from __future__ import annotations
 
+import functools
+
 from typing import Any
 import json
 from pathlib import Path
 
-from equerry import consent, contract, items, teams, telemetry, verbs
+from equerry import consent, contract, items, refs, teams, telemetry, verbs
 from equerry.store import DFLT_ROOTDIR, mk_desk
 
 
@@ -221,6 +223,24 @@ def team_roster(root: str = ".", *, team: str = "") -> list[dict[str, Any]]:
     return teams.roster(root, team=team)
 
 
+def team_refs(root: str = ".", *, team: str = "", teams_dir: str = "teams", write_index: bool = False,
+              libraries: str = "") -> dict[str, Any]:
+    """A team's reference cards (``<teams_dir>/<team>/references/<slug>.md``), read from their frontmatter and
+    checked: ``{ok, cards, legacy, problems, due, notes, index}``. ``problems`` lists a card missing a field or
+    a section, whose original does not resolve, or absent from the team's index; ``due`` the cards whose
+    recheck date has passed; ``legacy`` the reference files that are not cards (never a problem).
+    ``write_index`` first rewrites the generated region of each team's ``references/README.md`` from the
+    cards (``team`` empty: every team that has cards). ``libraries``: the library commands, comma-separated,
+    that an ``original: <library>:<id>`` may be asked of (``<library> path <id>``); empty reads
+    ``$EQUERRY_LIBRARIES``, and a library not named is left unchecked. See :mod:`equerry.refs`."""
+    resolver = functools.partial(refs.resolve_original, libraries=tuple(n.strip() for n in libraries.split(",") if n.strip())) if libraries else refs.resolve_original
+    written = []
+    if write_index:
+        names = [team] if team else sorted({row["team"] for row in refs.cards(root, teams_dir=teams_dir, resolver=resolver)["cards"]})
+        written = [refs.write_index(root, team=name, teams_dir=teams_dir, resolver=resolver) for name in names]
+    return {**refs.check(root, team=team, teams_dir=teams_dir, resolver=resolver), "index": written}
+
+
 def gate_check(*, rootdir: str = "") -> dict[str, Any]:
     """The desk's gate as this machine reads it, for a person checking why items are held: whether there is one,
     its writer of record, the teams with a letter, each team whose letter cannot be read with the reason (their
@@ -269,4 +289,4 @@ def expectations_due(*, rootdir: str = "") -> list[dict[str, Any]] | dict[str, A
 
 
 TOOLS = [validate_file, kinds, list_items, get_item, submit, record, apply, respond, attempt, record_outcome,
-         expectations_due, decision_stats, team_log, team_roster, consent_decide, gate_check]
+         expectations_due, decision_stats, team_log, team_roster, team_refs, consent_decide, gate_check]

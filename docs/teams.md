@@ -12,7 +12,7 @@ Nothing here is new machinery. Teams are agent skills, sub-agent files and three
 
 | Piece | What it is | Where it lives |
 |---|---|---|
-| Team | a domain namespace with an id (`legal`, `finance`, `people`, `bizdev`, `marketing`, `product`, `engineering`, `ventures`, `data-science`) | a folder per team in the instance (see seams) |
+| Team | a domain namespace with an id (`legal`, `finance`, `people`, `bizdev`, `marketing`, `product`, `engineering`, `ventures`, `data-science`, `testing`, `agentops`) | a folder per team in the instance (see seams) |
 | Lead | one sub-agent per team, strong model, default tools Read, Grep, Glob, WebSearch and WebFetch (no shell, no write; the calling session may give more for one ask), `equerry-lead` and the domain skill preloaded | the framework's `.claude/agents/<team>-lead.md`, linked from the host's `.claude/agents/`; a registered agent only in a session started in the host directory, otherwise inlined by the calling session with its `tools:` line restated as a constraint |
 | Lead skill | what a lead reads, returns per verdict and may never do; the reply shape | the framework's `equerry-lead` skill |
 | Domain skill | the lead's playbook: recurring tasks and cadence, checklists, the escalation line, an index of references, a seed eval set | the framework's `.claude/skills/equerry-<team>/` |
@@ -119,11 +119,15 @@ There is no G5: the principal's approval of primitives, tools and mechanics was 
   sources: [<dated sources and the coverage ids it came from>]
 ```
 
-The three line shapes below are definitions of the contract (`GrowthLine`, `CoverageLine`, and `OutcomeLine` for a later line about an ask), with their vocabularies as enums, so `equerry team-log` refuses a bad line from the schema itself and the Python and TypeScript types are generated from it.
+The four line shapes below are definitions of the contract (`GrowthLine`, `CoverageLine`, `OutcomeLine` for a later line about an ask, and `ExamLine`), with their vocabularies as enums, so `equerry team-log` refuses a bad line from the schema itself and the Python and TypeScript types are generated from it.
 
 **Growth log** (`<records>/<team>/growth.jsonl`, append-only, one line per train, hire, retire, merge, quarantine or tool change; an instance primitive writes one `admitted` line; a mechanic writes `proposed` with its pull request, then `admitted` when it lands): `when`, `team`, `kind`, `primitive`, `class`, `from_version`, `to_version`, `ask` (the ask that caused it, one line, plus its id), `coverage_ref`, `evidence` (the checked deliverable it was distilled from), `gates` (each check's result and numbers), `status`, `decided_by` (`session`, `pr <url>` or `principal`), `cost` (agent calls, tokens, minutes).
 
 **Coverage log** (`<records>/<team>/coverage.jsonl`, append-only, one line per ask, written at step 10, or at step 3 for an escalation): `id`, `when`, `team`, `ask`, `verdict`, `procedure`, `quality`, `knowledge`, `context`, `authority`, `primitives_used`, `similar`, `candidate` (always set on `covered-with-gaps`), `cost`. `quality` is a list of checks, each `{check, pass, total}`, plus `items` for a checker: the path of the numbered item list its first round derived and every later round was scored against. The outcome (`accepted`, `revised`, `rejected`) is a later line with the same id. Its share of `covered` asks the principal later rejected is the team's false-coverage rate.
+
+**Exam log** (`<records>/<team>/exams.jsonl`, append-only, added 2026-12-14 with the `agentops` team): one line per run of a primitive's eval cases by any tool, or per set of cases written and not yet run: `when`, `team`, `subject`, `exam`, `kind` (`static`, `trigger`, `value-added`, `capability`, `regression`, `nuance`, `reference-use`), `pass`, `total` (both null when not run), and optionally the versions, the model, the trials, the baseline, the graders, the cost and where the transcripts are. It is the registry that says what was examined, on which model, with what result; the roster's `last_validated` shows only the latest. A primitive that belongs to no team is logged under `agentops`.
+
+**Reference cards** (added 2026-12-14): a source a team relies on (a research report, a book, a paper, an article) keeps its original in one home (the host's library, the research folder it was written in, or its URL) and gets one synopsis card in `<Teams>/<team>/references/<slug>.md`, whose frontmatter generates its row in the team's index (`read_when`, verdict, recheck date). `equerry team-refs` reads the cards, checks them (required fields, marked takeaways, a resolvable original, mutual `conflicts_with`, an index in step) and writes the index; files that are not cards are listed as legacy and never failed. The convention: `equerry-team/references/reference-convention.md`.
 
 Primitives a team owns carry the same facts in their frontmatter (`metadata.equerry: {team, class, origin, origin_ask, version, status, author_model, sources}`) so the roster can later be generated rather than kept by hand.
 
@@ -202,7 +206,7 @@ The words a principal uses for the organisation (secretary, team, department, le
 
 The same mechanics serve a principal who runs a small business rather than a software fleet, when a workspace generator deploys them. Five things differ, all instance choices, none a change to the core:
 
-- **Which teams.** Not all nine. The principal names three to five advisers in an intake interview run in their own chat assistant, each with one line on what it watches over, in their own words. Each becomes a team whose letter takes that line as its mission; the nine domains are the vocabulary those names are mapped onto, not a quota, and a specialist of the principal's own field is a valid team. The contradictor is always added.
+- **Which teams.** Not all of them. The principal names three to five advisers in an intake interview run in their own chat assistant, each with one line on what it watches over, in their own words. Each becomes a team whose letter takes that line as its mission; the nine domains are the vocabulary those names are mapped onto, not a quota, and a specialist of the principal's own field is a valid team. The contradictor is always added.
 - **The dossier's first facts** come from the same interview's setup sheet: what the principal wrote and confirmed before sending it, labelled before any lead reads it (seam 4).
 - **Growth keeps a gate.** A principal who cannot read a diff approves each change to their setup: the session proposes, the principal validates, and the change is logged with its reason. Lean (above) drops that step for a principal who can review the work; the generator keeps it.
 - **Chat and phone come first.** Surface 5 is the main one: leads that need no files and no shell travel as portable skills to the principal's chat assistant, and the rest stay in the workspace.

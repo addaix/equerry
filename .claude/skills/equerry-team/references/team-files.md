@@ -1,12 +1,13 @@
-# The team's files: roster, growth log, coverage log, primitive frontmatter
+# The team's files: roster, growth log, coverage log, exam log, primitive frontmatter
 
-Three records per team. The roster is design and lives with the letter; the two logs are data and live under the records root (`Team records:` in the instance block). All three are plain files the principal can read and edit; only the calling session writes them, never a lead. The `work/` row below is not a record: it is the folder a dispatched worker writes, the one writer besides the calling session.
+Four records per team. The roster is design and lives with the letter; the three logs are data and live under the records root (`Team records:` in the instance block). All four are plain files the principal can read and edit; only the calling session writes them, never a lead. The `work/` row below is not a record: it is the folder a dispatched worker writes, the one writer besides the calling session.
 
 | File | Where | Written | One entry per |
 |---|---|---|---|
 | `roster.yaml` | `<Teams>/<team>/roster.yaml` | edited in place by the distil and review steps | primitive the team uses, its own or borrowed |
 | `growth.jsonl` | `<Team records>/<team>/growth.jsonl` | append-only | train, hire, retire, merge, quarantine or tool change; the brief lists every line since the last brief |
 | `coverage.jsonl` | `<Team records>/<team>/coverage.jsonl` | append-only | ask, plus one outcome line when the principal reacts |
+| `exams.jsonl` | `<Team records>/<team>/exams.jsonl` | append-only | run of a primitive's eval cases (or a set of cases written and not yet run) |
 | `work/<ask id>/` | `<Team records>/<team>/work/<ask id>/` | by the worker a dispatch sent (`equerry-team`, "Work a lead plans but no read can do") | dispatched run: its plan (framing note), scripts, split definitions, metrics and drift; never row-level personal or client data, nor weights derived from it (a pointer instead) |
 
 The log files are created by their first append, never pre-created. A missing file means "no entries yet".
@@ -18,7 +19,7 @@ A YAML list. Field by field:
 | Field | Meaning |
 |---|---|
 | `id` | `<team>/<name>`; for an owned primitive it matches its folder or file name |
-| `kind` | `skill`, `reference`, `checklist`, `subagent`, `script`, `mcp-tool`, `fleet-tool` |
+| `kind` | `skill`, `reference`, `checklist`, `subagent`, `script`, `mcp-tool`, `fleet-tool`; a `reference` that is a source the team relies on is a card under `reference-convention.md` (`where` names the card, `sources` its original) |
 | `class` | `mechanic` (reusable for anyone, lives in the public framework), `instance` (tuned to this principal, lives in the instance), `fleet` (borrowed, owned by another package) |
 | `where` | a path for an owned primitive; for a fleet tool, the package and verb (`acquaint brief`, `openloops: ol owed`) |
 | `version` | a string, `"1"` and up; a train bumps it |
@@ -104,6 +105,34 @@ One line per event, written by the calling session when it decides; nobody appro
 ```json
 {"when": "2026-11-10T10:05", "team": "legal", "kind": "train", "primitive": "legal/contract-register", "class": "mechanic", "from_version": "1", "to_version": "2", "ask": "legal-20261110-0915: background IP in the client agreement", "coverage_ref": "legal-20261110-0915", "evidence": "teams/legal/proposed/contract-register-v2/proposal.md", "gates": {"G0": "small: a section delta", "G1": "pass", "G2": "pass"}, "status": "proposed", "decided_by": "pr https://github.com/<owner>/<framework>/pull/<n>", "cost": {"agent_calls": 3, "tokens": null, "minutes": 12}}
 ```
+
+## Exam log
+
+The registry of what was examined, when, on which model and with what result: one line per run of a primitive's eval cases, by any tool (a G4 comparison, a trigger check in fresh sessions, a card's exam, a validator), written by whoever ran it. A team logs the primitives on its roster; a primitive that belongs to no team is logged under `agentops`. Cases that were written and not run get a line too, with `pass` and `total` null, so that "never examined" can be told from "nobody looked". Keys:
+
+| Field | Meaning |
+|---|---|
+| `when` | ISO date and time of the run |
+| `team` | the team whose log this is |
+| `subject` | what was examined: the roster id (`<team>/<name>`), or a skill's or agent's name |
+| `exam` | where the cases are (a path or URL), or the tool's name for a `static` check |
+| `kind` | `static`, `trigger`, `value-added`, `capability`, `regression`, `nuance`, `reference-use` (`equerry-agentops/references/exams.md`) |
+| `pass`, `total` | cases passed and cases run, integers; both `null` when the cases were not run |
+| `subject_version`, `exam_version` | optional: the versions examined |
+| `model` | optional but expected: the model the subject ran on |
+| `trials` | optional: runs per case and arm |
+| `baseline` | optional: `{"pass": <n>, "total": <n>, "arm": "without"}` (or `"arm": "v<previous>"`) for a comparison |
+| `rate` | optional: a pass rate, for a result reported only as a rate (an imported or older run) |
+| `graders` | optional: `program`, `model-blind`, `checker`, `person` |
+| `cost` | optional: `{"agent_calls": <n>, "tokens": <n or null>}` |
+| `transcripts` | optional: where the runs' outputs are |
+| `run_by`, `source`, `note` | optional: who ran it; where an imported result came from; one line |
+
+```json
+{"when": "2026-12-14T16:20", "team": "legal", "subject": "legal/contract-register", "exam": "teams/legal/evals/contract-register.json", "kind": "value-added", "pass": 9, "total": 10, "subject_version": "2", "model": "<model id>", "trials": 3, "baseline": {"pass": 6, "total": 10, "arm": "without"}, "graders": ["model-blind"], "run_by": "session"}
+```
+
+When a G4 or G6 run finishes, write the exam line first, then copy its date, model, pass rate and baseline into the roster entry's `last_validated`: the log is the history, the roster shows the latest.
 
 ## Primitive frontmatter
 

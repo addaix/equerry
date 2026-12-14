@@ -877,7 +877,7 @@ class Retire(unittest.TestCase):
     def test_a_checkout_off_github_is_named_by_its_path(self):
         repo = self.git_repo([("Rule\n\nOrigin: o", 100)], remote=None)
         (row,) = fas.retirement_candidates(settings=self.settings, repos=[str(repo)])
-        self.assertEqual(row["repo"], str(repo))
+        self.assertEqual(row["repo"], os.path.realpath(repo))  # the real path: a temp folder may sit behind a symlink
         self.assertRegex(row["url"], r"^[0-9a-f]{40}$")
 
     def test_a_checkout_that_cannot_be_read_is_an_error_not_an_empty_list(self):
@@ -1000,7 +1000,7 @@ class Retire(unittest.TestCase):
             with self.subTest(remote=remote):
                 repo = self.git_repo([("Rule\n\nOrigin: o", 100)], remote=remote)
                 (row,), said = self.retire(repo, run=run)
-                self.assertEqual(row["repo"], str(repo))
+                self.assertEqual(row["repo"], os.path.realpath(repo))
                 self.assertRegex(row["url"], r"^[0-9a-f]{40}$")  # never a made-up GitHub page
                 alias = [line for line in said if "is not GitHub's" in line]
                 self.assertEqual(bool(alias), remote.startswith("git@gitserver"))  # only an alias is worth a line

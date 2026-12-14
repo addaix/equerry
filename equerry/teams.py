@@ -1,7 +1,8 @@
 """The mechanical steps of the team protocol: append a validated log line, list the register.
 
-``docs/teams.md`` keeps two append-only logs per team under the instance's records root
-(``<records>/<team>/coverage.jsonl`` and ``growth.jsonl``) and a register of primitives. Writing
+``docs/teams.md`` keeps three append-only logs per team under the instance's records root
+(``<records>/<team>/coverage.jsonl``, ``growth.jsonl`` and ``exams.jsonl``, the exam registry) and
+a register of primitives. Writing
 a line was a shell heredoc inside a skill; the register was kept by hand in three places. Here
 the first is one validated call and the second is read from the files themselves: every agent and
 skill a team owns carries ``metadata.equerry`` in its frontmatter, so the roster can be generated
@@ -49,7 +50,8 @@ OUTCOMES = _vocabulary("TeamOutcome")
 GROWTH_KINDS = _vocabulary("GrowthKind")
 GROWTH_STATUSES = _vocabulary("GrowthStatus")
 GROWTH_CLASSES = _vocabulary("GrowthClass")
-LOGS = ("coverage", "growth")
+EXAM_KINDS = _vocabulary("ExamKind")
+LOGS = ("coverage", "growth", "exams")
 TEAM_ID = re.compile(r"[a-z][a-z0-9-]*")  # used with fullmatch: "$" would let a trailing newline through
 #: frontmatter folders scanned for the register, relative to a repository root
 PRIMITIVE_GLOBS = (".claude/agents/*.md", ".claude/skills/*/SKILL.md")
@@ -64,17 +66,19 @@ def _kind(log: str, line: Mapping[str, Any]) -> str | None:
     """The contract definition a line of ``log`` must satisfy."""
     if log == "growth":
         return "GrowthLine"
+    if log == "exams":
+        return "ExamLine"
     if log == "coverage":
         return "CoverageLine" if "ask" in line else "OutcomeLine"  # a line without an ask follows an earlier one
     return None
 
 
 def problems(log: str, line: Mapping[str, Any]) -> list[str]:
-    """What is wrong with ``line`` for ``log`` (``coverage`` or ``growth``); ``[]`` when it can be written.
+    """What is wrong with ``line`` for ``log`` (``coverage``, ``growth`` or ``exams``); ``[]`` when it can be written.
 
     The rules are the contract's: a coverage line is an ask (``CoverageLine``) or a later line about one
     (``OutcomeLine``: the same ``id`` and an ``outcome``, a re-check's ``quality`` or a ``note``); a growth line
-    is a ``GrowthLine``. Only the team id's folder-name safety is checked here, since a schema pattern cannot refuse a
+    is a ``GrowthLine``; an exams line is an ``ExamLine``. Only the team id's folder-name safety is checked here, since a schema pattern cannot refuse a
     trailing newline.
     """
     kind = _kind(log, line)

@@ -415,6 +415,31 @@ GrowthLine = TypedDict(
 )
 
 
+ExamKind = Literal[
+    'trigger',
+    'value-added',
+    'capability',
+    'regression',
+    'nuance',
+    'reference-use',
+    'static',
+]
+
+
+ExamLine = TypedDict(
+    'ExamLine',
+    {
+        'when': str,
+        'team': str,
+        'subject': str,
+        'exam': str,
+        'kind': ExamKind,
+        'pass': Optional[int],
+        'total': Optional[int],
+    },
+)
+
+
 Consent = TypedDict(
     'Consent',
     {

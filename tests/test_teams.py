@@ -110,3 +110,36 @@ def test_the_vocabularies_are_the_schemas_and_the_line_shapes_are_contract_defin
     assert contract.is_valid({"id": "a", "when": "w", "note": "n"}, "OutcomeLine")
     assert not contract.is_valid({"id": "a", "when": "w"}, "OutcomeLine")
     assert not contract.is_valid({"when": "w", "team": "legal", "kind": "party", "primitive": "p"}, "GrowthLine")
+
+
+EXAM = {"when": "2026-12-14T16:20", "team": "legal", "subject": "legal/contract-register", "exam": "teams/legal/evals/contract-register.json",
+        "kind": "value-added", "pass": 9, "total": 10}
+
+
+def test_an_exam_line_is_appended_with_its_other_facts(tmp_path):
+    line = {**EXAM, "subject_version": "2", "model": "some-model", "trials": 3, "baseline": {"pass": 6, "total": 10, "arm": "without"},
+            "graders": ["model-blind"], "run_by": "session"}
+    answer = teams.log_line("exams", line, records=str(tmp_path))
+    assert answer == {"ok": True, "written": str(tmp_path / "legal" / "exams.jsonl")}
+    assert json.loads((tmp_path / "legal" / "exams.jsonl").read_text()) == line
+
+
+@pytest.mark.parametrize("line, expect", [
+    ({**EXAM, "kind": "vibes"}, "kind"),
+    ({k: v for k, v in EXAM.items() if k != "subject"}, "subject"),
+    ({**EXAM, "pass": -1}, "pass"),
+    ({**EXAM, "pass": "9"}, "pass"),
+])
+def test_a_bad_exam_line_writes_nothing(tmp_path, line, expect):
+    answer = teams.log_line("exams", line, records=str(tmp_path))
+    assert not answer["ok"] and any(expect in p for p in answer["problems"])
+    assert not (tmp_path / "legal").exists()
+
+
+def test_cases_written_and_not_run_and_a_result_known_only_as_a_rate_are_exam_lines(tmp_path):
+    not_run = {**EXAM, "kind": "trigger", "pass": None, "total": None, "note": "written, not yet run"}
+    imported = {**EXAM, "kind": "value-added", "pass": None, "total": None, "rate": 0.958, "baseline": {"rate": 0.95, "arm": "without"}, "source": "an earlier run"}
+    assert teams.log_line("exams", not_run, records=str(tmp_path))["ok"]
+    assert teams.log_line("exams", imported, records=str(tmp_path))["ok"]
+    assert len((tmp_path / "legal" / "exams.jsonl").read_text().splitlines()) == 2
+    assert set(teams.EXAM_KINDS) == {"static", "trigger", "value-added", "capability", "regression", "nuance", "reference-use"}
