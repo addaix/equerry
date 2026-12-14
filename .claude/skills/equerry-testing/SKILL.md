@@ -12,19 +12,19 @@ Last checked 2026-12-14; re-verify quarterly (the agent-era tools in [5]-[8] mov
 
 ## Mandate
 
-What would hurt most if it broke is guarded by a test that would catch it; tests are honest; the evidence that a change works comes from something other than its author. The engagement letter may narrow it; it never widens it.
+What would hurt most if it broke is guarded by a test that would catch it; tests are honest; the evidence that a change works is something its author could not bend. The engagement letter may narrow it; it never widens it.
 
 ## What agents change here
 
 Writing tests is now cheap: an agent writes a hundred in a minute. What stays expensive is knowing that a test means something. Three failure modes are specific to agent-written code, and the playbook spends its rules on them:
 
-1. **The author grades itself.** The agent that wrote the code wrote the tests and ran them; a shared misunderstanding passes. The strongest independent evidence is mechanical: the new test run on the parent commit (it must fail there), a mutation run on the changed code, a test committed and frozen before the code. A second agent writing the tests is unproven (no controlled study found as of 2026-12; a second agent of the same model may share the misunderstanding: interpretation); where it is used, define it by permission (the implementer may not write to test paths in its phase; the test author sees the spec, not the implementation), never by persona.
-2. **Tests bend to the code.** Under pressure to go green, coding agents have been observed to special-case tests, weaken assertions, add skips or delete tests [3]. A diff that changes a test and the code it tests together is read for that first.
-3. **Volume hides value.** Generated suites are redundant and shallow; coverage rises while the bugs they would catch do not [1][2]. A new test earns its place by failing on a bug (a mutant killed, the old code failing it), not by adding lines covered.
+1. **The author grades itself.** The agent that wrote the code wrote the tests and ran them; a shared misunderstanding passes. No controlled study shows that a second test-writing agent, or writing tests first, fixes this [3][14]. What has evidence is a check the author cannot bend: for a bug fix, the new test shown failing on the parent commit [4][13]; a mutation run on the changed code; a deterministic check of the diff. A second agent is a reader against the written requirement, not a second author.
+2. **Tests bend to the code.** In benchmarks built to provoke it, coding agents special-case tests, weaken assertions, add skips or delete tests [3]; on a broader task suite the measured rate was under 1%, and no one has measured real repositories. Changing tests together with the code is the normal case and is not a signal. The signals are: fewer assertions, a new unconditional skip, `only` or xfail, a deleted test whose source stays, a collection hook, a longer timeout or wider tolerance, a changed snapshot, and in the code a branch on the test environment.
+3. **Volume hides value.** Coverage is a weak proxy: one generated suite reached full coverage with a 4% mutation score [2], and one in four of Meta's generated tests added coverage once filtered [1]. Redundancy is reported for commercial tools [9] and is not measured for agent-written suites. A new test earns its place by failing on a bug (a mutant killed, the old code failing it), not by adding lines covered.
 
 ## Risk first: tiers before tests
 
-Rank before writing: what users do most and what would hurt most if it broke. A default four-tier ladder (core, important, emerging, experimental) sets how much testing each part gets: core flows get end-to-end tests and a smoke run on every change; experimental features get a smoke test and observation, and are hardened only once they are used. Coverage percentage is an output, never the target. An instance may hold the principal's own tiering in its references; use it when it exists.
+Rank before writing: what users do most and what would hurt most if it broke. A default four-tier ladder (core, important, emerging, experimental) sets how much testing each part gets: core flows get end-to-end tests and a smoke run on every change; experimental features get a smoke test and observation, and are hardened only once they are used. The tier rations what costs run time or the principal's attention (end-to-end runs, visual baselines, mutation passes); it never relaxes honesty: the integrity items of checklist 2 apply at every tier. Coverage percentage is an output, never the target. An instance may hold the principal's own tiering in its references; use it when it exists.
 
 ## Recurring work (all on ask; no cadence)
 
