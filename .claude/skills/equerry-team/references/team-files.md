@@ -108,7 +108,7 @@ One line per event, written by the calling session when it decides; nobody appro
 
 ## Exam log
 
-The registry of what was examined, when, on which model and with what result: one line per run of a primitive's eval cases, by any tool (a G4 comparison, a trigger check in fresh sessions, a card's exam, a validator), written by whoever ran it. A team logs the primitives on its roster; a primitive that belongs to no team is logged under `agentops`. Cases that were written and not run get a line too (`status: written`, no result), so that "never examined" can be told from "nobody looked". The line is the contract's `ExamLine`; `python -m equerry team-exams -r <instance root> [--model <id>]` joins the rosters with these logs and lists what was never examined, what has cases that were never run, and what was last examined at another version or on another model. Keys:
+The registry of what was examined, when, on which model and with what result: one line per run of a primitive's eval cases, by any tool (a G4 comparison, a trigger check in fresh sessions, a card's exam, a validator), written by whoever ran it. A team logs the primitives on its roster; a primitive that belongs to no team is logged under `agentops`. Cases that were written and not run get a line too (`status: written`, no result), so that "never examined" can be told from "nobody looked". The line is the contract's `ExamLine`; `python -m equerry team-exams --root <instance root> [--model <id>]` joins the rosters with these logs and lists what was never examined, what has cases that were never run, and what was last examined at another version or on another model. Keys:
 
 | Field | Meaning |
 |---|---|

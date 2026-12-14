@@ -48,8 +48,9 @@ CARD_REQUIRED = tuple(_CARD["required"])
 CARD_OPTIONAL = tuple(key for key in _CARD["properties"] if key not in CARD_REQUIRED)
 #: the body's sections, in order
 CARD_SECTIONS = ("Use this when", "Verdict", "Takeaways", "Where it disagrees", "Limits", "Open the original for")
-#: how a takeaway says what it rests on
+#: how a takeaway says what it rests on; a mark may carry a qualifier: ``[evidence, abstract only]``
 CARD_MARKS = ("[evidence]", "[authors' claim]", "[interpretation]")
+_MARK = re.compile(r"\[(?:" + "|".join(re.escape(mark[1:-1]) for mark in CARD_MARKS) + r")(?:[,;+ ][^\]\n]*)?\]")
 INDEX_NAME = "README.md"
 #: the id of the generated region in a team's index (found by its prefix, as the kit finds its own)
 INDEX_REGION = "reference cards"
@@ -134,7 +135,7 @@ def _body_problems(text: str) -> list[str]:
     items = re.findall(r"^\s*\d+\.\s+(.+)$", takeaways.group(1), re.M) if takeaways else []
     if takeaways and not items:
         bad.append("Takeaways: no numbered claim")
-    unmarked = [n for n, item in enumerate(items, 1) if not any(mark in item for mark in CARD_MARKS)]
+    unmarked = [n for n, item in enumerate(items, 1) if not _MARK.search(item)]
     if unmarked:
         bad.append("Takeaways without a mark (" + " | ".join(CARD_MARKS) + "): " + ", ".join(map(str, unmarked)))
     return bad
@@ -155,7 +156,7 @@ def _card(path: Path, base: Path, *, team: str, today: str) -> dict[str, Any] | 
                 "due": False, "unreadable": True, "problems": [why]}
     if "ref" not in meta:
         return None
-    meta = _plain(meta)
+    meta = {key: value for key, value in _plain(meta).items() if value is not None}  # a key left empty is a key not set
     row: dict[str, Any] = {**where, **{key: meta.get(key, "") for key in CARD_REQUIRED},
                            **{key: meta[key] for key in CARD_OPTIONAL if key in meta}}
     row["conflicts_with"] = [str(x) for x in meta.get("conflicts_with") or []] if isinstance(meta.get("conflicts_with") or [], list) else []

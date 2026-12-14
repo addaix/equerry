@@ -8,7 +8,7 @@ metadata: {equerry: {team: agentops, class: mechanic, origin: human, origin_ask:
 
 The domain skill of the `agentops` team. The lead (`agentops-lead`) loads it; the protocol that calls the lead is `equerry-team`. Source numbers in brackets are those of `references/sources.md`.
 
-Last checked 2026-12-14. Re-verify on a trigger, never on a calendar nobody runs: `python -m equerry team-exams -r <instance root> --model <the session's model>` lists primitives last examined on another model; `team-refs` prints a non-empty `due`; the harness's release notes change how skills are listed or loaded.
+Last checked 2026-12-14. Re-verify on a trigger, never on a calendar nobody runs: `python -m equerry team-exams --root <instance root> --model <the session's model>` lists primitives last examined on another model; `team-refs` prints a non-empty `due`; the harness's release notes change how skills are listed or loaded.
 
 ## Mandate
 
@@ -93,7 +93,7 @@ Borrow before hiring: this team coordinates tools that exist. The instance's ros
 | What do real sessions do with it? | the session records, through the host's session miner (for instance astern); the harness's own telemetry when it is switched on |
 | Who wrote a rule, and why? | the owning repository's history; the host's write-back log |
 | A source to rely on | a reference card under the convention, the original in the host's library |
-| What was examined, and what never was | `python -m equerry team-exams -r <instance root> [--model <id>]`: the rosters joined with every team's exam log (never examined, cases written and never run, examined at another version or on another model). Lines are appended with `python -m equerry team-log exams` |
+| What was examined, and what never was | `python -m equerry team-exams --root <instance root> [--model <id>]`: the rosters joined with every team's exam log (never examined, cases written and never run, examined at another version or on another model). Lines are appended with `python -m equerry team-log exams` |
 
 ## References
 

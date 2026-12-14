@@ -75,7 +75,7 @@ Add `superseded_by: <slug>` when `status` is `superseded` (the check requires it
 **Rules for the card.**
 
 - **Written from the original, never from another card or a summary of it.** An error in one synopsis otherwise travels to every page built on it.
-- **A takeaway is a claim, not a topic label, and keeps the source's own qualifier** ("in two of three trials", "for teams under ten", "the authors suggest"). Each carries an anchor (section or page) and one mark: `[evidence]` (the source shows it), `[authors' claim]` (the source asserts it), `[interpretation]` (the card's author infers it). Add a quote of at most 25 words to any takeaway a decision is likely to rest on.
+- **A takeaway is a claim, not a topic label, and keeps the source's own qualifier** ("in two of three trials", "for teams under ten", "the authors suggest"). Each carries an anchor (section or page) and one mark: `[evidence]` (the source shows it), `[authors' claim]` (the source asserts it), `[interpretation]` (the card's author infers it). A mark may carry a qualifier after a comma, when the strength of the evidence matters to the reader: `[evidence, abstract only]`, `[evidence, one vendor's figures]`. Add a quote of at most 25 words to any takeaway a decision is likely to rest on.
 - **Numbers, definitions and quotations are taken from the original at the moment a decision rests on them**, not from the card. The card says where to look.
 - **Disagreement is recorded, not resolved.** When two sources disagree it is usually because they looked at different contexts; the card says which. `conflicts_with` names the other card, and that card names this one back.
 - **A source judged `do-not-use` still gets a card**, with the reason in the verdict, so that the next agent does not read it again.
@@ -96,7 +96,7 @@ Add `superseded_by: <slug>` when `status` is `superseded` (the check requires it
 
 ## 3. Routing: the index, the domain skill, the roster, the exam
 
-- **Index.** `<Teams>/<team>/references/README.md` has a generated region listing one row per card: the card, its `read_when` in bold (and `not_for`), then what it is and its recheck date. Write it with `python -m equerry team-refs-index -r <instance root> [--team <team>]`; never edit those rows by hand. Only the region between its two marker lines changes, and a file whose markers are duplicated or have lost their pair is refused and left alone. Pointers that are not cards (a folder of another repository, a tool) stay in hand-written rows outside the region.
+- **Index.** `<Teams>/<team>/references/README.md` has a generated region listing one row per card: the card, its `read_when` in bold (and `not_for`), then what it is and its recheck date. Write it with `python -m equerry team-refs-index --root <instance root> [--team <team>]`; never edit those rows by hand. Only the region between its two marker lines changes, and a file whose markers are duplicated or have lost their pair is refused and left alone. Pointers that are not cards (a folder of another repository, a tool) stay in hand-written rows outside the region.
 - **Domain skill.** The team's `SKILL.md` says: read the index before answering, open the card whose `read_when` matches the ask, and names any default lens (a card read for every ask of a kind). It never restates a card's content.
 - **Roster.** One entry per card: `kind: reference`, `where: <Teams>/<team>/references/<slug>.md`, `sources: [<the original's locator>]`, `evals:` as below.
 - **Exam.** `<Teams>/<team>/evals/<slug>.json`: three to six asks the card should settle (each with the expected point and the number of the takeaway it rests on) and one or two asks that look close and should not open it. Written by the `checker` or another agent that did not write the card. Each run of it is one line of the team's exam registry (`team-files.md`), `kind: reference-use`.
@@ -107,7 +107,7 @@ From the card: the `original:` locator and "Open the original for". Without the 
 
 ## 5. The check
 
-`python -m equerry team-refs -r <instance root> [--team <team>] [--libraries <library>]` reads and checks, and writes nothing. It prints `{ok, cards, legacy, problems, due, notes}`:
+`python -m equerry team-refs --root <instance root> [--team <team>] [--libraries <library>]` reads and checks, and writes nothing. It prints `{ok, cards, legacy, problems, due, notes}`:
 
 - `problems` (then `ok` is false): a card whose frontmatter is not valid YAML (an unquoted value containing `: ` is the usual cause) or breaks the contract (a required key missing, a kind, verdict or status outside the vocabulary, a date that is not one), missing a body section, with a takeaway that has no mark, whose `original` is missing, whose `conflicts_with` is not mutual; and an index whose generated rows differ from the cards (a row missing, out of date, or left behind by a retired card: write the index again);
 - `due`: active cards whose `recheck` date has passed;

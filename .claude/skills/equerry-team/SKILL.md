@@ -196,7 +196,7 @@ Growth is never a desk item: a new or changed primitive, or a lead's new tools, 
 | `references/team-files.md` | writing a roster entry, a coverage or growth line, primitive frontmatter; computing the false-coverage rate |
 | `references/gate.md` | running the checks; how an instance primitive or a mechanic is admitted; pruning and quarantine |
 | `references/placement.md` | deciding mechanic or instance; deciding which repository a file goes in; the names grep |
-| `references/reference-convention.md` | a team will rely on a source (a research report, a book, a paper, an article): where the original lives, the synopsis card, the generated index (`python -m equerry team-refs-index -r <root>`), the check (`python -m equerry team-refs -r <root>`) |
+| `references/reference-convention.md` | a team will rely on a source (a research report, a book, a paper, an article): where the original lives, the synopsis card, the generated index (`python -m equerry team-refs-index --root <root>`), the check (`python -m equerry team-refs --root <root>`) |
 | `references/cross-domain-events.md` | an ask is an event that touches several teams |
 | `equerry-lead/references/reply-shape.md` | reading a lead's reply, an escalation brief or a review finding |
 | `templates/engagement.md`, `templates/roster.yaml`, `templates/team-README.md` | setting up a new team folder |

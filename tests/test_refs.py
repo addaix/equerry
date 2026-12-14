@@ -155,6 +155,15 @@ def test_the_conventions_own_example_is_a_valid_card():
         assert f"`{word}`" in text or word in block.group(1), word  # the convention names each word of the vocabulary
 
 
+def test_a_mark_may_carry_a_qualifier_and_an_empty_key_is_not_set(tmp_path):
+    path = _write(_team(tmp_path), "things", extra="url:\nsuperseded_by:\n")
+    path.write_text(path.read_text().replace("[evidence]", "[evidence, abstract only]").replace("[authors' claim]", "[authors' claim + one vendor's figures]"))
+    (row,) = refs.cards(str(tmp_path))["cards"]
+    assert row["problems"] == [] and "url" not in row
+    path.write_text(path.read_text().replace("[evidence, abstract only]", "[evidently]"))
+    assert refs.cards(str(tmp_path))["cards"][0]["problems"] == ["Takeaways without a mark ([evidence] | [authors' claim] | [interpretation]): 1"]
+
+
 def test_optional_facts_keep_their_shape(tmp_path):
     folder = _team(tmp_path)
     _write(folder, "things", extra="recheck_on: [a model change, a new edition]\nread_by: {model: some-model, date: 2026-12-14, depth: full}\n")
