@@ -57,8 +57,6 @@ INDEX_REGION = "reference cards"
 _BEGIN = f"{regions.START_PREFIX}{INDEX_REGION} (generated from the cards' frontmatter; edit the cards, not these rows) -->"
 _END = f"{regions.END_PREFIX}{INDEX_REGION} -->"
 _HEADER = "| Card | Read when | What it holds |\n|---|---|---|"
-#: the markers of the convention's first draft, replaced in place by :func:`write_index`
-_DRAFT = re.compile(r"^<!-- cards:begin[^\n]*\n.*?^<!-- cards:end -->[ \t]*$", re.S | re.M)
 _URL = re.compile(r"(https?://\S+|doi:\S+|10\.\d{4,9}/\S+)\Z")
 _LIBRARY = re.compile(r"([a-z][a-z0-9_-]*):([A-Za-z0-9][\w.-]*)")
 _DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
@@ -227,8 +225,7 @@ def write_index(root: str = ".", *, team: str, teams_dir: str = "teams") -> dict
     """Rewrite the generated region of ``<team>/references/README.md`` from the cards.
 
     Only the region changes; everything written by hand around it stays. A file with no region
-    gets it appended (the file is created when missing), and a region in the first draft's
-    markers is replaced in place. Returns ``{"ok": True, "path": ..., "changed": bool}``, or
+    gets it appended (the file is created when missing). Returns ``{"ok": True, "path": ..., "changed": bool}``, or
     ``{"ok": False, "path": ..., "problem": why}`` and writes nothing when the markers are
     duplicated or unpaired, or the file changed while it was being rewritten.
     """
@@ -241,8 +238,6 @@ def write_index(root: str = ".", *, team: str, teams_dir: str = "teams") -> dict
         if why := _region_problem(text):
             refused.append(why)
             return None
-        if regions.find_region(text, INDEX_REGION) is None and len(_DRAFT.findall(text)) == 1:
-            return _DRAFT.sub(lambda _: block, text, count=1).encode("utf-8")
         return regions.with_region(text, INDEX_REGION, block).encode("utf-8")
 
     try:

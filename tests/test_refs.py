@@ -108,16 +108,6 @@ def test_markers_that_are_duplicated_or_unpaired_are_refused_and_nothing_is_writ
         assert tools.team_refs_index(str(tmp_path))["ok"] is False
 
 
-def test_a_region_in_the_first_drafts_markers_is_replaced_in_place(tmp_path):
-    folder = _team(tmp_path)
-    _write(folder, "things")
-    (folder / "README.md").write_text("# Legal\n\n## Cards\n\n<!-- cards:begin (generated) -->\n| old | rows |\n<!-- cards:end -->\n\n## After\n\nKept.\n")
-    assert _index(tmp_path)["changed"]
-    text = (folder / "README.md").read_text()
-    assert "cards:begin" not in text and "| old | rows |" not in text and text.endswith("\n## After\n\nKept.\n")
-    assert text.index("## Cards") < text.index("things.md") < text.index("## After") and refs.check(str(tmp_path))["ok"]
-
-
 def test_a_file_with_no_frontmatter_is_legacy_not_a_failure(tmp_path):
     folder = _team(tmp_path)
     (folder / "old.md").write_text("# An older reference\n")
