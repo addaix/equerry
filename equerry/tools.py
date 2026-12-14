@@ -13,11 +13,14 @@ any later MCP or HTTP adapter expose; the core knows nothing of them.
 
 from __future__ import annotations
 
+import functools
+import os
+
 from typing import Any
 import json
 from pathlib import Path
 
-from equerry import consent, contract, items, teams, telemetry, verbs
+from equerry import consent, contract, items, refs, teams, telemetry, verbs
 from equerry.store import DFLT_ROOTDIR, mk_desk
 
 
@@ -106,6 +109,8 @@ def respond(invocation: dict[str, Any], *, rootdir: str = "", machine: str = "")
     return verbs.respond(desk, invocation, machine=machine or None, gate=gate)
 
 
+#: the library commands a reference check may run, comma-separated, when the caller names none
+LIBRARIES_ENV = "EQUERRY_LIBRARIES"
 _NO_DESK = "no desk at that root"  # reading never creates a desk, and never names the path
 
 
@@ -147,7 +152,7 @@ def decision_stats(*, rootdir: str = "", since: str = "", quick_seconds: float =
 
 
 def team_log(log: str, line: dict[str, Any] | str, *, team: str = "", records: str = "") -> dict[str, Any]:
-    """Append a validated line (an object, or its JSON text) to a team's ``coverage`` or ``growth`` log. See :func:`equerry.teams.log_line`."""
+    """Append a validated line (an object, or its JSON text) to a team's ``coverage``, ``growth`` or ``exams`` log. See :func:`equerry.teams.log_line`."""
     if isinstance(line, str):
         try:
             line = _loads(line)
@@ -221,6 +226,42 @@ def team_roster(root: str = ".", *, team: str = "") -> list[dict[str, Any]]:
     return teams.roster(root, team=team)
 
 
+def _libraries(libraries: str) -> tuple[str, ...]:
+    """The library commands a check may run: the argument, else ``$EQUERRY_LIBRARIES``, comma-separated."""
+    return tuple(name.strip() for name in (libraries or os.environ.get(LIBRARIES_ENV, "")).split(",") if name.strip())
+
+
+def team_refs(root: str = ".", *, team: str = "", teams_dir: str = "teams", libraries: str = "") -> dict[str, Any]:
+    """A team's reference cards (``<teams_dir>/<team>/references/<slug>.md``), read from their frontmatter and
+    checked; writes nothing: ``{ok, cards, legacy, problems, due, notes}``. ``problems`` lists a card whose
+    frontmatter breaks the contract (``ReferenceCard``), missing a section, whose original is missing, or a team
+    index whose generated rows differ from the cards (then run ``team-refs-index``); ``due`` the cards whose
+    recheck date has passed; ``legacy`` the reference files that are not cards (never a problem). ``libraries``:
+    the library commands, comma-separated, that an ``original: <library>:<id>`` may be asked of (``<library>
+    path <id>``: exit 0 found, 1 not found); empty reads ``$EQUERRY_LIBRARIES``, and a library not named is left
+    unchecked (a note). See :mod:`equerry.refs`."""
+    resolver = functools.partial(refs.resolve_original, libraries=_libraries(libraries))
+    return refs.check(root, team=team, teams_dir=teams_dir, resolver=resolver)
+
+
+def team_refs_index(root: str = ".", *, team: str = "", teams_dir: str = "teams") -> dict[str, Any]:
+    """Rewrite the generated region of a team's ``references/README.md`` from its cards (``team`` empty: every
+    team that has cards or already has the region). Only that region changes; a file whose markers are duplicated or unpaired is refused
+    and left alone. Returns ``{"ok": bool, "indexes": [{ok, path, changed | problem}]}``."""
+    names = [team] if team else refs.indexed_teams(root, teams_dir=teams_dir)
+    written = [refs.write_index(root, team=name, teams_dir=teams_dir) for name in names]
+    return {"ok": all(one["ok"] for one in written), "indexes": written}
+
+
+def team_exams(root: str = ".", *, team: str = "", teams_dir: str = "teams", records: str = "", model: str = "") -> dict[str, Any]:
+    """Where each rostered primitive stands in the exam registry: its last result of each kind, and the ids with
+    no cases yet, never examined, with cases written and never run, examined only at another version, or
+    (``model`` given) never on that model; also the logged subjects no roster names, and unreadable rosters.
+    Reads the rosters under ``<root>/<teams_dir>`` and the exam logs under ``records``; writes nothing.
+    See :func:`equerry.teams.exam_standing`."""
+    return teams.exam_standing(root, team=team, teams_dir=teams_dir, records=records, model=model)
+
+
 def gate_check(*, rootdir: str = "") -> dict[str, Any]:
     """The desk's gate as this machine reads it, for a person checking why items are held: whether there is one,
     its writer of record, the teams with a letter, each team whose letter cannot be read with the reason (their
@@ -269,4 +310,4 @@ def expectations_due(*, rootdir: str = "") -> list[dict[str, Any]] | dict[str, A
 
 
 TOOLS = [validate_file, kinds, list_items, get_item, submit, record, apply, respond, attempt, record_outcome,
-         expectations_due, decision_stats, team_log, team_roster, consent_decide, gate_check]
+         expectations_due, decision_stats, team_log, team_roster, team_refs, team_refs_index, team_exams, consent_decide, gate_check]

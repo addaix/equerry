@@ -10,7 +10,7 @@ A team's growth does not wait for anyone. The principal, on the first build's ga
 
 **The team's own eval set.** Each team starts with a seed set of golden asks shipped in its domain skill (`equerry-<team>/references/evals.json`: each ask with the expected coverage verdict and escalation decision), and the instance adds the eval cases of every admitted primitive under `<Teams>/<team>/evals/<name>.json`. Together they are "the team's existing cases" that G4 must not regress; run the seed set once on the current model as the baseline before the first G4.
 
-Eval cases cost one checker call; they are what lets a later team review tell whether a primitive helps (G4, G6).
+Eval cases cost one checker call; they are what lets a later team review tell whether a primitive helps (G4, G6). Each run of them is one line of the team's exam log (`team-files.md`, "Exam log"), and so is a set written and never run; the kinds of exam beyond G4's comparison (does it load when it should, does it keep its conditions) are in `equerry-agentops/references/exams.md`.
 
 ## The checks
 

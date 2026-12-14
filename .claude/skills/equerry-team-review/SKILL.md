@@ -26,6 +26,8 @@ A team that only grows becomes noise: an uncurated skill library degrades retrie
 
    Missing logs mean no asks: say so, review only the letter's cadence triggers, and stop.
 
+   Then the exam registry and the reference cards, by command so that nothing rests on what somebody remembered to paste: `python -m equerry team-exams --root <instance root> --team $TEAM --model <the leads' model>` (primitives never examined, with cases never run, or last examined at another version or on another model) and `python -m equerry team-refs --root <instance root> --team $TEAM` (cards due for a recheck, or broken). Each id either list returns is a finding for step 5 or 6.
+
    Also list every row of the letter's deliverables table whose `Trigger` is `on ask` or missing while its cadence promises a date: nothing runs it. Each is a finding ("weekly sweep: no trigger; create one or strike the cadence"). Sum the period's `cost` over both logs for the summary line: that is information for pacing, not a budget.
 2. **Find the training queue.** Group the period's `covered-with-gaps` lines by their `candidate` and by their `similar` ids, leaving out candidates that start with `dispatch:` (a declined run is a consent answer, not a gap to train); a candidate seen three times, or once on an ask the principal called important, is a training candidate. Also read `revised` and `rejected` outcome lines: each reason is a candidate.
 3. **Find unused primitives.** Every active roster entry whose id appears in no `primitives_used` over the period is a retirement candidate (fleet tools included: remove a borrow nobody uses).
