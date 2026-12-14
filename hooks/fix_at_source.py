@@ -18,8 +18,11 @@ One script, three registrations (``hooks/registrations.json``, in ``settings.jso
 ``PostToolUse`` on ``Bash``
     If the command was a ``git commit`` whose message starts with fix / bugfix / hotfix, and
     its output shows it was made (git's ``[branch sha]`` line, or, for ``git commit -q``,
-    which prints nothing when it succeeds, no sign of a failure), inject one line asking for
-    the fix's origin, and log the trigger. Once per session.
+    which prints nothing when it succeeds, no sign of a failure), log the trigger and inject
+    one line asking for the fix's origin (the line once per session). A command only counts
+    as a commit where a command starts, outside quotes. In a compound command the output of
+    the other commands is read too, so a ``fatal:`` from a later ``git push`` hides a quiet
+    commit, and ``2>/dev/null || true`` hides a failed one.
 ``Stop``
     Read the transcript since the last compaction. If a trigger (a strong correction
     typed by the human, or a fix commit) came after the last ``Write-back:`` line the
@@ -57,10 +60,11 @@ at a stop for the latest resolved trigger). A ``trigger-prompt`` also carries ``
 human typed it) or ``weak`` (a standing-instruction phrasing, which only injects the line and
 never arms it); events logged before the field have none. "Corrections written back" is
 read as ``writeback-seen`` over the triggers that can be resolved (fix commits and strong
-prompts): an approximation, since one ``Write-back:`` line resolves every trigger before it
-a strong prompt the transcript does not show as typed by the human (a slash command's
-arguments, a scheduled turn) or one in a headless session is counted but never stops a turn,
-and a window can split a trigger from its write-back.
+prompts). It is an approximation that errs low: one ``Write-back:`` line resolves every
+trigger before it but is logged once, every fix commit is logged, a strong prompt the
+transcript does not show as typed by the human (a slash command's arguments, a scheduled
+turn) or one in a headless session is counted but never stops a turn, and a window can
+split a trigger from its write-back.
 
 The digest (setting ``digest``) is append-only JSON lines, one per rule landed without
 the principal: ``{"v": 1, "at", "repo", "pr", "rule", "origin", "why", "revert",
@@ -198,7 +202,10 @@ WEAK = re.compile(
 # heredoc (`-F - <<'EOF'` or `-m "$(cat <<'EOF'`). Body lines never count.
 MESSAGE_START = re.compile(r"""(?:\s-[a-zA-Z]*m\s*|\s--message[=\s]\s*)(?:["']?\$\(cat\s+)?|<<-?\s*["']?EOF["']?[^\n]*\n""")
 FIX_SUBJECT = re.compile(r"""(?i)\s*["']?\s*(?:(?:bug|hot)?fix(?:es|ed)?\b(?!-))""")
-COMMIT_CALL = re.compile(r"\bgit\b(?:\s+-C\s+\S+)?\s+commit\b")
+COMMIT_CALL = re.compile(r"\bgit\b(?:\s+-[cC]\s+\S+)*\s+commit\b")
+# What may come right before a command: nothing, or a separator (&&, ||, ;, |, a newline,
+# an opening parenthesis or $( ), then a "cd x &&"-free run of spaces.
+_COMMAND_START = re.compile(r"(?:^|&&|\|\||[;|\n(]|\$\()\s*$")
 COMMITTED = re.compile(r"(?m)^\[[^\]\n]+ [0-9a-f]{7,}\]")  # git's "[branch abc1234] subject"
 # What git prints when a commit did not happen. ``git commit -q`` prints nothing at all when it
 # succeeds, so a quiet commit is judged by the absence of these.
@@ -255,11 +262,44 @@ def is_correction(prompt, *, strong_only=False):
     return bool(STRONG.search(prompt)) or (not strong_only and bool(WEAK.search(prompt)))
 
 
+def _fix_commit_calls(command):
+    """``[(options, rest_of_line)]`` for each ``git commit`` in ``command`` whose own message's
+    first line says fix, where ``options`` is the text from ``commit`` to its message.
+
+    A call counts only where a command starts (the start, or after ``&&``, ``||``, ``;``,
+    ``|``, a newline, ``(`` or ``$(``), outside quotes on its line: ``echo "git commit -m
+    'fix: x'"`` and ``rg 'git commit -q -m "fix' .`` mention a commit without making one.
+    """
+    calls = [m for m in COMMIT_CALL.finditer(command or "")
+             if _COMMAND_START.search(command, 0, m.start()) and not _inside_quotes(command, m.start())]
+    out = []
+    for i, call in enumerate(calls):
+        stop = calls[i + 1].start() if i + 1 < len(calls) else len(command)
+        starts = list(MESSAGE_START.finditer(command, call.end(), stop))
+        if not starts:
+            continue
+        # The call's own first message: the first -m (or heredoc), or, for -m "$(cat <<'EOF'",
+        # the heredoc's first line. A later -m is a body paragraph, and a later quoted
+        # "-m 'fix'" belongs to another command.
+        subject = starts[1] if len(starts) > 1 and command[starts[0].end():].lstrip().startswith("<<") else starts[0]
+        if not FIX_SUBJECT.match(command, subject.end()):
+            continue
+        line_end = command.find("\n", call.end())
+        rest = command[call.end(): len(command) if line_end < 0 else line_end]
+        options = command[call.end(): starts[0].end()]
+        out.append((options, rest))
+    return out
+
+
+def _inside_quotes(command, pos):
+    """Is ``pos`` inside a quoted string on its own line (an odd count of a quote before it)?"""
+    line = command[command.rfind("\n", 0, pos) + 1: pos]
+    return line.count('"') % 2 == 1 or line.count("'") % 2 == 1
+
+
 def is_fix_commit(command):
     """Is this shell command a ``git commit`` whose message's first line says fix?"""
-    if not command or not COMMIT_CALL.search(command):
-        return False
-    return any(FIX_SUBJECT.match(command, m.end()) for m in MESSAGE_START.finditer(command))
+    return bool(_fix_commit_calls(command))
 
 
 def has_marker(text):
@@ -317,7 +357,8 @@ def scan(transcript_path):
     Returns ``{"pending", "resolved", "headless"}``: the uuid of the latest trigger not
     followed by a ``Write-back:`` line (or None), the uuid of the latest trigger that was
     (or None), and whether the session runs headless (``entrypoint`` ``sdk-*``). A trigger
-    is a strong correction typed by the human, or a Bash ``git commit`` of a fix.
+    is a strong correction typed by the human, or a Bash call that reads as a ``git commit`` of a
+    fix (its output is not read here, so a failed fix commit arms the check too).
     """
     pending = resolved = None
     headless = False
@@ -433,15 +474,11 @@ def log(event, name, *, log_file, fields=None):
 
 
 def _quiet_commit(command):
-    """Is a ``git commit`` in ``command`` quiet (``-q``, ``--quiet``, ``-qam``) and not a dry run?"""
-    for call in COMMIT_CALL.finditer(command or ""):
-        line_end = command.find("\n", call.end())
-        rest = command[call.end(): len(command) if line_end < 0 else line_end]
-        message = MESSAGE_START.search(command, call.end())
-        options = command[call.end(): message.end() if message else len(command)]
-        if QUIET_FLAG.search(options) and "--dry-run" not in rest:
-            return True
-    return False
+    """Is a fix commit in ``command`` quiet (``-q``, ``--quiet``, ``-qam`` before its message)
+    and not a dry run? The same call must be both: a quiet ``chore:`` commit beside a mention
+    of a fix commit is not a quiet fix commit."""
+    return any(QUIET_FLAG.search(options) and "--dry-run" not in rest
+               for options, rest in _fix_commit_calls(command))
 
 
 def _commit_succeeded(event):
@@ -478,8 +515,8 @@ def handle(event, *, settings=None, state_dir=STATE_DIR, log_file=None, settle_s
     elif name == "PostToolUse" and event.get("tool_name") == "Bash":
         command = (event.get("tool_input") or {}).get("command", "")
         if is_fix_commit(command) and _commit_succeeded(event):
+            log(event, "trigger-fix-commit", log_file=log_file)
             if _claim(event, "commit-line", state_dir=state_dir):
-                log(event, "trigger-fix-commit", log_file=log_file)
                 return {
                     "suppressOutput": True,
                     "hookSpecificOutput": {"hookEventName": name, "additionalContext": lines["commit"]},

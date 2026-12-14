@@ -370,6 +370,10 @@ class Events(unittest.TestCase):
             "echo git commit -m 'fix: x'",
             'git commit -m "fix: x" --dry-run -q',
             'git commit -q --dry-run -m "fix: x"',
+            "echo \"git commit -q -m 'fix: x'\"",
+            "cat notes.md | grep \"git commit -q -m 'fix\"",
+            'git commit -q -m "chore: x"; git log -1 --grep "git commit -m \'fix: y\'"',
+            "git commit -qm \"docs: explain git commit -m 'fix: y'\"",
         ):
             with self.subTest(command=command):
                 ev = {"hook_event_name": "PostToolUse", "session_id": command, "tool_name": "Bash",
@@ -377,14 +381,21 @@ class Events(unittest.TestCase):
                 self.assertIsNone(self.handle(ev))
         self.assertFalse(self.log.exists())
 
-    def test_a_fix_commit_is_logged_once_per_session(self):
+    def test_every_fix_commit_is_logged_and_the_line_comes_once(self):
+        """The log counts every fix commit (a write-back is logged once for several, so the
+        written-back ratio errs low, never high); the line is injected once per session."""
         ev = {"hook_event_name": "PostToolUse", "session_id": "once", "tool_name": "Bash",
               "tool_input": {"command": FIX_COMMITS[0]},
               "tool_response": {"stdout": "[main 1a2b3c4] fix: keep focus\n", "stderr": ""}}
-        self.handle(ev)
-        self.handle(ev)
+        self.assertIsNotNone(self.handle(ev))
+        self.assertIsNone(self.handle(ev))
         events = [json.loads(line)["event"] for line in self.log.read_text().splitlines()]
-        self.assertEqual(events, ["trigger-fix-commit"])
+        self.assertEqual(events, ["trigger-fix-commit", "trigger-fix-commit"])
+
+    def test_git_options_before_commit_are_read(self):
+        for command in ('git -c user.name=x commit -m "fix: y"', 'git -C d -c k=v commit -qm "fix: y"'):
+            with self.subTest(command=command):
+                self.assertTrue(fas.is_fix_commit(command))
 
     def test_a_quiet_helper_run_does_nothing_at_all(self):
         """crowsnest's ``claude -p`` synthesiser quotes the owner and runs with the quiet variable."""
