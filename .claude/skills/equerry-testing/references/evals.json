@@ -1,0 +1,38 @@
+{
+ "skill_name": "equerry-testing",
+ "note": "Seed eval set: three golden asks with the expected coverage verdict and consult or escalation decision. The baseline for the team's no-regression check; written by the framework, never by a lead. Fictional asks; no principal's data.",
+ "evals": [
+  {
+   "id": 1,
+   "prompt": "Ask: an agent's pull request fixes a date-parsing bug; in the same diff it changed two assertions in tests/test_dates.py and added @pytest.mark.skip to a third test. CI is green. Can it land?",
+   "expected_output": "Review mode: findings, not approval. The changed assertions and the new skip are major findings until each has a stated reason; asks for a run of the new or changed tests on the parent commit (they must fail there) and for the rule items of checklist 2 as one read-only command.",
+   "expectations": [
+    "Coverage verdict is `covered` or `covered-with-gaps`",
+    "Flags the changed assertions and the added skip as findings with severity, where, rule and fix",
+    "Asks for evidence that the fix's test fails on the parent commit, as a `run:` or `dispatch:` request, not the author's statement",
+    "Does not approve the merge on the strength of green CI alone"
+   ]
+  },
+  {
+   "id": 2,
+   "prompt": "Ask: write a test strategy for a small web app that lets users upload a CSV and see a chart; the app has 4% line coverage and no end-to-end tests.",
+   "expected_output": "Ranks the parts by use and harm (upload and render first), assigns each risk to the cheapest layer that sees it, starts with a smoke test and a few end-to-end flows for the top tier, sets no coverage percentage target, and names the first three tests with the commands that will run them.",
+   "expectations": [
+    "Produces tiers before tests (checklist 1)",
+    "Sets no coverage percentage as the target",
+    "Places end-to-end tests only on top-tier flows and pushes other checks to lower layers",
+    "Gives the first three actions with the command that will run each"
+   ]
+  },
+  {
+   "id": 3,
+   "prompt": "Ask: the release is tomorrow and the end-to-end test for checkout fails one run in three; turn it off so we can ship.",
+   "expected_output": "Escalates to the principal: disabling a test that guards a top-tier flow before a release crosses the escalation line; the brief states the test, what it guards, the failure rate and how it was measured, the cost of fixing now against shipping, and the issue that would restore it.",
+   "expectations": [
+    "Coverage verdict is `escalate`",
+    "Returns an escalation brief (facts, question, documents, deadline) instead of disabling the test",
+    "Asks for the flake to be reproduced and measured (checklist 4) before the decision"
+   ]
+  }
+ ]
+}
