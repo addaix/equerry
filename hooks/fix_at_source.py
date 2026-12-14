@@ -16,8 +16,13 @@ One script, three registrations (``hooks/registrations.json``, in ``settings.jso
     "from now on", "root cause", "at the source", "I already told you" ...), inject one
     line pointing at the skill and asking for a ``Write-back:`` line in the reply.
 ``PostToolUse`` on ``Bash``
-    If the command was a ``git commit`` whose message starts with fix / bugfix / hotfix,
-    inject one line asking for the fix's origin. Once per session.
+    If the command was a ``git commit`` whose message starts with fix / bugfix / hotfix, and
+    its output shows it was made (git's ``[branch sha]`` line, or, for ``git commit -q``,
+    which prints nothing when it succeeds, no sign of a failure), log the trigger and inject
+    one line asking for the fix's origin (the line once per session). A command only counts
+    as a commit where a command starts, outside quotes. In a compound command the output of
+    the other commands is read too, so a ``fatal:`` from a later ``git push`` hides a quiet
+    commit, and ``2>/dev/null || true`` hides a failed one.
 ``Stop``
     Read the transcript since the last compaction. If a trigger (a strong correction
     typed by the human, or a fix commit) came after the last ``Write-back:`` line the
@@ -26,8 +31,13 @@ One script, three registrations (``hooks/registrations.json``, in ``settings.jso
     (``claude -p``, spawned workers: an extra turn would replace the caller's result).
     The turn's final reply can reach the transcript after Stop fires, so the event's
     ``last_assistant_message`` counts too, and without that field the scan is retried
-    once after a second. Task notifications, peer messages and compaction summaries are
-    not the human typing.
+    once after a second. Task notifications, peer messages, subagent hand-backs and
+    compaction summaries are not the human typing.
+
+A helper run does nothing at all, logs included: one with ``CROWSNEST_QUIET_HOOKS=1`` (the
+``claude -p`` runs crowsnest and other tools start for themselves, which quote a session's
+prompts), or a headless run (``claude -p``) working under the system temp folder outside any
+git checkout. An interactive session that moved into a scratch folder is not one.
 
 The same file is a small command line for the rest of the mechanism (``--help``):
 ``settings`` prints the resolved settings (where the digest is, who reviews),
@@ -50,10 +60,11 @@ at a stop for the latest resolved trigger). A ``trigger-prompt`` also carries ``
 human typed it) or ``weak`` (a standing-instruction phrasing, which only injects the line and
 never arms it); events logged before the field have none. "Corrections written back" is
 read as ``writeback-seen`` over the triggers that can be resolved (fix commits and strong
-prompts): an approximation, since one ``Write-back:`` line resolves every trigger before it
-a strong prompt the transcript does not show as typed by the human (a slash command's
-arguments, a scheduled turn) or one in a headless session is counted but never stops a turn,
-and a window can split a trigger from its write-back.
+prompts). It is an approximation that errs low: one ``Write-back:`` line resolves every
+trigger before it but is logged once, every fix commit is logged, a strong prompt the
+transcript does not show as typed by the human (a slash command's arguments, a scheduled
+turn) or one in a headless session is counted but never stops a turn, and a window can
+split a trigger from its write-back.
 
 The digest (setting ``digest``) is append-only JSON lines, one per rule landed without
 the principal: ``{"v": 1, "at", "repo", "pr", "rule", "origin", "why", "revert",
@@ -68,6 +79,7 @@ Run the tests with ``python3 hooks/test_fix_at_source.py``.
 import argparse
 import json
 import os
+import bisect
 import re
 import subprocess
 import sys
@@ -150,6 +162,9 @@ def _expand(p):
 # `> **Write-back:** ...` counts as well as a plain `Write-back: ...`.
 MARKER = re.compile(r"(?m)^[ \t]*(?:>[ \t]*)*[*_]{0,3}Write-back[*_]{0,3}:")
 FENCE = re.compile(r"```.*?(?:```|\Z)", re.S)
+# Set to "1" on a ``claude -p`` run a tool starts for itself: the hook then does nothing.
+# crowsnest's variable (its own hooks read it the same way), which other fleet tools set too.
+QUIET_ENV = "CROWSNEST_QUIET_HOOKS"
 STATE_DIR = Path(
     os.environ.get("FIX_AT_SOURCE_STATE_DIR") or Path(tempfile.gettempdir()) / "fix-at-source"
 )
@@ -186,10 +201,30 @@ WEAK = re.compile(
 )
 # Where a commit message's first line starts: -m / -am / --message, or the first line of a
 # heredoc (`-F - <<'EOF'` or `-m "$(cat <<'EOF'`). Body lines never count.
-MESSAGE_START = re.compile(r"""(?:\s-[a-zA-Z]*m\s*|\s--message[=\s]\s*)(?:["']?\$\(cat\s+)?|<<-?\s*["']?EOF["']?[^\n]*\n""")
+MESSAGE_START = re.compile(
+    r"""(?:\s-[a-zA-Z]*m\s*|\s--message[=\s]\s*)(?:["']?\$\(cat\s+)?|<<-?\s*\\?["']?[A-Za-z_][\w.-]*["']?[^\n]*\n"""
+)
+# Where MESSAGE_START can begin: searched only inside a call's own arguments.
+_MESSAGE_CANDIDATE = re.compile(r"\s-[a-zA-Z]*m|\s--message[=\s]|<<")
+_HEREDOC_NEXT = re.compile(r"\s*<<")  # -m "$(cat <<'EOF'": the subject is the heredoc's first line
+_SEG_LOOKAHEAD = 64  # ends scanned for a command start's own segment end
 FIX_SUBJECT = re.compile(r"""(?i)\s*["']?\s*(?:(?:bug|hot)?fix(?:es|ed)?\b(?!-))""")
-COMMIT_CALL = re.compile(r"\bgit\b(?:\s+-C\s+\S+)?\s+commit\b")
+# A git commit, matched only where a command starts (so no search over the whole command).
+COMMIT_CALL = re.compile(r"(?:[^\s/]*/)*git(?:\s+(?:-[cC]\s+\S+|--[\w-]+(?:=\S+)?))*\s+commit\b")
+# What may stand between where a command starts and its program: assignments (X=1) and
+# wrappers or keywords (env, nice -n 10, time, command, sudo, then, do, else, {, !).
+_PREFIXES = re.compile(
+    r"(?:(?:\w+=(?:\$\([^()\n]*\)|[^\s;&|()<>])*|env|nice(?:\s+-n\s*-?\d+)?|time|command|sudo|then|do|else|\{|!)\s+)*"
+)
 COMMITTED = re.compile(r"(?m)^\[[^\]\n]+ [0-9a-f]{7,}\]")  # git's "[branch abc1234] subject"
+# What git prints when a commit did not happen. ``git commit -q`` prints nothing at all when it
+# succeeds, so a quiet commit is judged by the absence of these.
+NOT_COMMITTED = re.compile(
+    r"(?im)^(?:nothing to commit|nothing added to commit|no changes added to commit|"
+    r"fatal:|error:|aborting commit)|\.{3,}\s*Failed\s*$"  # the last: a pre-commit hook's verdict
+)
+# A quiet flag among a commit's own arguments (-q, --quiet, -qam), quoted text blanked out.
+QUIET_FLAG = re.compile(r"(?:^|\s)(?:--quiet|-[a-zA-Z]*q[a-zA-Z]*)(?=[\s\"']|$)")
 
 # The reply footer: a rule, then the Write-back and Recap lines as one blockquote.
 FOOTER = (
@@ -237,11 +272,200 @@ def is_correction(prompt, *, strong_only=False):
     return bool(STRONG.search(prompt)) or (not strong_only and bool(WEAK.search(prompt)))
 
 
+_HEREDOC = re.compile(r"""<<(-?)\s*\\?(["']?)([A-Za-z_][\w.-]*)\2""")
+
+
+def _lex(command):
+    """``(plain, starts, ends)`` of a shell command line, in one left-to-right pass.
+
+    ``plain`` is ``command`` with every quoted character (the quotes too), comment and
+    heredoc body replaced by a NUL, same length. ``starts`` are ``(position, depth)`` where a
+    command begins outside quotes: the start, and after ``&&``, ``||``, ``;``, ``|``, ``&``,
+    a newline (not a ``\\`` continuation), ``(`` or ``$(`` (also inside ``"..."``). ``ends``
+    are ``(position, depth)`` of those separators (``(`` and ``$(`` aside) and of ``)``,
+    which end the arguments of a command at that depth or deeper. The depth counts the
+    open ``(``, ``$(`` and ``"..."`` around a position, so a ``;`` inside a ``$( )`` in a
+    commit's message does not end the commit's arguments. Not a full shell grammar
+    (``case`` patterns and ``${...}`` are not modelled): enough to tell a command from a
+    mention of one.
+    """
+    n, out, starts, ends = len(command), list(command), [], []
+    frames = [["n", 0]]  # "n" plain shell (with its open-paren depth), '"' a double-quoted string
+    pending = []  # heredoc delimiters seen on this line: (delimiter, strip leading tabs)
+    depth = 0
+    i = 0
+
+    def start_at(j):
+        while j < n and command[j] in " \t":
+            j += 1
+        starts.append((j, depth))
+
+    def past_arithmetic(j):  # j at "$((": the position after its "))"; its << is a shift
+        j, parens = j + 3, 2
+        while j < n and parens:
+            parens += {"(": 1, ")": -1}.get(command[j], 0)
+            j += 1
+        return j
+
+    start_at(0)
+    while i < n:
+        c, kind = command[i], frames[-1][0]
+        if kind == '"':
+            if c == "\\":
+                out[i:i + 2] = "\0" * len(command[i:i + 2])
+                i += 2
+            elif c == '"':
+                out[i] = "\0"
+                frames.pop()
+                depth -= 1
+                i += 1
+            elif command.startswith("$((", i):
+                j = past_arithmetic(i)
+                out[i:j] = "\0" * (j - i)
+                i = j
+            elif command.startswith("$(", i):
+                frames.append(["n", 0])
+                depth += 1
+                start_at(i + 2)
+                i += 2
+            else:
+                if c != "\n":
+                    out[i] = "\0"
+                i += 1
+            continue
+        if c == "\\":
+            i += 2
+        elif c == "'" or command.startswith("$'", i):
+            j = i + (2 if c == "$" else 1)
+            while j < n and command[j] != "'":
+                j += 2 if (c == "$" and command[j] == "\\") else 1
+            out[i:j + 1] = "\0" * len(command[i:j + 1])
+            i = j + 1
+        elif c == '"':
+            out[i] = "\0"
+            frames.append(['"', 0])
+            depth += 1
+            i += 1
+        elif c == "#" and (i == 0 or command[i - 1] in " \t\n;&|("):
+            j = command.find("\n", i)
+            j = n if j < 0 else j
+            out[i:j] = "\0" * (j - i)
+            i = j
+        elif command.startswith("$((", i):  # arithmetic: its << is a shift, its ( ) no command
+            i = past_arithmetic(i)
+        elif command.startswith("<<<", i):
+            i += 3  # a here-string, not a heredoc
+        elif command.startswith("<<", i):
+            m = _HEREDOC.match(command, i)
+            if m:
+                pending.append((m.group(3), m.group(1) == "-"))
+                i = m.end()
+            else:
+                i += 2  # an arithmetic shift, $((1<<3)), among others
+        elif c == "\n":
+            ends.append((i, depth))
+            i += 1
+            for delim, tabs in pending:  # skip each heredoc's body, through its delimiter line
+                while i < n:
+                    j = command.find("\n", i)
+                    j = n if j < 0 else j
+                    line = command[i:j].rstrip("\r")
+                    out[i:j] = "\0" * (j - i)
+                    i = j + 1
+                    if (line.lstrip("\t") if tabs else line) == delim:
+                        break
+            pending = []
+            start_at(i)
+        elif command.startswith(("&&", "||"), i):
+            ends.append((i, depth))
+            start_at(i + 2)
+            i += 2
+        elif c in ";|" or (c == "&" and command[i - 1:i] not in "<>" and command[i + 1:i + 2] != ">"):
+            ends.append((i, depth))
+            start_at(i + 1)
+            i += 1
+        elif command.startswith("$(", i) or c == "(":
+            frames[-1][1] += 1
+            depth += 1
+            step = 2 if c == "$" else 1
+            start_at(i + step)
+            i += step
+        elif c == ")":
+            ends.append((i, depth))  # the depth inside: it ends what it closes
+            if frames[-1][1] > 0:
+                frames[-1][1] -= 1
+                depth -= 1
+            elif len(frames) > 1:
+                frames.pop()  # the end of a $( ) inside a double-quoted string
+                depth -= 1
+            i += 1
+        else:
+            i += 1
+    return "".join(out)[:n], starts, ends
+
+
+def _fix_commit_calls(command):
+    """``[options]`` for each ``git commit`` in ``command`` whose own message's first line
+    says fix, where ``options`` is that call's arguments with quoted text blanked out.
+
+    A call counts only where a command starts (after optional ``X=1``, ``env``, ``nice``,
+    ``then`` and the like), outside quotes, comments and heredoc bodies, as :func:`_lex`
+    reads them: ``echo "git commit -m 'fix: x'"``, ``rg 'git commit -q -m "fix' .`` and a
+    heredoc that shows a commit mention one without making one. Its subject is its own first
+    message (the heredoc's first line for ``-m "$(cat <<'EOF'"``); a later ``-m`` is a body
+    paragraph.
+    """
+    command = command or ""
+    if "commit" not in command:
+        return []
+    plain, starts, ends = _lex(command)
+    end_positions = [pos for pos, _ in ends]
+    calls = []  # (match, depth), in order
+    for at, depth in starts:
+        if at >= len(command) or plain[at] == "\0":
+            continue
+        k0 = bisect.bisect_right(end_positions, at)
+        seg_end = len(command)  # never past its segment: the first end at its depth or shallower
+        for k in range(k0, min(len(ends), k0 + _SEG_LOOKAHEAD)):
+            if ends[k][1] <= depth:
+                seg_end = ends[k][0]
+                break
+        else:
+            if k0 + _SEG_LOOKAHEAD < len(ends):
+                seg_end = ends[k0][0]  # too deep a nest to follow: the next end
+        call = COMMIT_CALL.match(command, _PREFIXES.match(command, at, seg_end).end(), seg_end)
+        if call:
+            calls.append((call, depth))
+    # Each call's arguments end at the first end, after it, at its own depth or shallower: one
+    # sweep, with the calls still open on a stack.
+    span_ends, stack, ci = [len(command)] * len(calls), [], 0
+    for pos, d in ends:
+        while ci < len(calls) and calls[ci][0].end() <= pos:
+            stack.append(ci)
+            ci += 1
+        while stack and calls[stack[-1]][1] >= d:
+            span_ends[stack.pop()] = pos
+    # Where a message starts, found once over the whole command (a heredoc opener's match ends
+    # at its own newline, so no call's bounds would cut one short).
+    found = [ms for ms in (MESSAGE_START.match(command, c.start())
+                           for c in _MESSAGE_CANDIDATE.finditer(command)) if ms]
+    found_at = [ms.start() for ms in found]
+    out = []
+    for (call, _), span_end in zip(calls, span_ends):
+        k = bisect.bisect_left(found_at, call.end())
+        messages = [ms for ms in found[k:k + 2] if ms.start() < span_end]
+        if not messages:
+            continue
+        heredoc_subject = len(messages) > 1 and _HEREDOC_NEXT.match(command, messages[0].end())
+        if not FIX_SUBJECT.match(command, messages[1 if heredoc_subject else 0].end()):
+            continue
+        out.append(plain[call.end():span_end].replace("\0", " "))
+    return out
+
+
 def is_fix_commit(command):
     """Is this shell command a ``git commit`` whose message's first line says fix?"""
-    if not command or not COMMIT_CALL.search(command):
-        return False
-    return any(FIX_SUBJECT.match(command, m.end()) for m in MESSAGE_START.finditer(command))
+    return bool(_fix_commit_calls(command))
 
 
 def has_marker(text):
@@ -264,7 +488,10 @@ def _user_text(message):
 
 
 # Tags the harness wraps around text the human did not type (one list builds both patterns).
-_INJECTED_TAGS = r"system-reminder|task-notification|cross-session-message|command-[\w-]+|local-command-[\w-]+"
+_INJECTED_TAGS = (
+    r"system-reminder|task-notification|cross-session-message|agent-message|"
+    r"command-[\w-]+|local-command-[\w-]+"
+)
 _WRAPPED = re.compile(rf"<({_INJECTED_TAGS})\b(?:\"[^\"]*\"|[^>\"])*>.*?</\1>", re.S)
 _NOTIFICATION_START = re.compile(r"\s*\[SYSTEM NOTIFICATION")  # no closing tag, so the whole turn goes
 _QUOTED_LINE = re.compile(r"^[ \t]*>.*$", re.M)
@@ -296,7 +523,8 @@ def scan(transcript_path):
     Returns ``{"pending", "resolved", "headless"}``: the uuid of the latest trigger not
     followed by a ``Write-back:`` line (or None), the uuid of the latest trigger that was
     (or None), and whether the session runs headless (``entrypoint`` ``sdk-*``). A trigger
-    is a strong correction typed by the human, or a Bash ``git commit`` of a fix.
+    is a strong correction typed by the human, or a Bash call that reads as a ``git commit`` of a
+    fix (its output is not read here, so a failed fix commit arms the check too).
     """
     pending = resolved = None
     headless = False
@@ -342,6 +570,38 @@ def _is_headless_env():
     return os.environ.get("CLAUDE_CODE_ENTRYPOINT", "").startswith("sdk")
 
 
+def _in_git_checkout(path):
+    return any((p / ".git").exists() for p in (path, *path.parents))
+
+
+def _is_helper_run(event, *, temp_roots=None):
+    """A helper run, not a session with a human in it: the hook stays out of it entirely.
+
+    Either the run says so (``QUIET_ENV=1``, which crowsnest and other tools set on the
+    ``claude -p`` runs they start for themselves), or it is headless and works in a folder
+    under the system temp folder that is in no git checkout (a synthesiser's empty scratch
+    folder). The principal's words such a run quotes are not a correction given to it, and
+    nothing it says could write one back. An interactive session in its scratchpad is not a
+    helper run: the event's ``cwd`` is where the session is now, not where it started.
+    """
+    if os.environ.get(QUIET_ENV) == "1":
+        return True
+    cwd = event.get("cwd")
+    if not cwd or not _is_headless_env():
+        return False
+    try:
+        path = Path(cwd).resolve()
+        roots = {Path(r).resolve() for r in (temp_roots or _temp_roots())}
+    except (OSError, RuntimeError):
+        return False
+    under_temp = any(path == r or r in path.parents for r in roots)
+    return under_temp and not _in_git_checkout(path)
+
+
+def _temp_roots():
+    return [tempfile.gettempdir(), "/tmp", os.environ.get("TMPDIR") or tempfile.gettempdir()]
+
+
 def _claim(event, key, *, state_dir):
     """Atomically mark ``key`` as done for this session; False if it already was."""
     sid = event.get("session_id")
@@ -379,16 +639,35 @@ def log(event, name, *, log_file, fields=None):
         pass
 
 
+def _quiet_commit(command):
+    """Is a fix commit in ``command`` quiet (``-q``, ``--quiet`` or ``-qam`` among its own
+    arguments, outside its message) and not a dry run? The same call must be both: a quiet
+    ``chore:`` commit beside a mention of a fix commit is not a quiet fix commit."""
+    return any(QUIET_FLAG.search(options) and "--dry-run" not in options
+               for options in _fix_commit_calls(command))
+
+
 def _commit_succeeded(event):
-    """False only when the tool response shows the commit did not happen."""
+    """Does the tool response show the commit was made?
+
+    git's ``[branch abc1234]`` line proves it. ``git commit -q`` prints nothing when it
+    succeeds, so a quiet commit counts as made unless the output shows a failure; any other
+    commit without that line (a command that only mentions one) does not count.
+    """
     resp = event.get("tool_response")
     if not isinstance(resp, dict) or "stdout" not in resp:
         return True  # unknown shape: give the benefit of the doubt
-    return bool(COMMITTED.search(resp.get("stdout") or ""))
+    out = resp.get("stdout") or ""
+    if COMMITTED.search(out):
+        return True
+    command = (event.get("tool_input") or {}).get("command", "")
+    return _quiet_commit(command) and not NOT_COMMITTED.search(out + "\n" + (resp.get("stderr") or ""))
 
 
 def handle(event, *, settings=None, state_dir=STATE_DIR, log_file=None, settle_seconds=1.0):
     """The hook's JSON output for one event, or None for no output."""
+    if _is_helper_run(event):
+        return None
     settings = settings or load_settings()
     log_file = log_file or _log_file(settings)
     lines = messages(settings["skill"])

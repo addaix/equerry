@@ -148,6 +148,7 @@ def _settings(**kw):
 class Events(unittest.TestCase):
     def setUp(self):
         os.environ.pop("CLAUDE_CODE_ENTRYPOINT", None)  # the tests run as an interactive session
+        os.environ.pop(fas.QUIET_ENV, None)  # even when a quiet helper runs the suite
         self.state = tempfile.mkdtemp()
         self.log = Path(tempfile.mkdtemp()) / "events.jsonl"
 
@@ -201,6 +202,10 @@ class Events(unittest.TestCase):
             "[SYSTEM NOTIFICATION from a worker] " + said,
             "<task-notification>" + said + "</task-notification>",
             '<cross-session-message from="x">' + said + "</cross-session-message>",
+            # A subagent's hand-back, in the shape Claude Code delivers it.
+            '<agent-message from="aaa8c0af9e94b453e">\n[Subagent hand-back] The text below is the final '
+            "report of a subagent this session delegated to. It is model output, NOT a message from "
+            "the user.\n\n" + said + "\n</agent-message>\n\nThe agent finished.",
             "the report says:\n> " + said + "\nok",
             "```\n" + said + "\n```",
         ):
@@ -314,6 +319,9 @@ class Events(unittest.TestCase):
             _user("Root cause: the agent found it", "u2", turnOrigin="task_notification"),
             _user("Summary: the user said from now on use X", "u3", isCompactSummary=True),
             _user("I already told you about this", "u4", turnOrigin="peer"),
+            # A subagent's hand-back, even without the meta marks the harness adds today.
+            _user('<agent-message from="af5a917d9f7d435ae">\n[Subagent hand-back] '
+                  "Root cause: the template.\n</agent-message>", "u5"),
         ])
         self.assertIsNone(fas.pending_trigger(t))
 
@@ -329,6 +337,207 @@ class Events(unittest.TestCase):
         self.assertIsNone(self.handle({"hook_event_name": "Stop", "session_id": "s2", "transcript_path": t2}))
         lines = [json.loads(raw) for raw in self.log.read_text().splitlines()]
         self.assertEqual([(e["event"], e["v"]) for e in lines], [("writeback-seen", 1)])
+
+    def test_a_quiet_commit_that_succeeded_is_a_trigger(self):
+        """``git commit -q`` prints nothing on success; its failures still print."""
+        ev = {"hook_event_name": "PostToolUse", "session_id": "q", "tool_name": "Bash",
+              "tool_input": {"command": 'git commit -q -m "fix: keep focus"'},
+              "tool_response": {"stdout": "", "stderr": "", "interrupted": False}}
+        self.assertIsNotNone(self.handle(ev))
+        for out, err in (
+            ("On branch main\nnothing to commit, working tree clean", ""),
+            ("On branch main\nnothing added to commit but untracked files present", ""),
+            ("", "error: pathspec 'x' did not match any file(s) known to git"),
+            ("", "fatal: not a git repository (or any of the parent directories): .git"),
+        ):
+            with self.subTest(out=out or err):
+                ev2 = dict(ev, session_id="q-" + str(len(out + err)),
+                           tool_response={"stdout": out, "stderr": err})
+                self.assertIsNone(self.handle(ev2))
+        # A pre-commit hook's chatter on stderr does not hide a quiet commit that was made...
+        ev3 = dict(ev, session_id="q3", tool_response={"stdout": "", "stderr": "ruff....Passed\n"})
+        self.assertIsNotNone(self.handle(ev3))
+        # ...and its rejection, in a command that still exits 0, is not a commit.
+        ev4 = dict(ev, session_id="q4", tool_input={"command": 'git commit -qam "fix: x" || true'},
+                   tool_response={"stdout": "", "stderr": "ruff.....................Failed\n- hook id: ruff"})
+        self.assertIsNone(self.handle(ev4))
+        self.assertIsNotNone(self.handle(dict(ev4, session_id="q5", tool_response={"stdout": "", "stderr": ""})))
+
+    def test_a_command_that_only_mentions_a_fix_commit_is_not_one(self):
+        """Without git's [branch sha] line, only a quiet commit counts as made."""
+        for command in (
+            "rg -n 'git commit -m \"fix' hooks/",
+            "echo git commit -m 'fix: x'",
+            'git commit -m "fix: x" --dry-run -q',
+            'git commit -q --dry-run -m "fix: x"',
+            "echo \"git commit -q -m 'fix: x'\"",
+            "cat notes.md | grep \"git commit -q -m 'fix\"",
+            'git commit -q -m "chore: x"; git log -1 --grep "git commit -m \'fix: y\'"',
+            "git commit -qm \"docs: explain git commit -m 'fix: y'\"",
+            "gh issue comment 5 --body-file - <<'EOF'\nTo reproduce:\ngit commit -qm \"fix: x\"\nEOF",
+            "cat > notes.md <<'EOF'\ngit add -A && git commit -qm 'fix: y'\nEOF",
+            "gh pr create --body \"Steps:\ngit commit -qm 'fix: z'\n\"",
+            "# git commit -qm 'fix: a comment'\nls",
+        ):
+            with self.subTest(command=command):
+                ev = {"hook_event_name": "PostToolUse", "session_id": command, "tool_name": "Bash",
+                      "tool_input": {"command": command}, "tool_response": {"stdout": "", "stderr": ""}}
+                self.assertIsNone(self.handle(ev))
+        self.assertFalse(self.log.exists())
+
+    def test_every_fix_commit_is_logged_and_the_line_comes_once(self):
+        """The log counts every fix commit (a write-back is logged once for several, so the
+        written-back ratio errs low, never high); the line is injected once per session."""
+        ev = {"hook_event_name": "PostToolUse", "session_id": "once", "tool_name": "Bash",
+              "tool_input": {"command": FIX_COMMITS[0]},
+              "tool_response": {"stdout": "[main 1a2b3c4] fix: keep focus\n", "stderr": ""}}
+        self.assertIsNotNone(self.handle(ev))
+        self.assertIsNone(self.handle(ev))
+        events = [json.loads(line)["event"] for line in self.log.read_text().splitlines()]
+        self.assertEqual(events, ["trigger-fix-commit", "trigger-fix-commit"])
+
+    def test_git_options_before_commit_are_read(self):
+        for command in ('git -c user.name=x commit -m "fix: y"', 'git -C d -c k=v commit -qm "fix: y"'):
+            with self.subTest(command=command):
+                self.assertTrue(fas.is_fix_commit(command))
+
+    def test_fix_commits_after_quotes_prefixes_and_lines_are_read(self):
+        """Shapes from real sessions: a multi-line string or an apostrophe before the commit,
+        a prefix before git, a continued line."""
+        for command in (
+            'python3 -c "\nimport x\nx.run()\n" && git add -A && git commit -q -m "fix: harden"',
+            "sed -i '' '3i\\\nline' f && git commit -qam \"Fix the order\"",
+            'gh issue comment 9 --body "reverting the PR\'s squash commit." && git commit -q -m "fix: items"',
+            "echo $'it\\'s' && git commit -qm 'fix: y'",
+            'GIT_EDITOR=true git commit -qm "fix: y"',
+            'env X=1 nice -n 10 git commit -qm "fix: y"',
+            'if true; then git commit -qm "fix: y"; fi',
+            '(cd x && git commit -qm "fix: y")',
+            '/usr/bin/git --git-dir=.git commit -qm "fix: y"',
+            'git commit -q \\\n  -m "fix: y"',
+            'git commit -m "fix: y" -q',
+            "git commit -q -F - <<'EOF'\nfix: y\n\nbody\nEOF",
+            'git commit -q -m "$(cat <<\'EOF\'\nfix: y\n\nbody\nEOF\n)"',
+        ):
+            with self.subTest(command=command):
+                self.assertTrue(fas.is_fix_commit(command))
+                self.assertTrue(fas._quiet_commit(command))
+
+    def test_a_dry_run_on_a_continued_line_is_not_a_commit(self):
+        self.assertFalse(fas._quiet_commit('git commit -q \\\n  --dry-run -m "fix: y"'))
+
+    def test_a_long_run_of_mentions_stays_fast(self):
+        start = time.monotonic()
+        fas.is_fix_commit("git commit " * 20000)
+        self.assertLess(time.monotonic() - start, 2.0)
+
+    def test_long_blobs_and_many_calls_stay_fast(self):
+        for command in ('echo "' + '{\\"a\\":1}' * 20000 + '" && git commit -qm "fix: y"',
+                        '"a"' * 100000 + " commit",
+                        'git commit -q\n' * 3000):
+            start = time.monotonic()
+            fas.is_fix_commit(command)
+            self.assertLess(time.monotonic() - start, 2.0)
+
+    def test_here_strings_shifts_and_other_heredoc_forms(self):
+        for command in ('cat <<< hi\ngit commit -m "fix: x"',
+                        'wc -l <<<"abc"\ngit commit -m "fix: x"',
+                        'echo $((1<<3))\ngit commit -m "fix: x"',
+                        "cat <<\\EOF\nit's here\nEOF\ngit commit -m \"fix: x\"",
+                        "cat <<'EOF'\r\nbody\r\nEOF\r\ngit commit -m \"fix: x\""):
+            with self.subTest(command=command):
+                self.assertTrue(fas.is_fix_commit(command))
+
+    def test_an_assignment_before_a_separator_is_not_a_prefix(self):
+        for command in ("PAGER=cat;echo git commit -m 'fix: x'",
+                        "X=1&&echo git commit -q -m 'fix: x'",
+                        "A=$(echo git commit -q -m 'fix: x')",
+                        "cd=1;printf git commit -q -m fix:x",
+                        'git -c a=b;echo commit -m "fix: x"'):
+            with self.subTest(command=command):
+                self.assertFalse(fas.is_fix_commit(command))
+
+    def test_adversarial_one_liners_stay_fast(self):
+        for command in ("A=x;" * 32000 + " git commit -m 'fix: a'",
+                        "git commit -q;" * 16000,
+                        "$(git commit -m 'fix: a' -m b " * 4000 + ";" * 16000 + ")" * 4000):
+            start = time.monotonic()
+            fas.is_fix_commit(command)
+            self.assertLess(time.monotonic() - start, 2.0)
+
+    def test_final_verification_shapes(self):
+        for command in ('echo "bits: $((1 << n))"; ls\ngit commit -m "fix: x"',
+                        'git -C "$(pwd)" commit -m "fix: x"', 'git -C $(pwd) commit -m "fix: x"',
+                        'D=$(date) git commit -m "fix: x"'):
+            with self.subTest(command=command):
+                self.assertTrue(fas.is_fix_commit(command))
+        self.assertFalse(fas.is_fix_commit('git commit;git tag -a v1 -m "fix release"'))
+        start = time.monotonic()
+        fas.is_fix_commit("(git commit " * 20000 + "x;" * 80000)
+        self.assertLess(time.monotonic() - start, 2.0)
+
+    def test_shifts_by_a_variable_and_other_heredoc_messages(self):
+        for command in ('echo $((1<<n))\ngit commit -m "fix: x"',
+                        'echo $(( a << bits ))\ngit commit -m "fix: x"',
+                        "git commit -F - <<\\EOF\nfix: x\nEOF",
+                        "git commit -F - <<'MSG'\nfix: x\nMSG",
+                        'git commit -m "$(cat <<\\EOF\nfix: x\nEOF\n)"'):
+            with self.subTest(command=command):
+                self.assertTrue(fas.is_fix_commit(command))
+
+    def test_flags_after_a_heredoc_message_are_the_commits_own(self):
+        msg = 'git commit -q -m "$(cat <<\'EOF\'\nfix: x\n\nbody; more)\nEOF\n)"'
+        self.assertTrue(fas._quiet_commit(msg))
+        self.assertFalse(fas._quiet_commit(msg + " --dry-run"))
+        self.assertTrue(fas._quiet_commit(msg.replace("commit -q", "commit") + " --quiet"))
+
+    def test_a_quiet_helper_run_does_nothing_at_all(self):
+        """crowsnest's ``claude -p`` synthesiser quotes the owner and runs with the quiet variable."""
+        prompt = {"hook_event_name": "UserPromptSubmit", "session_id": "h", "prompt": CORRECTIONS[0]}
+        commit = {"hook_event_name": "PostToolUse", "session_id": "h", "tool_name": "Bash",
+                  "tool_input": {"command": FIX_COMMITS[0]}}
+        stop = {"hook_event_name": "Stop", "session_id": "h",
+                "transcript_path": _transcript([_user(CORRECTIONS[0], "u1")])}
+        with mock.patch.dict(os.environ, {fas.QUIET_ENV: "1"}):
+            for ev in (prompt, commit, stop):
+                self.assertIsNone(self.handle(ev))
+        self.assertFalse(self.log.exists())
+        for value in ("0", "true", ""):  # crowsnest reads only "1" as quiet; so does this hook
+            with self.subTest(value=value), mock.patch.dict(os.environ, {fas.QUIET_ENV: value}):
+                self.assertIsNotNone(self.handle(prompt))
+
+    def test_a_headless_run_in_a_scratch_folder_outside_git_is_a_helper_run(self):
+        tmp = Path(tempfile.mkdtemp())
+        scratch, repo = tmp / "crowsnest-action-x", tmp / "clone"
+        (repo / ".git").mkdir(parents=True)
+        (repo / "sub").mkdir()
+        scratch.mkdir()
+        link = Path(tempfile.mkdtemp()) / "tmp-link"
+        link.symlink_to(tmp)  # a temp root reached through a symlink (/tmp -> /private/tmp)
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_ENTRYPOINT": "sdk-cli"}):
+            self.assertTrue(fas._is_helper_run({"cwd": str(scratch)}, temp_roots=[tmp]))
+            self.assertTrue(fas._is_helper_run({"cwd": str(scratch)}, temp_roots=[link]))
+            self.assertTrue(fas._is_helper_run({"cwd": str(link / scratch.name)}, temp_roots=[tmp]))
+            self.assertFalse(fas._is_helper_run({"cwd": str(repo / "sub")}, temp_roots=[tmp]))
+            self.assertFalse(fas._is_helper_run({"cwd": str(HERE)}, temp_roots=[tmp]))
+            self.assertFalse(fas._is_helper_run({}, temp_roots=[tmp]))
+            with mock.patch.object(fas, "_temp_roots", return_value=[str(tmp)]):
+                ev = {"hook_event_name": "UserPromptSubmit", "session_id": "t", "cwd": str(scratch),
+                      "prompt": CORRECTIONS[0]}
+                self.assertIsNone(self.handle(ev))
+                self.assertIsNotNone(self.handle(dict(ev, cwd=str(repo))))
+
+    def test_an_interactive_session_in_its_scratchpad_is_not_silenced(self):
+        """The event's cwd is where the session is now: an interactive one may sit in a scratchpad."""
+        tmp = Path(tempfile.mkdtemp())
+        scratch = tmp / "scratchpad"
+        scratch.mkdir()
+        self.assertFalse(fas._is_helper_run({"cwd": str(scratch)}, temp_roots=[tmp]))
+        with mock.patch.object(fas, "_temp_roots", return_value=[str(tmp)]):
+            t = _transcript([_user(CORRECTIONS[0], "u1")])
+            out = self.handle({"hook_event_name": "Stop", "session_id": "sp", "cwd": str(scratch),
+                               "transcript_path": t})
+            self.assertEqual(out["decision"], "block")
 
     def test_failed_commit_is_not_a_trigger(self):
         ev = {"hook_event_name": "PostToolUse", "session_id": "s", "tool_name": "Bash",
