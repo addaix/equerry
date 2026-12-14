@@ -465,6 +465,17 @@ class Events(unittest.TestCase):
             fas.is_fix_commit(command)
             self.assertLess(time.monotonic() - start, 2.0)
 
+    def test_final_verification_shapes(self):
+        for command in ('echo "bits: $((1 << n))"; ls\ngit commit -m "fix: x"',
+                        'git -C "$(pwd)" commit -m "fix: x"', 'git -C $(pwd) commit -m "fix: x"',
+                        'D=$(date) git commit -m "fix: x"'):
+            with self.subTest(command=command):
+                self.assertTrue(fas.is_fix_commit(command))
+        self.assertFalse(fas.is_fix_commit('git commit;git tag -a v1 -m "fix release"'))
+        start = time.monotonic()
+        fas.is_fix_commit("(git commit " * 20000 + "x;" * 80000)
+        self.assertLess(time.monotonic() - start, 2.0)
+
     def test_shifts_by_a_variable_and_other_heredoc_messages(self):
         for command in ('echo $((1<<n))\ngit commit -m "fix: x"',
                         'echo $(( a << bits ))\ngit commit -m "fix: x"',

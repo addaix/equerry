@@ -206,13 +206,15 @@ MESSAGE_START = re.compile(
 )
 # Where MESSAGE_START can begin: searched only inside a call's own arguments.
 _MESSAGE_CANDIDATE = re.compile(r"\s-[a-zA-Z]*m|\s--message[=\s]|<<")
+_HEREDOC_NEXT = re.compile(r"\s*<<")  # -m "$(cat <<'EOF'": the subject is the heredoc's first line
+_SEG_LOOKAHEAD = 64  # ends scanned for a command start's own segment end
 FIX_SUBJECT = re.compile(r"""(?i)\s*["']?\s*(?:(?:bug|hot)?fix(?:es|ed)?\b(?!-))""")
 # A git commit, matched only where a command starts (so no search over the whole command).
 COMMIT_CALL = re.compile(r"(?:[^\s/]*/)*git(?:\s+(?:-[cC]\s+\S+|--[\w-]+(?:=\S+)?))*\s+commit\b")
 # What may stand between where a command starts and its program: assignments (X=1) and
 # wrappers or keywords (env, nice -n 10, time, command, sudo, then, do, else, {, !).
 _PREFIXES = re.compile(
-    r"(?:(?:\w+=[^\s;&|()<>]*|env|nice(?:\s+-n\s*-?\d+)?|time|command|sudo|then|do|else|\{|!)\s+)*"
+    r"(?:(?:\w+=(?:\$\([^()\n]*\)|[^\s;&|()<>])*|env|nice(?:\s+-n\s*-?\d+)?|time|command|sudo|then|do|else|\{|!)\s+)*"
 )
 COMMITTED = re.compile(r"(?m)^\[[^\]\n]+ [0-9a-f]{7,}\]")  # git's "[branch abc1234] subject"
 # What git prints when a commit did not happen. ``git commit -q`` prints nothing at all when it
@@ -298,6 +300,13 @@ def _lex(command):
             j += 1
         starts.append((j, depth))
 
+    def past_arithmetic(j):  # j at "$((": the position after its "))"; its << is a shift
+        j, parens = j + 3, 2
+        while j < n and parens:
+            parens += {"(": 1, ")": -1}.get(command[j], 0)
+            j += 1
+        return j
+
     start_at(0)
     while i < n:
         c, kind = command[i], frames[-1][0]
@@ -310,6 +319,10 @@ def _lex(command):
                 frames.pop()
                 depth -= 1
                 i += 1
+            elif command.startswith("$((", i):
+                j = past_arithmetic(i)
+                out[i:j] = "\0" * (j - i)
+                i = j
             elif command.startswith("$(", i):
                 frames.append(["n", 0])
                 depth += 1
@@ -339,11 +352,7 @@ def _lex(command):
             out[i:j] = "\0" * (j - i)
             i = j
         elif command.startswith("$((", i):  # arithmetic: its << is a shift, its ( ) no command
-            j, parens = i + 3, 2
-            while j < n and parens:
-                parens += {"(": 1, ")": -1}.get(command[j], 0)
-                j += 1
-            i = j
+            i = past_arithmetic(i)
         elif command.startswith("<<<", i):
             i += 3  # a here-string, not a heredoc
         elif command.startswith("<<", i):
@@ -415,8 +424,15 @@ def _fix_commit_calls(command):
     for at, depth in starts:
         if at >= len(command) or plain[at] == "\0":
             continue
-        k = bisect.bisect_right(end_positions, at)
-        seg_end = end_positions[k] if k < len(ends) else len(command)  # never past its segment
+        k0 = bisect.bisect_right(end_positions, at)
+        seg_end = len(command)  # never past its segment: the first end at its depth or shallower
+        for k in range(k0, min(len(ends), k0 + _SEG_LOOKAHEAD)):
+            if ends[k][1] <= depth:
+                seg_end = ends[k][0]
+                break
+        else:
+            if k0 + _SEG_LOOKAHEAD < len(ends):
+                seg_end = ends[k0][0]  # too deep a nest to follow: the next end
         call = COMMIT_CALL.match(command, _PREFIXES.match(command, at, seg_end).end(), seg_end)
         if call:
             calls.append((call, depth))
@@ -424,25 +440,23 @@ def _fix_commit_calls(command):
     # sweep, with the calls still open on a stack.
     span_ends, stack, ci = [len(command)] * len(calls), [], 0
     for pos, d in ends:
-        while ci < len(calls) and calls[ci][0].end() < pos:
+        while ci < len(calls) and calls[ci][0].end() <= pos:
             stack.append(ci)
             ci += 1
         while stack and calls[stack[-1]][1] >= d:
             span_ends[stack.pop()] = pos
+    # Where a message starts, found once over the whole command (a heredoc opener's match ends
+    # at its own newline, so no call's bounds would cut one short).
+    found = [ms for ms in (MESSAGE_START.match(command, c.start())
+                           for c in _MESSAGE_CANDIDATE.finditer(command)) if ms]
+    found_at = [ms.start() for ms in found]
     out = []
     for (call, _), span_end in zip(calls, span_ends):
-        line_end = command.find("\n", span_end)
-        stop = len(command) if line_end < 0 else line_end + 1  # a heredoc opener's newline
-        messages = []
-        for cand in _MESSAGE_CANDIDATE.finditer(command, call.end(), span_end):
-            ms = MESSAGE_START.match(command, cand.start(), stop)
-            if ms:
-                messages.append(ms)
-                if len(messages) == 2:
-                    break
+        k = bisect.bisect_left(found_at, call.end())
+        messages = [ms for ms in found[k:k + 2] if ms.start() < span_end]
         if not messages:
             continue
-        heredoc_subject = len(messages) > 1 and command[messages[0].end():].lstrip().startswith("<<")
+        heredoc_subject = len(messages) > 1 and _HEREDOC_NEXT.match(command, messages[0].end())
         if not FIX_SUBJECT.match(command, messages[1 if heredoc_subject else 0].end()):
             continue
         out.append(plain[call.end():span_end].replace("\0", " "))
