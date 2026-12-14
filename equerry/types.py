@@ -415,6 +415,92 @@ GrowthLine = TypedDict(
 )
 
 
+ExamKind = Literal[
+    'trigger',
+    'value-added',
+    'capability',
+    'regression',
+    'nuance',
+    'reference-use',
+    'static',
+]
+
+
+ExamStatus = Literal['written', 'run', 'imported']
+
+
+ExamGrader = Literal['program', 'model-blind', 'checker', 'person']
+
+
+Baseline = TypedDict(
+    'Baseline',
+    {
+        'pass': NotRequired[int],
+        'total': NotRequired[int],
+        'rate': NotRequired[float],
+        'arm': NotRequired[str],
+    },
+)
+
+
+ExamLine = TypedDict(
+    'ExamLine',
+    {
+        'when': str,
+        'team': str,
+        'subject': str,
+        'exam': str,
+        'kind': ExamKind,
+        'status': ExamStatus,
+        'subject_version': NotRequired[str],
+        'exam_version': NotRequired[str],
+        'pass': NotRequired[int],
+        'total': NotRequired[int],
+        'rate': NotRequired[float],
+        'trials': NotRequired[int],
+        'model': NotRequired[str],
+        'baseline': NotRequired[Baseline],
+        'graders': NotRequired[List[ExamGrader]],
+        'cases_by': NotRequired[str],
+        'run_by': NotRequired[str],
+    },
+)
+
+
+RefKind = Literal['paper', 'book', 'report', 'article', 'standard', 'dataset', 'talk']
+
+
+RefVerdict = Literal['use', 'use-with-care', 'background', 'do-not-use']
+
+
+RefStatus = Literal['proposed', 'active', 'superseded', 'retired']
+
+
+class ReferenceCard(TypedDict):
+    ref: str
+    title: str
+    kind: RefKind
+    original: str
+    retrieved: str
+    read_when: str
+    verdict: RefVerdict
+    recheck: str
+    status: RefStatus
+    year: NotRequired[Union[int, str]]
+    authors: NotRequired[Union[str, List[str]]]
+    url: NotRequired[str]
+    identifier: NotRequired[str]
+    edition: NotRequired[Union[str, int, float]]
+    archived: NotRequired[str]
+    claims_as_of: NotRequired[str]
+    not_for: NotRequired[str]
+    evidence: NotRequired[str]
+    recheck_on: NotRequired[List[str]]
+    conflicts_with: NotRequired[List[str]]
+    superseded_by: NotRequired[str]
+    read_by: NotRequired[Dict[str, Any]]
+
+
 Consent = TypedDict(
     'Consent',
     {

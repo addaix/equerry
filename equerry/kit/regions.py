@@ -11,6 +11,10 @@ aborts with :class:`Conflict` if another writer got there first.
 Statuses returned by the writers: ``written``, ``unchanged``, ``held``, ``declined``. A region the kit
 never wrote (``recorded`` is ``None``) that differs from ours is the person's: ``held``, unless the
 person said yes (``force``). A file that is not UTF-8 (or not JSON) is held, never rewritten.
+
+:func:`find_region`, :func:`count_regions`, :func:`with_region` and :func:`cas_edit` are the plain primitives,
+with no conffile rule of their own: ``equerry.refs`` uses them for a region that is generated from other files
+and so is always rewritten.
 """
 
 from __future__ import annotations
@@ -87,7 +91,7 @@ def render_block(template: str, rid: str, *, mode: str = "import", import_path: 
     return "\n".join([start_marker(rid), f"@{import_path}", end_marker(rid)])
 
 
-def _with_region(text: str, rid: str, block: str | None) -> str:
+def with_region(text: str, rid: str, block: str | None) -> str:
     """``text`` with the ``rid`` region replaced by ``block`` (appended if absent; removed if ``None``)."""
     found = find_region(text, rid)
     if found is None:
@@ -146,12 +150,12 @@ def write_region(path: Path, rid: str, block: str, *, recorded: str | None, forc
         found = find_region(text, rid)
         if found is None:
             result[:] = ["declined", None] if recorded else ["written", text_hash(block)]
-            return None if recorded else _with_region(text, rid, block).encode()
+            return None if recorded else with_region(text, rid, block).encode()
         if text_hash(found.text) == text_hash(block):
             result[:] = ["unchanged", text_hash(block)]
         elif force or (recorded is not None and text_hash(found.text) == recorded):
             result[:] = ["written", text_hash(block)]
-            return _with_region(text, rid, block).encode()
+            return with_region(text, rid, block).encode()
         else:
             result[:] = ["held", text_hash(found.text)]
         return None
@@ -176,7 +180,7 @@ def remove_region(path: Path, rid: str, *, recorded: str | None,
             result[:] = ["held"]
         else:
             result[:] = ["removed"]
-            return _with_region(text, rid, None).encode()
+            return with_region(text, rid, None).encode()
         return None
 
     cas_edit(path, transform, before_commit=before_commit)
