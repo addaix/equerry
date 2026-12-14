@@ -11,6 +11,10 @@ aborts with :class:`Conflict` if another writer got there first.
 Statuses returned by the writers: ``written``, ``unchanged``, ``held``, ``declined``. A region the kit
 never wrote (``recorded`` is ``None``) that differs from ours is the person's: ``held``, unless the
 person said yes (``force``). A file that is not UTF-8 (or not JSON) is held, never rewritten.
+
+:func:`find_region`, :func:`count_regions`, :func:`with_region` and :func:`cas_edit` are the plain primitives,
+with no conffile rule of their own: ``equerry.refs`` uses them for a region that is generated from other files
+and so is always rewritten.
 """
 
 from __future__ import annotations

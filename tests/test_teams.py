@@ -138,6 +138,10 @@ def test_an_exam_line_is_appended_with_its_other_facts(tmp_path):
     ({**EXAM, "rate": 1.4}, "rate"),
     ({**EXAM, "trials": 0}, "trials"),
     ({**EXAM, "graders": ["vibes"]}, "graders"),
+    ({**EXAM, "subject_version": 2}, "subject_version"),
+    ({**EXAM, "when": "yesterday"}, "when"),
+    ({**EXAM, "baseline": {"pass": 7, "total": 5}}, "$.baseline.pass: more than total"),
+    ({**EXAM, "baseline": {"pass": 7}}, "$.baseline.pass, $.baseline.total: they come together"),
 ])
 def test_a_bad_exam_line_writes_nothing(tmp_path, line, expect):
     answer = teams.log_line("exams", line, records=str(tmp_path))
@@ -156,21 +160,43 @@ def test_cases_written_and_not_run_and_a_result_known_only_as_a_rate_are_exam_li
     assert set(teams.EXAM_KINDS) == {"static", "trigger", "value-added", "capability", "regression", "nuance", "reference-use"}
 
 
+def _roster(root, team, rows):
+    folder = root / "teams" / team
+    folder.mkdir(parents=True)
+    entry = "- {{id: {team}/{name}, kind: skill, class: {cls}, version: '{version}', status: {status}, evals: {evals}}}\n"
+    (folder / "roster.yaml").write_text("".join(entry.format(team=team, name=n, version=v, status=st, evals=ev, cls=c) for n, v, st, ev, c in rows))
+
+
 def test_the_exam_standing_of_rostered_primitives_is_read_from_the_logs(tmp_path):
     root, records = tmp_path / "instance", tmp_path / "records"
-    (root / "teams" / "legal").mkdir(parents=True)
-    entry = "- {{id: legal/{name}, kind: skill, version: '{version}', status: {status}, evals: teams/legal/evals/{name}.json}}\n"
-    (root / "teams" / "legal" / "roster.yaml").write_text("".join(entry.format(name=n, version=v, status=s) for n, v, s in [
-        ("examined", "2", "active"), ("moved-on", "3", "active"), ("cases-only", "1", "active"), ("untouched", "1", "active"), ("gone", "1", "retired")]))
+    cases = "teams/legal/evals/x.json"
+    _roster(root, "legal", [("examined", "2", "active", cases, "instance"), ("moved-on", "3", "active", cases, "instance"),
+                            ("cases-only", "1", "active", cases, "instance"), ("untouched", "1", "active", cases, "instance"),
+                            ("borrowed-tool", "1", "active", "none", "fleet"), ("gone", "1", "retired", cases, "instance")])
+    _roster(root, "finance", [("rates", "1", "active", "none", "instance")])
+    (root / "teams" / "broken").mkdir()
+    (root / "teams" / "broken" / "roster.yaml").write_text("- id: [unclosed\n")
     bare = {k: v for k, v in EXAM.items() if k not in ("pass", "total", "subject")}
     for line in [{**EXAM, "subject": "legal/examined", "subject_version": "2", "model": "model-a"},
                  {**EXAM, "subject": "legal/moved-on", "subject_version": "2", "model": "model-b", "when": "2026-11-01T09:00"},
                  {**bare, "subject": "legal/cases-only", "status": "written"},
+                 {**EXAM, "subject": "legal/gone"},
+                 {**EXAM, "team": "finance", "subject": "legal/examined", "kind": "static", "pass": 1, "total": 1, "when": "2026-12-15T08:00"},
                  {**EXAM, "team": "other", "subject": "a-skill-on-no-roster"}]:
         assert teams.log_line("exams", line, records=str(records))["ok"]
     out = tools.team_exams(str(root), records=str(records), model="model-a")
-    assert [row["id"] for row in out["subjects"]] == ["legal/examined", "legal/moved-on", "legal/cases-only", "legal/untouched"]  # a retired entry is not owed an exam
+    assert [row["id"] for row in out["subjects"]] == ["finance/rates", "legal/examined", "legal/moved-on", "legal/cases-only", "legal/untouched", "legal/borrowed-tool"]
+    assert out["no_cases"] == ["finance/rates", "legal/borrowed-tool"]  # nothing is owed before there are cases
     assert out["never"] == ["legal/untouched"] and out["written"] == ["legal/cases-only"]
-    assert out["old_version"] == ["legal/moved-on"] and out["other_model"] == ["legal/moved-on"] and out["unlisted"] == ["a-skill-on-no-roster"]
-    assert out["subjects"][0]["last"] == {"when": "2026-12-14T16:20", "kind": "value-added", "status": "run", "pass": 9, "total": 10, "model": "model-a", "subject_version": "2"}
+    assert out["old_version"] == ["legal/moved-on"] and out["other_model"] == ["legal/moved-on"]
+    assert out["unlisted"] == ["a-skill-on-no-roster"]  # a retired entry's lines are not "on no roster"
+    assert out["problems"] == ["teams/broken/roster.yaml: not a readable list of entries"]
+    examined = next(row for row in out["subjects"] if row["id"] == "legal/examined")
+    # a later static check, logged by another team, neither hides the value-added result nor counts as a run on a model
+    assert set(examined["last"]) == {"value-added", "static"} and examined["lines"] == 2
+    assert examined["last"]["value-added"] == {"when": "2026-12-14T16:20", "status": "run", "pass": 9, "total": 10, "model": "model-a", "subject_version": "2"}
+    assert tools.team_exams(str(root), records=str(records), model="model-b")["other_model"] == ["legal/examined"]
     assert tools.team_exams(str(root), records=str(records))["other_model"] == []  # no model named: no claim about models
+    one = tools.team_exams(str(root), team="legal", records=str(records))
+    assert [row["id"] for row in one["subjects"]][0] == "legal/examined" and one["unlisted"] == []  # legal's own log names only rostered subjects
+    assert tools.team_exams(str(root), team="other", records=str(records))["unlisted"] == ["a-skill-on-no-roster"]

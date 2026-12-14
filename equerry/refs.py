@@ -18,6 +18,10 @@ region (:func:`render_index`, :func:`write_index`). The frontmatter's vocabulary
 surface, reads no environment variable except ``PP`` (the root a ``$PP/...`` locator is read
 against), and runs a command only for a library its caller named.
 
+It imports the contract, :mod:`equerry.teams` (the frontmatter reader) and three primitives of
+:mod:`equerry.kit.regions` (finding a marked region, replacing it, the compare-and-swap write);
+nothing imports it back but the tools.
+
 >>> import tempfile, pathlib
 >>> root = pathlib.Path(tempfile.mkdtemp())
 >>> folder = root / "teams" / "legal" / "references"; folder.mkdir(parents=True)
@@ -188,6 +192,16 @@ def cards(root: str = ".", *, team: str = "", teams_dir: str = "teams", today: s
     return {"cards": rows, "legacy": legacy}
 
 
+def indexed_teams(root: str = ".", *, teams_dir: str = "teams") -> list[str]:
+    """The teams that owe an index: those with a card, and those whose index already has a generated region."""
+    base = Path(root).expanduser()
+    with_cards = {row["team"] for row in cards(root, teams_dir=teams_dir)["cards"]}
+    with_region = {path.parent.parent.name for path in (base / teams_dir).glob(f"*/references/{INDEX_NAME}")
+                   if regions.START_PREFIX + INDEX_REGION in path.read_text(encoding="utf-8", errors="replace")
+                   or regions.END_PREFIX + INDEX_REGION in path.read_text(encoding="utf-8", errors="replace")}
+    return sorted(with_cards | with_region)
+
+
 def _cell(text: Any) -> str:
     return " ".join(str(text).split()).replace("|", "\\|")
 
@@ -280,17 +294,17 @@ def check(root: str = ".", *, team: str = "", teams_dir: str = "teams", today: s
                 problems.append(f"{row['path']}: conflicts_with: no card {other!r} in team {row['team']}")
             elif row["ref"] not in there["conflicts_with"]:
                 problems.append(f"{row['path']}: conflicts_with: {other!r} does not name {row['ref']!r} back")
-    for folder in sorted((base / teams_dir).glob(f"{team or '*'}/references")):
-        mine = [row for row in found["cards"] if row["team"] == folder.parent.name]
-        index = folder / INDEX_NAME
+    for name in indexed_teams(root, teams_dir=teams_dir):
+        if team and name != team:
+            continue
+        mine = [row for row in found["cards"] if row["team"] == name]
+        index = base / teams_dir / name / "references" / INDEX_NAME
         text = index.read_text(encoding="utf-8") if index.exists() else ""
         where = str(index.relative_to(base))
         if why := _region_problem(text):
             problems.append(f"{where}: {why}")
             continue
         region = regions.find_region(text, INDEX_REGION)
-        if region is None and not mine:
-            continue  # a team with no card owes no generated region
         if region is None or region.text != render_index(mine):
             problems.append(f"{where}: the generated rows differ from the cards (write the index again)")
     return {"ok": not problems, "cards": found["cards"], "legacy": found["legacy"], "problems": problems,

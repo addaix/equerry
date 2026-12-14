@@ -145,6 +145,23 @@ def test_the_conventions_own_example_is_a_valid_card():
         assert f"`{word}`" in text or word in block.group(1), word  # the convention names each word of the vocabulary
 
 
+def test_the_convention_shows_every_section_and_mark_the_check_requires():
+    text = CONVENTION.read_text()
+    template = text[text.index("# <Title"):]
+    order = [template.index(f"\n## {name}\n") for name in refs.CARD_SECTIONS]
+    assert order == sorted(order)  # each section is in the template, in the order the check wants
+    assert all(mark in text for mark in refs.CARD_MARKS)
+
+
+def test_a_team_whose_cards_went_still_gets_its_index_rewritten(tmp_path):
+    folder = _team(tmp_path)
+    path = _write(folder, "things")
+    assert tools.team_refs_index(str(tmp_path))["ok"] and refs.indexed_teams(str(tmp_path)) == ["legal"]
+    path.rename(folder / "things.txt")  # the last card is gone; the region still lists it
+    assert not tools.team_refs(str(tmp_path))["ok"] and refs.indexed_teams(str(tmp_path)) == ["legal"]
+    assert tools.team_refs_index(str(tmp_path))["indexes"][0]["changed"] and tools.team_refs(str(tmp_path))["ok"]
+
+
 def test_a_mark_may_carry_a_qualifier_and_an_empty_key_is_not_set(tmp_path):
     path = _write(_team(tmp_path), "things", extra="url:\nsuperseded_by:\n")
     path.write_text(path.read_text().replace("[evidence]", "[evidence, abstract only]").replace("[authors' claim]", "[authors' claim + one vendor's figures]"))

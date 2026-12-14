@@ -452,6 +452,8 @@ ExamLine = TypedDict(
         'exam': str,
         'kind': ExamKind,
         'status': ExamStatus,
+        'subject_version': NotRequired[str],
+        'exam_version': NotRequired[str],
         'pass': NotRequired[int],
         'total': NotRequired[int],
         'rate': NotRequired[float],
@@ -485,7 +487,7 @@ class ReferenceCard(TypedDict):
     recheck: str
     status: RefStatus
     year: NotRequired[Union[int, str]]
-    authors: NotRequired[List[str]]
+    authors: NotRequired[Union[str, List[str]]]
     url: NotRequired[str]
     identifier: NotRequired[str]
     edition: NotRequired[Union[str, int, float]]

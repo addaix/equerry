@@ -1795,11 +1795,12 @@
         "kind",
         "status"
       ],
-      "description": "One line of a team's exam registry: one run of one exam on one primitive (a skill, a sub-agent, a reference, a hook), or one set of cases written and not yet run. `pass` and `total` count the cases (or the trials of one case) and come together; a result known only as a rate carries `rate`. Rules the writers enforce and this schema cannot say: `pass` and `total` come together and `pass` is never above `total`; a `written` line carries no result; a `run` line carries counts or a rate. Other facts (subject_version, exam_version, cost, transcripts, source, note) are kept as written by the Python writer; a Zod consumer should parse with `.passthrough()`, which drops nothing.",
+      "description": "One line of a team's exam registry: one run of one exam on one primitive (a skill, a sub-agent, a reference, a hook), or one set of cases written and not yet run. `pass` and `total` count the cases (or the trials of one case) and come together; a result known only as a rate carries `rate`. Rules the writers enforce and this schema cannot say: `pass` and `total` come together and `pass` is never above `total`; a `written` line carries no result; a `run` line carries counts or a rate. The same two count rules hold inside `baseline`. Other facts (cost, transcripts, source, note) are kept as written by the Python writer; a Zod consumer should parse with `.passthrough()`, which drops nothing.",
       "properties": {
         "when": {
           "type": "string",
-          "minLength": 1
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}([T ]\\d{2}:\\d{2}\\S*)?$",
+          "description": "The day, or the day and time, of the run (ISO 8601): lines are ordered by it."
         },
         "team": {
           "type": "string",
@@ -1821,6 +1822,15 @@
         },
         "status": {
           "$ref": "#/$defs/ExamStatus"
+        },
+        "subject_version": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The version of the primitive that was examined, as its roster entry writes it (a string)."
+        },
+        "exam_version": {
+          "type": "string",
+          "minLength": 1
         },
         "pass": {
           "type": "integer",
@@ -1977,13 +1987,19 @@
           ]
         },
         "authors": {
-          "type": [
-            "string",
-            "array"
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
           ],
-          "items": {
-            "type": "string"
-          }
+          "description": "As cited: one string, or a list of names."
         },
         "url": {
           "type": "string",

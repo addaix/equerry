@@ -246,16 +246,17 @@ def team_refs(root: str = ".", *, team: str = "", teams_dir: str = "teams", libr
 
 def team_refs_index(root: str = ".", *, team: str = "", teams_dir: str = "teams") -> dict[str, Any]:
     """Rewrite the generated region of a team's ``references/README.md`` from its cards (``team`` empty: every
-    team that has cards). Only that region changes; a file whose markers are duplicated or unpaired is refused
+    team that has cards or already has the region). Only that region changes; a file whose markers are duplicated or unpaired is refused
     and left alone. Returns ``{"ok": bool, "indexes": [{ok, path, changed | problem}]}``."""
-    names = [team] if team else sorted({row["team"] for row in refs.cards(root, teams_dir=teams_dir)["cards"]})
+    names = [team] if team else refs.indexed_teams(root, teams_dir=teams_dir)
     written = [refs.write_index(root, team=name, teams_dir=teams_dir) for name in names]
     return {"ok": all(one["ok"] for one in written), "indexes": written}
 
 
 def team_exams(root: str = ".", *, team: str = "", teams_dir: str = "teams", records: str = "", model: str = "") -> dict[str, Any]:
-    """Where each rostered primitive stands in the exam registry: its last result, and the ids never examined,
-    with cases written and never run, examined at another version, or (``model`` given) on another model.
+    """Where each rostered primitive stands in the exam registry: its last result of each kind, and the ids with
+    no cases yet, never examined, with cases written and never run, examined only at another version, or
+    (``model`` given) never on that model; also the logged subjects no roster names, and unreadable rosters.
     Reads the rosters under ``<root>/<teams_dir>`` and the exam logs under ``records``; writes nothing.
     See :func:`equerry.teams.exam_standing`."""
     return teams.exam_standing(root, team=team, teams_dir=teams_dir, records=records, model=model)
