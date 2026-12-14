@@ -203,13 +203,13 @@ WEAK = re.compile(
 # heredoc (`-F - <<'EOF'` or `-m "$(cat <<'EOF'`). Body lines never count.
 MESSAGE_START = re.compile(r"""(?:\s-[a-zA-Z]*m\s*|\s--message[=\s]\s*)(?:["']?\$\(cat\s+)?|<<-?\s*["']?EOF["']?[^\n]*\n""")
 FIX_SUBJECT = re.compile(r"""(?i)\s*["']?\s*(?:(?:bug|hot)?fix(?:es|ed)?\b(?!-))""")
-COMMIT_CALL = re.compile(r"(?<![\w/.-])(?:\S*/)?git(?:\s+(?:-[cC]\s+\S+|--[\w-]+(?:=\S+)?))*\s+commit\b")
+# A git commit, matched only where a command starts (so no search over the whole command).
+COMMIT_CALL = re.compile(r"(?:[^\s/]*/)*git(?:\s+(?:-[cC]\s+\S+|--[\w-]+(?:=\S+)?))*\s+commit\b")
 # What may stand between where a command starts and its program: assignments (X=1) and
 # wrappers or keywords (env, nice -n 10, time, command, sudo, then, do, else, {, !).
 _PREFIXES = re.compile(
     r"(?:(?:\w+=\S*|env|nice(?:\s+-n\s*-?\d+)?|time|command|sudo|then|do|else|\{|!)\s+)*"
 )
-_PREFIX_SPAN = 200  # characters: a longer run between a command start and git is not a prefix
 COMMITTED = re.compile(r"(?m)^\[[^\]\n]+ [0-9a-f]{7,}\]")  # git's "[branch abc1234] subject"
 # What git prints when a commit did not happen. ``git commit -q`` prints nothing at all when it
 # succeeds, so a quiet commit is judged by the absence of these.
@@ -266,28 +266,33 @@ def is_correction(prompt, *, strong_only=False):
     return bool(STRONG.search(prompt)) or (not strong_only and bool(WEAK.search(prompt)))
 
 
-_HEREDOC = re.compile(r"""<<(-?)\s*(["']?)([\w.-]+)\2""")
+_HEREDOC = re.compile(r"""<<(-?)\s*\\?(["']?)([A-Za-z_][\w.-]*)\2""")
 
 
 def _lex(command):
     """``(plain, starts, ends)`` of a shell command line, in one left-to-right pass.
 
     ``plain`` is ``command`` with every quoted character (the quotes too), comment and
-    heredoc body replaced by a NUL, same length. ``starts`` are the positions where a
-    command begins outside quotes: the start, and after ``&&``, ``||``, ``;``, ``|``,
-    ``&``, a newline (not a ``\\`` continuation), ``(`` or ``$(`` (also inside ``"..."``).
-    ``ends`` are the positions of those separators (``(`` and ``$(`` aside), which end a
-    command's arguments. Not a full shell grammar: enough to tell a command from a mention.
+    heredoc body replaced by a NUL, same length. ``starts`` are ``(position, depth)`` where a
+    command begins outside quotes: the start, and after ``&&``, ``||``, ``;``, ``|``, ``&``,
+    a newline (not a ``\\`` continuation), ``(`` or ``$(`` (also inside ``"..."``). ``ends``
+    are ``(position, depth)`` of those separators (``(`` and ``$(`` aside) and of ``)``,
+    which end the arguments of a command at that depth or deeper. The depth counts the
+    open ``(``, ``$(`` and ``"..."`` around a position, so a ``;`` inside a ``$( )`` in a
+    commit's message does not end the commit's arguments. Not a full shell grammar
+    (``case`` patterns and ``${...}`` are not modelled): enough to tell a command from a
+    mention of one.
     """
     n, out, starts, ends = len(command), list(command), [], []
     frames = [["n", 0]]  # "n" plain shell (with its open-paren depth), '"' a double-quoted string
     pending = []  # heredoc delimiters seen on this line: (delimiter, strip leading tabs)
+    depth = 0
     i = 0
 
     def start_at(j):
         while j < n and command[j] in " \t":
             j += 1
-        starts.append(j)
+        starts.append((j, depth))
 
     start_at(0)
     while i < n:
@@ -299,9 +304,11 @@ def _lex(command):
             elif c == '"':
                 out[i] = "\0"
                 frames.pop()
+                depth -= 1
                 i += 1
             elif command.startswith("$(", i):
                 frames.append(["n", 0])
+                depth += 1
                 start_at(i + 2)
                 i += 2
             else:
@@ -320,27 +327,30 @@ def _lex(command):
         elif c == '"':
             out[i] = "\0"
             frames.append(['"', 0])
+            depth += 1
             i += 1
         elif c == "#" and (i == 0 or command[i - 1] in " \t\n;&|("):
             j = command.find("\n", i)
             j = n if j < 0 else j
             out[i:j] = "\0" * (j - i)
             i = j
-        elif command.startswith("<<", i) and not command.startswith("<<<", i):
+        elif command.startswith("<<<", i):
+            i += 3  # a here-string, not a heredoc
+        elif command.startswith("<<", i):
             m = _HEREDOC.match(command, i)
             if m:
                 pending.append((m.group(3), m.group(1) == "-"))
                 i = m.end()
             else:
-                i += 2
+                i += 2  # an arithmetic shift, $((1<<3)), among others
         elif c == "\n":
-            ends.append(i)
+            ends.append((i, depth))
             i += 1
             for delim, tabs in pending:  # skip each heredoc's body, through its delimiter line
                 while i < n:
                     j = command.find("\n", i)
                     j = n if j < 0 else j
-                    line = command[i:j]
+                    line = command[i:j].rstrip("\r")
                     out[i:j] = "\0" * (j - i)
                     i = j + 1
                     if (line.lstrip("\t") if tabs else line) == delim:
@@ -348,24 +358,27 @@ def _lex(command):
             pending = []
             start_at(i)
         elif command.startswith(("&&", "||"), i):
-            ends.append(i)
+            ends.append((i, depth))
             start_at(i + 2)
             i += 2
         elif c in ";|" or (c == "&" and command[i - 1:i] not in "<>" and command[i + 1:i + 2] != ">"):
-            ends.append(i)
+            ends.append((i, depth))
             start_at(i + 1)
             i += 1
         elif command.startswith("$(", i) or c == "(":
             frames[-1][1] += 1
+            depth += 1
             step = 2 if c == "$" else 1
             start_at(i + step)
             i += step
         elif c == ")":
-            ends.append(i)
+            ends.append((i, depth))  # the depth inside: it ends what it closes
             if frames[-1][1] > 0:
                 frames[-1][1] -= 1
+                depth -= 1
             elif len(frames) > 1:
                 frames.pop()  # the end of a $( ) inside a double-quoted string
+                depth -= 1
             i += 1
         else:
             i += 1
@@ -387,21 +400,26 @@ def _fix_commit_calls(command):
     if "commit" not in command:
         return []
     plain, starts, ends = _lex(command)
-    calls = []
-    for m in COMMIT_CALL.finditer(command):
-        if plain[m.start()] == "\0":
-            continue
-        k = bisect.bisect_right(starts, m.start()) - 1
-        if k < 0 or m.start() - starts[k] > _PREFIX_SPAN:
-            continue
-        if _PREFIXES.fullmatch(command, starts[k], m.start()):
-            calls.append(m)
+    end_positions = [pos for pos, _ in ends]
     out = []
-    for call in calls:
-        e = bisect.bisect_right(ends, call.end())
-        span_end = ends[e] if e < len(ends) else len(command)
-        messages = [ms for ms in MESSAGE_START.finditer(command, call.end(), len(command))
-                    if ms.start() < span_end][:2]
+    for at, depth in starts:
+        if at >= len(command) or plain[at] == "\0":
+            continue
+        call = COMMIT_CALL.match(command, _PREFIXES.match(command, at).end())
+        if not call:
+            continue
+        span_end = len(command)  # the call's arguments end at the first end at its own depth
+        for k in range(bisect.bisect_right(end_positions, call.end()), len(ends)):
+            if ends[k][1] <= depth:
+                span_end = ends[k][0]
+                break
+        line_end = command.find("\n", span_end)
+        stop = len(command) if line_end < 0 else line_end + 1  # a heredoc opener's newline
+        messages = []
+        for ms in MESSAGE_START.finditer(command, call.end(), stop):
+            if ms.start() >= span_end or len(messages) == 2:
+                break
+            messages.append(ms)
         if not messages:
             continue
         heredoc_subject = len(messages) > 1 and command[messages[0].end():].lstrip().startswith("<<")

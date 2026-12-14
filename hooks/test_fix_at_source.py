@@ -431,6 +431,29 @@ class Events(unittest.TestCase):
         fas.is_fix_commit("git commit " * 20000)
         self.assertLess(time.monotonic() - start, 2.0)
 
+    def test_long_blobs_and_many_calls_stay_fast(self):
+        for command in ('echo "' + '{\\"a\\":1}' * 20000 + '" && git commit -qm "fix: y"',
+                        '"a"' * 100000 + " commit",
+                        'git commit -q\n' * 3000):
+            start = time.monotonic()
+            fas.is_fix_commit(command)
+            self.assertLess(time.monotonic() - start, 2.0)
+
+    def test_here_strings_shifts_and_other_heredoc_forms(self):
+        for command in ('cat <<< hi\ngit commit -m "fix: x"',
+                        'wc -l <<<"abc"\ngit commit -m "fix: x"',
+                        'echo $((1<<3))\ngit commit -m "fix: x"',
+                        "cat <<\\EOF\nit's here\nEOF\ngit commit -m \"fix: x\"",
+                        "cat <<'EOF'\r\nbody\r\nEOF\r\ngit commit -m \"fix: x\""):
+            with self.subTest(command=command):
+                self.assertTrue(fas.is_fix_commit(command))
+
+    def test_flags_after_a_heredoc_message_are_the_commits_own(self):
+        msg = 'git commit -q -m "$(cat <<\'EOF\'\nfix: x\n\nbody; more)\nEOF\n)"'
+        self.assertTrue(fas._quiet_commit(msg))
+        self.assertFalse(fas._quiet_commit(msg + " --dry-run"))
+        self.assertTrue(fas._quiet_commit(msg.replace("commit -q", "commit") + " --quiet"))
+
     def test_a_quiet_helper_run_does_nothing_at_all(self):
         """crowsnest's ``claude -p`` synthesiser quotes the owner and runs with the quiet variable."""
         prompt = {"hook_event_name": "UserPromptSubmit", "session_id": "h", "prompt": CORRECTIONS[0]}
