@@ -30,6 +30,7 @@ Light form, to stay in this session: `claude plugin install <plugin> --scope loc
 5. Add `projects/<name>.yaml` (schema `equerry/project-entry/v1`, `path` as `$PP/...`) to the registry.
 6. `python -m equerry projects check projects/`, then commit both repos.
 7. If the card lists `channels`, or a tool that can send a message (email, chat, a post), the first build of the send path gets an adversarial review in a fresh context before first use, by an agent that did not write it (a subagent briefed to refute, not the builder): approval bound to the exact text that goes out, never a field the sending agent can set; the gate's own inputs (approvals, allow lists, its config) out of the sender's reach; and every way to reach the sender (command, MCP tool, import, scheduled job) passing through the gate. Fix what it finds, and only then announce the project as ready. Tests the builder wrote do not count: in a first real project they all passed while the "approval" was a field the agent could set itself.
+8. Build every tool the project ships so that the Terminal is the exception (see [docs/projects.md](../../../docs/projects.md#the-terminal-is-the-exception)): the agent runs it; a form that asks nothing for everything a principal need not decide; choices asked in the chat; secrets and the principal's own yes asked in a local browser page (`equerry.ask`: `python -m equerry ask secret` from a shell, `confirm()` inside the program that sends) or a Desktop button, never in the chat; every question saying what each answer does.
 
 ## Park or finish
 
