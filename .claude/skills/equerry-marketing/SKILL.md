@@ -82,7 +82,7 @@ Borrow before hiring: ask the navigator first.
 | Checking what still reads as machine-written | ductus (`ductus gauge`; the `ductus-gauge` skill) |
 | Naming: generating, screening and auditing names | brand (its scout and audit agents, its name-report skill) |
 | Delivering a draft, a positioning page or the scorecard to the principal | annals (`annals publish`) |
-| Research on a market, a competitor, a category | the host's research skill |
+| Research on a market, a competitor, a category; competitive alternatives for a positioning page | the radar team (`Consult: radar`), when the host has it; otherwise the host's research skill |
 | What the principal has published and promised | openloops (`ol`), the instance's records |
 
 ## References
