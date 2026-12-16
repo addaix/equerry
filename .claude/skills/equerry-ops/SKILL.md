@@ -8,7 +8,7 @@ metadata: {equerry: {team: ops, class: mechanic, origin: human, origin_ask: "the
 
 The domain skill of the `ops` team. The lead (`ops-lead`) loads it; the protocol that calls the lead is `equerry-team`. Source numbers in brackets are those of `references/sources.md`.
 
-Last checked 2026-12-16; re-verify the OpenTelemetry GenAI conventions [7] and the provider caching facts [8] quarterly, since both move.
+Last checked 2026-12-16; re-verify [7] when a new version of the OpenTelemetry GenAI conventions is released and [8] when the provider's SDK changes caching, or when the instance's `team-refs` lists their cards as due.
 
 ## Mandate
 
@@ -21,9 +21,10 @@ One team with two duties (measure; improve). The split into two teams copies a h
 | Step | What | Done by |
 |---|---|---|
 | Monitor | probes from a per-system spec (cold and warm, time, memory, metrics the probe reports), per-call logs of a deployed service, user feedback scores, drift checks between deployments; one measurement line per observation | code: `lag` (`python -m lag run <spec>`), the service's own logger, the feedback tool's score export |
-| Analyse | is it news? a comparison with the previous run (bootstrap interval of the difference and a rank test must agree), SLO checks, version skew, a disagreement between deployments; "insufficient data" with the n needed | code: `python -m lag report` |
-| Plan | a proposal: cause the numbers support, smallest change, expected effect, guardrails, an order line | the lead (checklist 2) |
-| Execute | the pull request, with the probe set run on the old and the new commit, interleaved | a worker (the host's dispatch skill), within the letter's budget |
+| Analyse | is it news? a comparison with the previous run (bootstrap interval of the difference and a rank test must agree), SLO checks, version skew, a disagreement between deployments; "insufficient data" with the n needed; each news item one JSON line in the team's records (`news.jsonl`: system, run, metric, what changed) | code: `python -m lag report` |
+| Plan | a proposal: cause the numbers support, smallest change (or two or three candidates, measured on probes before the merge, the best shipped), expected effect, guardrails, an order line | the lead (checklist 2), consulted by the starter the instance's letter names, with the news line as the brief |
+| Execute | the pull request | a worker (the host's dispatch skill), within the letter's budget |
+| Judge | the probe set on the old and the new commit, interleaved, into the team's log; the comparison against the declared effect | the session that dispatched the worker, not the worker |
 | Close | after deploy, outside the settling window: measure again, append a verdict (kept, regressed, inconclusive) | code, read by the lead (checklist 4) |
 | Knowledge | specs, measurement logs, orders, verdicts, in the team's records, never in a code repository | the calling session writes; the lead reads |
 

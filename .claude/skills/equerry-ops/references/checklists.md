@@ -30,7 +30,7 @@ Numbered items so a checker scores the same items every round. Sources in bracke
 
 1. Scope: `git diff --name-only` shows no spec, probe, eval set, judge or logging file (rule 5); if one is touched, it is a blocker unless the PR is itself the order's measurement change.
 2. The PR body carries `Order: <id>`.
-3. The probe set was run on the old and the new commit, interleaved, and the comparison is in the PR (`lag report` output), not described.
+3. The probe set was run on the old and the new commit, interleaved, by the session that dispatched the worker (not the worker), and the comparison is in the PR (`lag report` output), with run ids found in the team's measurement log.
 4. The declared effect is met with an interval excluding zero and the rank test agreeing [9].
 5. Every guardrail held.
 6. Equivalence of outputs is shown where the change must not change results (identical matches, identical answers on the eval set).
