@@ -27,7 +27,7 @@ One team with two duties (measure; improve). The split into two teams copies a h
 | Close | after deploy, outside the settling window: measure again, append a verdict (kept, regressed, inconclusive) | code, read by the lead (checklist 4) |
 | Knowledge | specs, measurement logs, orders, verdicts, in the team's records, never in a code repository | the calling session writes; the lead reads |
 
-**The reader is named.** Measurements nobody reads are the classic failure. The tick (a code-only scheduled job) is quiet unless something is news, posts news to one standing issue in a private tracker and to the brief, and also reports the loop's own health: news with no proposal, orders past due, merges with no verdict, predicted against measured effect.
+**The reader is named.** Measurements nobody reads are the classic failure. The tick (a code-only scheduled job) is quiet unless something is news, posts news to one standing issue in the instance's tracker and to the brief, and also reports the loop's own health: news with no proposal, orders past due, merges with no verdict, predicted against measured effect.
 
 **Triggers:** after each release or deploy, after each data refresh, when an order falls due, and a weekly heartbeat (the world drifts with no event). Nothing on a timer that adds load to a client's production system beyond a cheap probe.
 
