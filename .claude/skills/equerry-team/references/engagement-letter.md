@@ -10,7 +10,7 @@ Frontmatter (machine-read by the protocol), then a short body (read by the lead)
 
 | Field | Required | Meaning |
 |---|---|---|
-| `team` | yes | the team id: `legal`, `finance`, `people`, `bizdev`, `marketing`, `product`, `engineering`, `ventures`, `data-science`, `testing`, `agentops` |
+| `team` | yes | the team id: `legal`, `finance`, `people`, `bizdev`, `marketing`, `product`, `engineering`, `ventures`, `data-science`, `testing`, `agentops`, `radar` |
 | `lead` | yes | the lead sub-agent's name, normally `<team>-lead` |
 | `status` | no | omit it; `paused` stops the team (the session answers asks with one line saying so) |
 | `review_suggested` | no | a date after which the team review suggests re-reading the letter; a hint, never a stop |

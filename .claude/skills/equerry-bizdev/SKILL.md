@@ -47,6 +47,7 @@ Sales is rarely a licensed activity. Most of what sits near its line is another 
 | A client in the same field as a venture the principal has a role in | legal (conflict check against the venture map, before any proposal) | the client's field, the venture, the principal's role there, the work proposed |
 | Prices with VAT, withholding or cross-border invoicing consequences | finance | the offer, the client's country and status, the proposed price, the currency |
 | A comparative or regulated claim in sales material | legal | the claim, its evidence, where it would appear |
+| Who else a prospect is considering (the "competition" of a qualified deal), or how an offer compares with a named competitor | radar, when the host has it | the offer, the competitor or the category, the deal stage |
 
 | When | Escalate to | The brief contains |
 |---|---|---|

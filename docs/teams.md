@@ -12,8 +12,8 @@ Nothing here is new machinery. Teams are agent skills, sub-agent files and three
 
 | Piece | What it is | Where it lives |
 |---|---|---|
-| Team | a domain namespace with an id (`legal`, `finance`, `people`, `bizdev`, `marketing`, `product`, `engineering`, `ventures`, `data-science`, `testing`, `agentops`) | a folder per team in the instance (see seams) |
-| Lead | one sub-agent per team, strong model, default tools Read, Grep, Glob, WebSearch and WebFetch (no shell, no write; the calling session may give more for one ask), `equerry-lead` and the domain skill preloaded | the framework's `.claude/agents/<team>-lead.md`, linked from the host's `.claude/agents/`; a registered agent only in a session started in the host directory, otherwise inlined by the calling session with its `tools:` line restated as a constraint |
+| Team | a domain namespace with an id (`legal`, `finance`, `people`, `bizdev`, `marketing`, `product`, `engineering`, `ventures`, `data-science`, `testing`, `agentops`, `radar`) | a folder per team in the instance (see seams) |
+| Lead | one sub-agent per team, strong model, default tools Read, Grep, Glob, WebSearch and WebFetch (no shell, no write; the calling session may give more for one ask; the `radar` lead has no web tool, since it reads private context and its subject is untrusted pages: a collection worker fetches, the lead judges from the captures), `equerry-lead` and the domain skill preloaded | the framework's `.claude/agents/<team>-lead.md`, linked from the host's `.claude/agents/`; a registered agent only in a session started in the host directory, otherwise inlined by the calling session with its `tools:` line restated as a constraint |
 | Lead skill | what a lead reads, returns per verdict and may never do; the reply shape | the framework's `equerry-lead` skill |
 | Domain skill | the lead's playbook: recurring tasks and cadence, checklists, the escalation line, an index of references, a seed eval set | the framework's `.claude/skills/equerry-<team>/` |
 | Engagement letter | the contract between the principal and the team (format below) | the instance: `<teams>/<team>/engagement.md` |

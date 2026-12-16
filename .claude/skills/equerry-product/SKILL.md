@@ -21,7 +21,7 @@ Each product has a current problem statement, evidence from users, a bounded nex
 | Problem statement and current bet per product, sized as an appetite with a fixed time box | Per cycle (six weeks in Shape Up; the letter may set another) | A pitch; a kill-or-continue date | [43]; checklist 1 |
 | Continuous discovery: user contact, an opportunity solution tree linking the outcome, opportunities and experiments | Weekly while a product is live or in discovery | Interview notes; tree updates | [44]; checklists 2, 3 |
 | Interviews that ask about past behaviour, not opinions about the future | Per interview | Notes separating facts from opinions | [46]; checklist 2 |
-| Research watch for each domain the principal builds or teaches in | Monthly | Three items worth reading; training-material candidates | |
+| Research watch for each domain the principal builds or teaches in | Monthly | Three items worth reading; training-material candidates | technology watch items and competitor studies: `Consult: radar` when the host has it |
 | Advice to ventures as a senior contributor: roadmap review, technical due-diligence preparation | Per venture cadence | Written comments | |
 | Bet review: every live bet against its kill signals | At each kill-or-continue date | Kill, continue or reshape, as a recommendation | checklist 1 |
 
@@ -76,6 +76,7 @@ Borrow before hiring: ask the navigator first.
 | What the principal already researched or decided | ir (`ir discover` over past reports); the host's research skill for new research |
 | What past sessions tried on this product | astern |
 | Usability of an interface | the host's UX reviewer |
+| What a competitor ships, and whether it fits what we have | the radar team (`Consult: radar`): a study and a comparison with a feature-fit list |
 | Trade-offs between options | the host's decision or trade-off skill, if any; otherwise a scored table computed with `python -c` |
 | Getting a bet built | engineering team: a dispatch brief, never a build by this team |
 | Delivering a pitch or a shortlist to the principal | annals (`annals publish`) |
