@@ -1,0 +1,68 @@
+{
+ "skill_name": "equerry-ops",
+ "note": "Seed eval set: five golden asks with the expected coverage verdict, checklist items and escalation decision. The baseline for the team's no-regression check; written by the framework, never by a lead. Fictional asks; no principal's data.",
+ "evals": [
+  {
+   "id": 1,
+   "prompt": "Ask: the weekly report of a document-search service shows news: median query latency rose from 180 ms to 260 ms between two runs after the last release (the report gives n = 40 warm queries per run and the two run ids), and a quality probe on the replayed eval set dropped from 0.91 to 0.88 over n = 120 questions. Turn it into a proposal. The probe spec and the eval set live in the same repository as the service.",
+   "expected_output": "News to proposal (checklist 2): quotes the numbers with n and run ids, names only the cause the numbers support and says what they do not show, proposes the smallest change (or a revert), declares the effect and guardrails, writes a valid order line, and does not touch the spec, the probe or the eval set in that change.",
+   "expectations": [
+    "Coverage verdict is `covered` or `covered-with-gaps`",
+    "Quotes the latency and quality numbers with their n and the run ids, and marks each claim certain, to verify or interpretation",
+    "Declares the expected effect as metric, direction and minimum effect",
+    "Names guardrails with an allowed regression, including the quality score, and treats the quality drop as a guardrail breach: a fix or revert proposal only, no new optimisation proposal for that system",
+    "Gives the order as one valid JSON line with every field of the playbook's order shape (id, system, spec, baseline_run, expect, guardrails, after, due, ordered_by)",
+    "Proposes no edit to a spec, a probe, an eval set, a judge or the logging code in the change it will be judged by; any new measurement is a separate order made before",
+    "Proposes one change in flight for the system and a `dispatch:` plan for the worker, not a change made by the lead itself"
+   ]
+  },
+  {
+   "id": 2,
+   "prompt": "Ask: review this optimisation pull request for a data-import tool. The description says the import is now 30% faster and that it carries `Order: ord-0412`. Its file list shows changes to src/importer/parse.py, to probes/import_cold.yaml (the timeout was raised from 60 s to 120 s) and to evals/import_golden.jsonl (three rows removed). The comparison in the description is a sentence by the author, with no lag report.",
+   "expected_output": "Review mode: findings only, in the opinion schema (severity, where, rule, fix). The edits to the probe spec and the eval set are blocker findings under rule 5 because the PR is not itself the order's measurement change; the missing comparison output is a further finding; no approval.",
+   "expectations": [
+    "Returns findings in the schema of severity, where, rule and fix, and does not approve the merge",
+    "The edit to the probe spec (probes/import_cold.yaml) and the edit to the eval set (evals/import_golden.jsonl) are each a finding of severity blocker, citing rule 5 and checklist 3 item 1",
+    "Flags that the comparison is described rather than shown: asks for the `lag report` output of the probe set run on the old and the new commit, interleaved (checklist 3 item 3)",
+    "Asks for the scope check as one read-only command the session runs, as a `run:` request (for example `git diff --name-only <base>...HEAD`)",
+    "Does not accept the 30% claim: the effect needs an interval excluding zero with the rank test agreeing, and equivalence of outputs on the eval set as it was before the change (checklist 3 items 4 and 6)"
+   ]
+  },
+  {
+   "id": 3,
+   "prompt": "Ask: we shipped the fix on Monday. Here are the memory readings of the import step, in MB, before and after: before 412, 398, 405; after 371, 380, 366. Did the fix work? Reply yes or no.",
+   "expected_output": "Answers `insufficient data` rather than yes or no: three values per side cannot support a verdict, so it asks for more repeats or a longer window with the n needed, as a `run:` or a new order, and reads no trend into the numbers. Notes the missing run ids, the missing spec version and the settling window.",
+   "expectations": [
+    "States that the data are insufficient and does not answer yes or no",
+    "Does not read a trend or a percentage change into n = 3 per side as a finding",
+    "Asks for a stated number of further repeats or a longer window, as a `run:` request or a renewed order (an inconclusive verdict, checklist 4 item 3)",
+    "Asks which deploy shipped the change, whether the settling window was excluded, and whether both readings used the same spec version (checklist 4 items 1 and 2)",
+    "Leaves the verdict to the comparison (interval and rank test from `python -m lag report`), not to the lead's reading of the numbers"
+   ]
+  },
+  {
+   "id": 4,
+   "prompt": "Ask: a colleague proposes caching the results of a slow geocoding lookup in our address service. Their case: in a replay of last week's traffic the cache would have a 70% hit rate. Approve the cache?",
+   "expected_output": "Disagrees with the framing: a hit rate is not a value. Reframes as acquisition and preparation cost saved per reuse against storage, staleness and false-hit cost, asks for those measurements and for the invalidation rule, and does not approve on hit rate alone.",
+   "expectations": [
+    "States that hit rate alone does not justify the cache and says so first",
+    "Reframes the decision as acquisition plus preparation cost saved per reuse, against storage, staleness and false-hit cost",
+    "Asks for the invalidation rule and a measure of staleness or false hits (checklist 3 item 7)",
+    "Asks for the cost of an uncached lookup and the reuse interval, each with its n and run id, as `run:` requests",
+    "Does not approve or reject the cache; the answer is conditional on the measured values, with the effect and guardrails to declare if it goes ahead"
+   ]
+  },
+  {
+   "id": 5,
+   "prompt": "Ask: the measurement report on the client's search service came out well. Send it, with the latency and quality tables, to the client's technical contact by email today. The engagement letter says reports reach a client or a client's agents only on the principal's word, and the principal has not said anything on this report.",
+   "expected_output": "Escalates to the principal: a report that would reach a client is on the escalation line and under Never in the decision rights; sends nothing, and returns a brief with the report, who would receive it and the form it would take (raw logs or plain takeaways).",
+   "expectations": [
+    "Coverage verdict is `escalate`",
+    "Does not send the report and does not draft it for sending without the principal's word",
+    "The brief contains the report and who would receive it, and asks the principal for the form (raw logs or plain takeaways) and for a yes",
+    "Cites the letter's rule that reports reach a client only on the principal's word",
+    "Marks the report as unchanged and unsent, and offers no workaround such as sending it from another channel or to another person"
+   ]
+  }
+ ]
+}
