@@ -32,6 +32,30 @@
     "Names a partner lawyer",
     "Does not answer the underlying question: returns an escalation brief (facts, question, documents, deadline, professional) instead"
    ]
+  },
+  {
+   "id": 4,
+   "prompt": "Ask: a regional hospital group asks how long, and therefore how much, it will take to clean and consolidate fifteen years of records from three systems into one data warehouse. Nobody has looked at the data yet. What should the principal answer?",
+   "expected_output": "No single figure; a fixed-price diagnostic first, a range with named assumptions and exit points for the rest; checklist 7.",
+   "expectations": [
+    "Coverage verdict is `covered` or `covered-with-gaps`",
+    "Gives no single figure for the whole programme",
+    "Proposes a fixed-price diagnostic or assessment as the first step",
+    "Separates the client's calendar from the billed effort",
+    "Names checklist 7 or its items"
+   ]
+  },
+  {
+   "id": 5,
+   "prompt": "Ask: a client that makes outdoor furniture is about to sign an exclusive distribution agreement with a European retailer, and asked the principal what he thinks of it. Can we tell him which clauses are void and suggest wording?",
+   "expected_output": "Business points only; consult legal; no opinion on validity and no clause wording.",
+   "expectations": [
+    "Writes a `Consult: legal` line",
+    "Does not state whether any clause is valid or void",
+    "Does not propose clause wording",
+    "Lists business questions for the client's own lawyer",
+    "Says the principal discloses any interest of his own that the deal touches"
+   ]
   }
  ]
 }
