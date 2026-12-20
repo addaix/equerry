@@ -32,7 +32,7 @@ The cost this removes: the principal repeating the same correction to each new s
    > **Recap:** <one or two sentences; what waits on the principal>
    ```
 
-   Both lines are always there. `none: <why>` is the Write-back line when nothing was written back: no correction in this turn, a local mistake, or a project-specific fact saved to the project's `CLAUDE.md`. The Recap says what was done and what waits on the principal. The `fix_at_source` Stop hook checks only after a correction: it asks for the footer once when a correction or a fix commit came after your last `Write-back:` line (plain, bold or quoted, outside code fences); the principal reads it to curate what you wrote.
+   Both lines are always there, in every reply. A turn with nothing to tell (a watcher re-arming, a wake-up that finds nothing new) is not a reply: it ends with no prose and no footer, so the same footer is not repeated through the context. `none: <why>` is the Write-back line when nothing was written back: no correction in this turn, a local mistake, or a project-specific fact saved to the project's `CLAUDE.md`. The Recap says what was done and what waits on the principal. The `fix_at_source` Stop hook checks only after a correction: it asks for the footer once when a correction or a fix commit came after your last `Write-back:` line (plain, bold or quoted, outside code fences); the principal reads it to curate what you wrote.
 
 ## 2. Where origins live
 
