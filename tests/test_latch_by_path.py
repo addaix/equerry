@@ -749,6 +749,45 @@ def test_a_passing_error_holds_one_read_and_leaves_no_lasting_latch(tmp_path, mo
     assert json.loads(gate_latch_path(reached).read_text())["loosest"]["publish"] != "off"
 
 
+def _link_swapped_desk(tmp_path):
+    """#133's case: a desk read through a link, the link then swapped to a looser desk; the same
+    path spelled with ``..``, never read that way yet."""
+    strict = _desk(tmp_path / "f1", "off")
+    (strict / "sub").mkdir()
+    (tmp_path / "t").mkdir()
+    link = tmp_path / "t" / "desk"
+    link.symlink_to(strict, target_is_directory=True)
+    (tmp_path / "t" / "sub").mkdir()
+    desk_gate(link)
+    looser = _desk(tmp_path / "f2")
+    link.unlink()
+    link.symlink_to(looser, target_is_directory=True)
+    return tmp_path / "t" / "sub" / ".." / "desk"
+
+
+@pytest.mark.parametrize("during", ["read", "latched"])
+def test_a_passing_error_never_lets_the_desks_own_note_go_unread(tmp_path, monkeypatch, during):
+    import errno
+
+    from equerry import consent
+
+    spelled = _link_swapped_desk(tmp_path)
+    real = consent.os.path.samefile
+
+    def loop(*args):
+        raise OSError(errno.ELOOP, "a symlink loop")
+
+    monkeypatch.setattr(consent.os.path, "samefile", loop)
+    if during == "read":
+        with pytest.raises(GateError, match="looser"):
+            desk_gate(spelled)
+    else:
+        assert consent._latched(spelled)
+    monkeypatch.setattr(consent.os.path, "samefile", real)
+    with pytest.raises(GateError, match="looser"):  # the collapsed path reaches this desk: still held (#133)
+        desk_gate(spelled)
+
+
 def test_reach_tells_a_missing_path_from_a_missing_desk(tmp_path):
     from equerry import consent
 

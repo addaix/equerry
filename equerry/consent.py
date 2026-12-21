@@ -1682,7 +1682,10 @@ def _take_over(root: Path, mine: Path) -> dict[str, Any] | None:
     if certain and certain != [mine]:
         _write_latch(mine, lasting["loosest"], lasting["tables"], lasting["layers"], lasting["letters"])
         _redirect(root, mine, {p.name for p in certain if p != mine})
-    _note(root, mine)
+    if not uncertain:
+        # while a comparison fails, no note is written under this spelling: the note it could not
+        # judge is read only while this spelling has none, so the next read judges it again (#138)
+        _note(root, mine)
     return dict(held, certain=lasting, all_certain=lasting is held)
 
 
