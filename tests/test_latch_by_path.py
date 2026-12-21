@@ -723,6 +723,40 @@ def test_when_the_collapsed_path_cannot_be_compared_its_marked_note_holds(tmp_pa
     assert consent._reaches(str(tmp_path / "gone"), tmp_path) is True  # any error: held
 
 
+def test_a_passing_error_holds_one_read_and_leaves_no_lasting_latch(tmp_path, monkeypatch):
+    import errno
+
+    from equerry import consent
+
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b" / "inner").mkdir(parents=True)
+    (tmp_path / "a" / "link").symlink_to(tmp_path / "b" / "inner", target_is_directory=True)
+    beside_link = _desk(tmp_path / "a" / "desk", "off")  # the stricter desk at the collapsed path, read once
+    desk_gate(beside_link)
+    beside_link.rename(tmp_path / "moved")
+    reached = _desk(tmp_path / "b" / "desk")  # where link/../desk really is: a looser desk of its own
+    spelled = tmp_path / "a" / "link" / ".." / "desk"
+    real = consent.os.path.samefile
+
+    def loop(*args):
+        raise OSError(errno.ELOOP, "a symlink loop")
+
+    monkeypatch.setattr(consent.os.path, "samefile", loop)
+    with pytest.raises(GateError, match="looser"):  # cannot tell: this read is held (fail closed)
+        desk_gate(spelled)
+    monkeypatch.setattr(consent.os.path, "samefile", real)
+    assert desk_gate(spelled) is not None  # the error has cleared: nothing of it was kept (#138)
+    assert json.loads(gate_latch_path(reached).read_text())["loosest"]["publish"] != "off"
+
+
+def test_reach_tells_a_missing_path_from_a_missing_desk(tmp_path):
+    from equerry import consent
+
+    assert consent._reach(str(tmp_path / "gone"), tmp_path) is False
+    assert consent._reach(str(tmp_path), tmp_path / "gone") is None  # the desk itself is gone: not told (#138)
+    assert consent._reach(str(tmp_path), tmp_path) is True
+
+
 def test_a_dotdot_spellings_first_read_is_its_own_when_the_collapsed_desk_has_moved_away(tmp_path):
     (tmp_path / "a").mkdir()
     (tmp_path / "b" / "inner").mkdir(parents=True)

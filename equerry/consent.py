@@ -1162,25 +1162,43 @@ def _fresh(note: Path, lines: Sequence[str]) -> bool:
 _LATCH_NAME = re.compile(r"\d+-\d+\.json")
 
 
-def _reaches(path: str, rootdir: str | Path) -> bool:
-    """Whether ``path`` is the folder at ``rootdir`` now. A ``path`` that does not exist is not it (the
-    folder at ``rootdir`` does, so it is somewhere else: #120's case); ``True`` when it cannot be told
-    otherwise (fail closed: a marked note at the collapsed key is then this desk's own and holds it)."""
+def _reach(path: str, rootdir: str | Path) -> bool | None:
+    """Whether ``path`` is the folder at ``rootdir`` now, or ``None`` when it cannot be told (an error
+    other than "it does not exist": a symlink loop, a permission refused, a stale network mount). A
+    ``path`` that does not exist is not it (the folder at ``rootdir`` does, so it is somewhere else:
+    #120's case). ``rootdir`` is looked at first, on its own, so its own disappearance is never read as
+    ``path``'s (#138)."""
+    root = Path(rootdir).expanduser()
     try:
-        return os.path.samefile(path, Path(rootdir).expanduser())
-    except (FileNotFoundError, NotADirectoryError):
-        return False
+        os.stat(root)
     except (OSError, ValueError):
-        return True
+        return None
+    try:
+        return os.path.samefile(path, root)
+    except (FileNotFoundError, NotADirectoryError):
+        return False if os.path.isdir(root) else None  # rootdir gone in between: not path's doing
+    except (OSError, ValueError):
+        return None
 
 
-def _latch_sources(rootdir: str | Path) -> list[Path]:
+def _reaches(path: str, rootdir: str | Path) -> bool:
+    """Whether ``path`` is the folder at ``rootdir`` now; ``True`` when it cannot be told otherwise
+    (fail closed: a marked note at the collapsed key is then this desk's own and holds it)."""
+    return _reach(path, rootdir) is not False
+
+
+def _latch_sources(rootdir: str | Path, *, uncertain: set[Path] | None = None) -> list[Path]:
     """The latches that hold the desk at ``rootdir``: the one of the folder that is there, and
     those of earlier folders at its path. A dangling link counts: it is damage, and so does a
     note that cannot be read or does not name a latch (it is returned itself, and reading it
-    as a latch fails closed)."""
+    as a latch fails closed).
+
+    A latch that holds only because a path could not be compared (:func:`_reach` is ``None``) is
+    added to ``uncertain`` when it is given: it holds this read, and is never copied into this
+    desk's own latch, so a passing error leaves no lasting stricter latch (#138)."""
     mine = gate_latch_path(rootdir)
     found = [mine]
+    unsure: list[Path] = []  # found only through a note held because a comparison failed
     notes = _path_notes(rootdir, mine)
     skip_marked = None  # the collapsed key's note, skipped when this version wrote it fresh (#120)
     legacy = _note_of(_collapsed(rootdir), mine)
@@ -1208,16 +1226,23 @@ def _latch_sources(rootdir: str | Path) -> list[Path]:
         if not _LATCH_NAME.fullmatch(name):
             found.append(note)
             continue
-        if note == skip_marked and _fresh(note, lines) and not _reaches(_collapsed(rootdir), rootdir):
-            continue
+        into = found
+        if note == skip_marked and _fresh(note, lines):
+            reach = _reach(_collapsed(rootdir), rootdir)
+            if reach is False:
+                continue
+            if reach is None:
+                into = unsure
         named = mine.with_name(name)
-        found.append(named)
+        into.append(named)
         before = lines[2].strip() if len(lines) > 2 else ""
         if before and named != mine and not (named.exists() or named.is_symlink()):
             # a redirected note whose latch was reset while the path now holds another folder
             # (a link retargeted since): the latch it named before still holds here
-            found.append(mine.with_name(before) if _LATCH_NAME.fullmatch(before) else note)
-    return [p for p in dict.fromkeys(found) if p.exists() or p.is_symlink()]
+            into.append(mine.with_name(before) if _LATCH_NAME.fullmatch(before) else note)
+    if uncertain is not None:
+        uncertain.update(p for p in unsure if p not in found)
+    return [p for p in dict.fromkeys([*found, *unsure]) if p.exists() or p.is_symlink()]
 
 
 
@@ -1644,15 +1669,21 @@ def _latch_text(loose: Mapping[str, str], tables: list[Any], layers: list[Any], 
 def _take_over(root: Path, mine: Path) -> dict[str, Any] | None:
     """What holds the desk, gathered into ``mine`` and noted under its path; ``None`` when
     nothing does. Call it holding the lock of ``mine``."""
-    sources = _latch_sources(root)
+    uncertain: set[Path] = set()
+    sources = _latch_sources(root, uncertain=uncertain)
     if not sources:
         return None
     held = _together([_held_latch(path) for path in sources])
-    if sources != [mine]:
-        _write_latch(mine, held["loosest"], held["tables"], held["layers"], held["letters"])
-        _redirect(root, mine, {p.name for p in sources if p != mine})
+    certain = [p for p in sources if p not in uncertain]
+    # what certainly holds the desk is copied into ``mine``; a latch held only through a failed
+    # comparison holds this read (``held``) and is never copied (#138): ``held["certain"]``
+    lasting = held if len(certain) == len(sources) else (
+        _together([_held_latch(path) for path in certain]) if certain else None)
+    if certain and certain != [mine]:
+        _write_latch(mine, lasting["loosest"], lasting["tables"], lasting["layers"], lasting["letters"])
+        _redirect(root, mine, {p.name for p in certain if p != mine})
     _note(root, mine)
-    return held
+    return dict(held, certain=lasting, all_certain=lasting is held)
 
 
 def _notes_lock(gates: Path) -> Any:
@@ -1747,21 +1778,27 @@ def _latch(root: Path, settings: Mapping[str, str], entry: Mapping[str, Any] | N
                 _write_latch(mine, settings, tables, layers, letters)
                 _note(root, mine)
             else:
-                before, kept = held["loosest"], held["tables"]
+                before = held["loosest"]
                 looser = [c for c, v in before.items() if _rank(settings.get(c, "allowed")) < _rank(v)]
                 if looser:
                     raise GateError(f"{GATE_FILE}: the gate is looser than the one this machine latched "
                                     f"({len(looser)} classes); to accept it, remove this machine's latch "
                                     "(equerry.consent.gate_latch_path(<desk folder>) names it) and the .more.json file "
                                     "beside it")
-                known = {t["sha256"] for t in kept}
-                tables = kept + [t for t in tables if t["sha256"] not in known]
-                kept_layers = held["layers"]
-                seen = {(e["name"], _canonical(e["data"])) for e in kept_layers}
-                layers = kept_layers + [e for e in layers if (e["name"], _canonical(e["data"])) not in seen]
-                kept_letters = held["letters"]
-                letters = _per_team([*kept_letters, *letters])
-                _write_latch(mine, settings, tables, layers, letters)  # writes only what is stricter or new
+                def joined(h: Mapping[str, Any] | None) -> tuple[list[Any], list[Any], list[Any]]:
+                    kept_tables = h["tables"] if h else []
+                    known = {t["sha256"] for t in kept_tables}
+                    kept_layers = h["layers"] if h else []
+                    seen = {(e["name"], _canonical(e["data"])) for e in kept_layers}
+                    return (kept_tables + [t for t in tables if t["sha256"] not in known],
+                            kept_layers + [e for e in layers if (e["name"], _canonical(e["data"])) not in seen],
+                            _per_team([*(h["letters"] if h else []), *letters]))
+
+                # this read is held by everything; the latch keeps only what certainly holds (#138)
+                lasting = None if held["all_certain"] else joined(held["certain"])  # before tables etc. change
+                tables, layers, letters = joined(held)
+                lasting = lasting or (tables, layers, letters)
+                _write_latch(mine, settings, *lasting)  # writes only what is stricter or new
         latch = root / GATE_LATCH
         if not latch.exists():
             latch.write_text("This desk routes with gate.json; remove both files to drop the gate.\n", encoding="utf-8")
