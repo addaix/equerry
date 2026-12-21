@@ -124,14 +124,18 @@ def _named(error: str, meta: dict[str, Any]) -> str:
     """A contract error as a card's author reads it: the key, the value written, what is expected."""
     key, sep, why = error.removeprefix("$.").removeprefix("$: ").partition(": ")
     if sep and key in meta and not isinstance(meta[key], (dict, list)):
-        return f"{key}: {meta[key]!r} {why}"
+        return f"{key}: {meta[key]!r} {why}{_QUOTE_IT if isinstance(meta[key], bool) else ''}"
     item = re.fullmatch(r"jurisdiction\[(\d+)\]", key)
     values = meta.get("jurisdiction")
     if sep and item and isinstance(values, list) and int(item.group(1)) < len(values):
         value = values[int(item.group(1))]
-        hint = " (quote it: YAML reads a bare NO, Norway, as false)" if isinstance(value, bool) else ""
-        return f"{key}: {value!r} is not `general` or a code such as EU, FR or US-CA{hint}"
+        hint = _QUOTE_IT if isinstance(value, bool) else ""
+        return f"{key}: {value!r} is not `general` or a code of two or three capitals such as EU, FR or US-CA{hint}"
     return error.removeprefix("$.").removeprefix("$: ")
+
+
+#: why a value written as a word arrived as true or false
+_QUOTE_IT = ' (YAML reads a bare yes, no, on, off, true or false as a boolean: quote it, as "NO" for Norway)'
 
 
 def _body_problems(text: str) -> list[str]:

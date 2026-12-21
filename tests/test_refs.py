@@ -292,6 +292,11 @@ def test_a_bare_no_for_norway_is_flagged_with_how_to_write_it(tmp_path):
     problems = refs.check(str(tmp_path), team="legal")["problems"]
     assert [p for p in problems if "nordic.md" in p and "quote it" in p], problems
     assert not [p for p in problems if "quoted.md" in p]
+    _write(folder, "yes", extra="jurisdiction: [general, yes]\n")
+    _write(folder, "bare", extra="jurisdiction: NO\n")  # not a list either
+    problems = refs.check(str(tmp_path), team="legal")["problems"]
+    for ref in ("yes", "bare"):
+        assert [p for p in problems if f"{ref}.md" in p and "as a boolean" in p], problems
 
 
 def test_the_index_gets_a_jurisdiction_column_only_when_a_card_names_one(tmp_path):
