@@ -61,6 +61,8 @@ INDEX_REGION = "reference cards"
 _BEGIN = f"{regions.START_PREFIX}{INDEX_REGION} (generated from the cards' frontmatter; edit the cards, not these rows) -->"
 _END = f"{regions.END_PREFIX}{INDEX_REGION} -->"
 _HEADER = "| Card | Read when | What it holds |\n|---|---|---|"
+#: the header when a card of the team names its jurisdictions: a column a lead filters by
+_HEADER_JURISDICTION = "| Card | Read when | Jurisdiction | What it holds |\n|---|---|---|---|"
 _URL = re.compile(r"(https?://\S+|doi:\S+|10\.\d{4,9}/\S+)\Z")
 _LIBRARY = re.compile(r"([a-z][a-z0-9_-]*):([A-Za-z0-9][\w.-]*)")
 _DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
@@ -207,18 +209,29 @@ def _cell(text: Any) -> str:
 
 
 def render_index(rows: list[dict[str, Any]]) -> str:
-    """The generated region of a team's index: one row per card that is not retired and could be read."""
-    out = [_BEGIN, _HEADER]
-    for row in rows:
-        if row["status"] == "retired" or row.get("unreadable"):
-            continue
+    """The generated region of a team's index: one row per card that is not retired and could be read.
+
+    A ``Jurisdiction`` column appears when one of those cards names its jurisdictions (an index
+    of cards that name none stays as it was); a card that names none shows ``—`` there.
+    """
+    shown = [row for row in rows if row["status"] != "retired" and not row.get("unreadable")]
+    by_place = any(_jurisdictions(row) for row in shown)
+    out = [_BEGIN, _HEADER_JURISDICTION if by_place else _HEADER]
+    for row in shown:
         name = Path(row["path"]).name
         facts = ", ".join(str(x) for x in (row["kind"], row.get("year", "")) if x)
         state = "" if row["status"] == "active" else f" **{row['status']}**" + (f" by `{row['superseded_by']}`" if row.get("superseded_by") else "") + "."
         when = f"**{_cell(row['read_when'])}**" + (f" Not for: {_cell(row['not_for'])}" if row.get("not_for") else "")
-        out.append(f"| [`{name}`]({name}) | {when} | {_cell(row['title'])} ({facts}). "
+        place = f" {_cell(', '.join(_jurisdictions(row)) or '—')} |" if by_place else ""
+        out.append(f"| [`{name}`]({name}) | {when} |{place} {_cell(row['title'])} ({facts}). "
                    f"Verdict: {row['verdict']}. Recheck: {row['recheck']}.{state} |")
     return "\n".join([*out, _END])
+
+
+def _jurisdictions(row: dict[str, Any]) -> list[str]:
+    """The card's ``jurisdiction`` codes as strings (a broken value is the check's problem, not the index's)."""
+    value = row.get("jurisdiction")
+    return [str(x) for x in value] if isinstance(value, list) else []
 
 
 def _region_problem(text: str) -> str:
