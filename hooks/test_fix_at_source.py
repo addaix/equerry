@@ -1312,6 +1312,9 @@ class RetireLeftovers(unittest.TestCase):
     def test_an_scp_remote_with_an_at_in_its_path_is_printed_whole(self):
         self.assertEqual(fas._without_user("git@gitserver:o@x/r.git"), "gitserver:o@x/r.git")
         self.assertEqual(fas._without_user("gitserver:o/r.git"), "gitserver:o/r.git")
+        self.assertEqual(fas._without_user("host:o@r/x"), "host:o@r/x")
+        self.assertEqual(fas._without_user("user:pw@gitserver:o/r.git"), "gitserver:o/r.git")
+        self.assertEqual(fas._without_user("a@b@gitserver:o/r.git"), "gitserver:o/r.git")
 
     def test_ssh_g_never_gets_a_password_fragment(self):
         asked, said = self.resolve("ssh://u:p@ss@gitserver/o/r.git")
@@ -1321,7 +1324,8 @@ class RetireLeftovers(unittest.TestCase):
 
     def test_say_never_gets_a_user_part_for_any_remote_form(self):
         for url in ("git@gitserver:o/r.git", "ssh://git@gitserver/o/r.git", "ssh://u:p@ss@gitserver:2222/o/r.git",
-                    "deploy@gitserver:o/r.git", "ssh://deploy:secret@gitserver/o/r"):
+                    "deploy@gitserver:o/r.git", "ssh://deploy:secret@gitserver/o/r", "deploy:secret@gitserver:o/r.git",
+                    "deploy@git@gitserver:o/r.git"):
             with self.subTest(url=url):
                 asked, said = self.resolve(url)
                 self.assertEqual(len(said), 1)
@@ -1337,6 +1341,12 @@ class RetireLeftovers(unittest.TestCase):
                          (fas.DEFAULTS["event_log"], fas.DEFAULTS["digest"], fas.DEFAULTS["skill"]))
         self.assertEqual(s["held_author"], "")  # "" means every author there, and stays
         self.assertEqual(fas.invalid_settings(f), ["digest", "event_log", "skill"])
+        f.write_text(json.dumps({"digest": "a\u0000b"}))
+        self.assertEqual(fas.invalid_settings(f), ["digest"])
+
+    def test_no_host_means_no_ssh_g(self):
+        asked, said = self.resolve("ssh://u@x@/o/r")
+        self.assertEqual((asked, said), ([], []))
 
 
 if __name__ == "__main__":

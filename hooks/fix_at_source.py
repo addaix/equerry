@@ -137,7 +137,7 @@ def _valid(key, value):
     default = DEFAULTS.get(key)
     if key not in DEFAULTS:
         return True  # unknown keys are kept, and reported by the ``settings`` command
-    if key in _PATH_KEYS and isinstance(value, str) and not value.strip():
+    if key in _PATH_KEYS and isinstance(value, str) and (not value.strip() or "\0" in value):
         return False
     if default is None:
         return value is None or isinstance(value, str)
@@ -858,9 +858,9 @@ def _ssh_hostname(host, *, run):
 
 
 _URL_USER = re.compile(r"(?i)^([a-z][a-z0-9+.-]*://)[^/\s]*@")
-#: The user of an scp-like remote, ``user@host:path``: never past the host's ``:``, so an ``@`` in the
-#: path (``git@gitserver:o@x/r.git``) stays (#137).
-_SCP_USER = re.compile(r"^[^@/:\s]+@")
+#: The user (and any password) of an scp-like remote, ``user[:pw]@host:path``: everything up to the last
+#: ``@`` that a host and its ``:`` follow, so an ``@`` in the path (``git@gitserver:o@x/r.git``) stays (#137).
+_SCP_USER = re.compile(r"^[^/\s]*@(?=[^@/:\s]*:)")
 
 
 def _without_user(url):
@@ -886,6 +886,8 @@ def _github_repo(url, *, run, hosts=None, say=None):
     # never a user or password fragment on the host ssh -G is run with, or kept as a key (#137):
     # ``ssh://u:p@ss@gitserver/o/r`` reads the host ``ss@gitserver``
     host = (found.group(1) or found.group(2)).rsplit("@", 1)[-1]
+    if not host:  # "ssh://u@x@/o/r": no host to ask ssh about
+        return None
     hosts = {} if hosts is None else hosts
     if host not in hosts:
         hosts[host] = _ssh_hostname(host, run=run)
