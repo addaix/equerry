@@ -1294,5 +1294,62 @@ class Cli(unittest.TestCase):
         self.assertIn("fix-at-source", json.loads(r.stdout)["hookSpecificOutput"]["additionalContext"])
 
 
+class RetireLeftovers(unittest.TestCase):
+    """#137: what the review of #134's fix left."""
+
+    def resolve(self, url):
+        """``_github_repo`` with an ssh that knows no alias: the hosts asked, and the lines said."""
+        asked, said = [], []
+
+        def run(cmd, **kw):
+            asked.append(cmd[-1])
+            # an alias for another host, so _github_repo says a line about it
+            return subprocess.CompletedProcess(cmd, 0, stdout="hostname elsewhere.example\n", stderr="")
+
+        fas._github_repo(url, run=run, hosts={}, say=said.append)
+        return asked, said
+
+    def test_an_scp_remote_is_cut_through_its_last_at_since_a_path_reads_like_a_password(self):
+        # by design (fail closed): "gitserver:o@x" and "u:pw@host" have one shape
+        self.assertEqual(fas._without_user("git@gitserver:o@x/r.git"), "x/r.git")
+        for url, out in (("u:pw@host/r", "host/r"), ("u@x:pw@host/r", "host/r"),
+                         ("user:pw@gitserver:o/r.git", "gitserver:o/r.git"), ("a@b@gitserver:o/r.git", "gitserver:o/r.git"),
+                         ("gitserver:o/r.git", "gitserver:o/r.git")):
+            with self.subTest(url=url):
+                self.assertEqual(fas._without_user(url), out)
+
+    def test_ssh_g_never_gets_a_password_fragment(self):
+        asked, said = self.resolve("ssh://u:p@ss@gitserver/o/r.git")
+        self.assertEqual(asked, ["gitserver"])
+        self.assertEqual(said, ["ssh://gitserver/o/r.git: ssh host gitserver is not GitHub's (elsewhere.example), "
+                                "so its commits match no row"])
+
+    def test_say_never_gets_a_user_part_for_any_remote_form(self):
+        for url in ("git@gitserver:o/r.git", "ssh://git@gitserver/o/r.git", "ssh://u:p@ss@gitserver:2222/o/r.git",
+                    "deploy@gitserver:o/r.git", "ssh://deploy:p@ss@gitserver/o/r", "deploy:secret@gitserver:o/r.git",
+                    "deploy@git@gitserver:o/r.git", "deploy:secret@host/r", "deploy@x:secret@host/r"):
+            with self.subTest(url=url):
+                asked, said = self.resolve(url)
+                self.assertEqual(len(said), 1)
+                self.assertNotIn("@", asked[0])
+                for line in said:
+                    self.assertNotRegex(line, r"(?:deploy|git|u)(?::[^@\s]*)?@|secret|:p@|p@ss")
+
+    def test_an_empty_path_setting_is_ignored_and_reported(self):
+        f = Path(tempfile.mkdtemp()) / "s.json"
+        f.write_text(json.dumps({"event_log": "", "digest": "  ", "skill": "", "held_author": ""}))
+        s = fas.load_settings(f)
+        self.assertEqual((s["event_log"], s["digest"], s["skill"]),
+                         (fas.DEFAULTS["event_log"], fas.DEFAULTS["digest"], fas.DEFAULTS["skill"]))
+        self.assertEqual(s["held_author"], "")  # "" means every author there, and stays
+        self.assertEqual(fas.invalid_settings(f), ["digest", "event_log", "skill"])
+        f.write_text(json.dumps({"digest": "a\u0000b"}))
+        self.assertEqual(fas.invalid_settings(f), ["digest"])
+
+    def test_no_host_means_no_ssh_g(self):
+        asked, said = self.resolve("ssh://u@x@/o/r")
+        self.assertEqual((asked, said), ([], []))
+
+
 if __name__ == "__main__":
     unittest.main()
