@@ -281,6 +281,17 @@ def test_a_card_may_name_its_jurisdictions_and_the_check_holds_them_to_the_vocab
     flagged = {p.split(":", 1)[0] for p in out["problems"] if "jurisdiction" in p}
     assert flagged == {f"teams/legal/references/{ref}.md" for ref in ("named", "lower", "empty", "twice", "bare")}, out["problems"]
     assert not [p for p in out["problems"] if p.startswith("teams/legal/references/eu-rules.md")]
+    named = next(p for p in out["problems"] if p.startswith("teams/legal/references/named.md"))
+    assert "'Europe'" in named and "EU, FR or US-CA" in named  # the value written, then what is expected
+
+
+def test_a_bare_no_for_norway_is_flagged_with_how_to_write_it(tmp_path):
+    folder = _team(tmp_path)
+    _write(folder, "nordic", extra="jurisdiction: [general, NO]\n")
+    _write(folder, "quoted", extra='jurisdiction: [general, "NO"]\n')
+    problems = refs.check(str(tmp_path), team="legal")["problems"]
+    assert [p for p in problems if "nordic.md" in p and "quote it" in p], problems
+    assert not [p for p in problems if "quoted.md" in p]
 
 
 def test_the_index_gets_a_jurisdiction_column_only_when_a_card_names_one(tmp_path):

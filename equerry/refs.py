@@ -125,6 +125,12 @@ def _named(error: str, meta: dict[str, Any]) -> str:
     key, sep, why = error.removeprefix("$.").removeprefix("$: ").partition(": ")
     if sep and key in meta and not isinstance(meta[key], (dict, list)):
         return f"{key}: {meta[key]!r} {why}"
+    item = re.fullmatch(r"jurisdiction\[(\d+)\]", key)
+    values = meta.get("jurisdiction")
+    if sep and item and isinstance(values, list) and int(item.group(1)) < len(values):
+        value = values[int(item.group(1))]
+        hint = " (quote it: YAML reads a bare NO, Norway, as false)" if isinstance(value, bool) else ""
+        return f"{key}: {value!r} is not `general` or a code such as EU, FR or US-CA{hint}"
     return error.removeprefix("$.").removeprefix("$: ")
 
 
