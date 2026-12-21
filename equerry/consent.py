@@ -1132,6 +1132,13 @@ def _note_of(spelling: str, latch: Path) -> Path:
     return latch.with_name(f"path-{hashlib.sha256(os.fsencode(spelling)).hexdigest()[:32]}.at")
 
 
+def _pending_of(note: Path) -> Path:
+    """The marker beside a spelling's note while the collapsed key's note is still to be judged: a
+    comparison failed when it was read, so it is read again until one succeeds (#138). Its name does
+    not end in ``.at``, so it is never taken for a note."""
+    return note.with_name(note.name + ".pending")
+
+
 def _path_notes(rootdir: str | Path, latch: Path) -> list[Path]:
     """The notes that name ``latch`` by the desk's path, one per spelling (:func:`_spellings`).
     A note holds the latch's file name, then the spelling it is kept under (older notes: the
@@ -1202,7 +1209,7 @@ def _latch_sources(rootdir: str | Path, *, uncertain: set[Path] | None = None) -
     notes = _path_notes(rootdir, mine)
     skip_marked = None  # the collapsed key's note, skipped when this version wrote it fresh (#120)
     legacy = _note_of(_collapsed(rootdir), mine)
-    if legacy not in notes and not os.path.lexists(notes[0]):
+    if legacy not in notes and (not os.path.lexists(notes[0]) or os.path.lexists(_pending_of(notes[0]))):
         # a spelling with ``..`` not read since #99 changed its key: its note may still be under
         # the collapsed key, so read that too until it has a note of its own. An unmarked note there
         # cannot be told from the own note of a folder now at the collapsed path, so it holds either
@@ -1682,10 +1689,15 @@ def _take_over(root: Path, mine: Path) -> dict[str, Any] | None:
     if certain and certain != [mine]:
         _write_latch(mine, lasting["loosest"], lasting["tables"], lasting["layers"], lasting["letters"])
         _redirect(root, mine, {p.name for p in certain if p != mine})
-    if not uncertain:
-        # while a comparison fails, no note is written under this spelling: the note it could not
-        # judge is read only while this spelling has none, so the next read judges it again (#138)
-        _note(root, mine)
+    _note(root, mine)
+    # the collapsed key's note is read only while this spelling has no note of its own: while a
+    # comparison fails, a marker beside the spelling's note keeps it read until it is judged (#138)
+    pending = _pending_of(_path_notes(root, mine)[0])
+    with _notes_lock(mine.parent):
+        if uncertain:
+            pending.touch()
+        else:
+            pending.unlink(missing_ok=True)
     return dict(held, certain=lasting, all_certain=lasting is held)
 
 

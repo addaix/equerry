@@ -788,6 +788,51 @@ def test_a_passing_error_never_lets_the_desks_own_note_go_unread(tmp_path, monke
         desk_gate(spelled)
 
 
+def _desk_where_a_moved_desk_was(tmp_path, *, loop_at_collapsed):
+    """A strict desk reached through ``a/link/../desk``, whose collapsed path ``a/desk`` held a loose
+    desk read once and moved away (its marked note is still there), or now a symlink loop."""
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b" / "inner").mkdir(parents=True)
+    (tmp_path / "a" / "link").symlink_to(tmp_path / "b" / "inner", target_is_directory=True)
+    gone = _desk(tmp_path / "a" / "desk")
+    desk_gate(gone)
+    gone.rename(tmp_path / "moved")
+    if loop_at_collapsed:
+        (tmp_path / "a" / "desk").symlink_to(tmp_path / "a" / "desk")  # a lasting ELOOP
+    strict = _desk(tmp_path / "b" / "desk", "off")
+    return tmp_path / "a" / "link" / ".." / "desk", strict
+
+
+@pytest.mark.parametrize("read_again", ["spelled", "real path"])
+def test_a_lasting_loop_still_notes_every_spelling(tmp_path, read_again):
+    spelled, strict = _desk_where_a_moved_desk_was(tmp_path, loop_at_collapsed=True)
+    assert desk_gate(spelled) is not None  # the strict desk's first read, while a/desk loops
+    strict.rename(tmp_path / "b" / "old")
+    looser = _desk(tmp_path / "b" / "desk")  # a looser folder made at the same path
+    with pytest.raises(GateError, match="looser"):  # held by the notes of its path (#138 review)
+        desk_gate(spelled if read_again == "spelled" else looser)
+
+
+def test_a_desk_replaced_during_a_passing_error_is_still_held(tmp_path, monkeypatch):
+    import errno
+
+    from equerry import consent
+
+    spelled, strict = _desk_where_a_moved_desk_was(tmp_path, loop_at_collapsed=False)
+    real = consent.os.path.samefile
+
+    def loop(*args):
+        raise OSError(errno.ELOOP, "a symlink loop")
+
+    monkeypatch.setattr(consent.os.path, "samefile", loop)
+    assert desk_gate(spelled) is not None
+    strict.rename(tmp_path / "b" / "old")
+    _desk(tmp_path / "b" / "desk")
+    monkeypatch.setattr(consent.os.path, "samefile", real)
+    with pytest.raises(GateError, match="looser"):
+        desk_gate(spelled)
+
+
 def test_reach_tells_a_missing_path_from_a_missing_desk(tmp_path):
     from equerry import consent
 
