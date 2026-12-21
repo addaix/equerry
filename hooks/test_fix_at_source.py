@@ -1294,5 +1294,50 @@ class Cli(unittest.TestCase):
         self.assertIn("fix-at-source", json.loads(r.stdout)["hookSpecificOutput"]["additionalContext"])
 
 
+class RetireLeftovers(unittest.TestCase):
+    """#137: what the review of #134's fix left."""
+
+    def resolve(self, url):
+        """``_github_repo`` with an ssh that knows no alias: the hosts asked, and the lines said."""
+        asked, said = [], []
+
+        def run(cmd, **kw):
+            asked.append(cmd[-1])
+            # an alias for another host, so _github_repo says a line about it
+            return subprocess.CompletedProcess(cmd, 0, stdout="hostname elsewhere.example\n", stderr="")
+
+        fas._github_repo(url, run=run, hosts={}, say=said.append)
+        return asked, said
+
+    def test_an_scp_remote_with_an_at_in_its_path_is_printed_whole(self):
+        self.assertEqual(fas._without_user("git@gitserver:o@x/r.git"), "gitserver:o@x/r.git")
+        self.assertEqual(fas._without_user("gitserver:o/r.git"), "gitserver:o/r.git")
+
+    def test_ssh_g_never_gets_a_password_fragment(self):
+        asked, said = self.resolve("ssh://u:p@ss@gitserver/o/r.git")
+        self.assertEqual(asked, ["gitserver"])
+        self.assertEqual(said, ["ssh://gitserver/o/r.git: ssh host gitserver is not GitHub's (elsewhere.example), "
+                                "so its commits match no row"])
+
+    def test_say_never_gets_a_user_part_for_any_remote_form(self):
+        for url in ("git@gitserver:o/r.git", "ssh://git@gitserver/o/r.git", "ssh://u:p@ss@gitserver:2222/o/r.git",
+                    "deploy@gitserver:o/r.git", "ssh://deploy:secret@gitserver/o/r"):
+            with self.subTest(url=url):
+                asked, said = self.resolve(url)
+                self.assertEqual(len(said), 1)
+                self.assertNotIn("@", asked[0])
+                for line in said:
+                    self.assertNotRegex(line, r"(?:deploy|git|u)(?::[^@\s]*)?@|secret|:p@")
+
+    def test_an_empty_path_setting_is_ignored_and_reported(self):
+        f = Path(tempfile.mkdtemp()) / "s.json"
+        f.write_text(json.dumps({"event_log": "", "digest": "  ", "skill": "", "held_author": ""}))
+        s = fas.load_settings(f)
+        self.assertEqual((s["event_log"], s["digest"], s["skill"]),
+                         (fas.DEFAULTS["event_log"], fas.DEFAULTS["digest"], fas.DEFAULTS["skill"]))
+        self.assertEqual(s["held_author"], "")  # "" means every author there, and stays
+        self.assertEqual(fas.invalid_settings(f), ["digest", "event_log", "skill"])
+
+
 if __name__ == "__main__":
     unittest.main()

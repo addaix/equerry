@@ -111,6 +111,8 @@ DEFAULTS = {
     "host_notes": None,
 }
 DIGEST_FIELDS = ("repo", "pr", "rule", "origin", "why", "revert")
+#: Settings that are a file's path and have one by default: an empty string is no path (#137).
+_PATH_KEYS = ("skill", "event_log", "digest")
 
 
 def settings_path():
@@ -135,6 +137,8 @@ def _valid(key, value):
     default = DEFAULTS.get(key)
     if key not in DEFAULTS:
         return True  # unknown keys are kept, and reported by the ``settings`` command
+    if key in _PATH_KEYS and isinstance(value, str) and not value.strip():
+        return False
     if default is None:
         return value is None or isinstance(value, str)
     if isinstance(default, bool) or isinstance(value, bool):
@@ -853,13 +857,18 @@ def _ssh_hostname(host, *, run):
     return ""
 
 
-_URL_USER = re.compile(r"(?i)^((?:[a-z][a-z0-9+.-]*://)?)[^/\s]*@")
+_URL_USER = re.compile(r"(?i)^([a-z][a-z0-9+.-]*://)[^/\s]*@")
+#: The user of an scp-like remote, ``user@host:path``: never past the host's ``:``, so an ``@`` in the
+#: path (``git@gitserver:o@x/r.git``) stays (#137).
+_SCP_USER = re.compile(r"^[^@/:\s]+@")
 
 
 def _without_user(url):
-    """``url`` without its user part (a user and password before ``@host`` in ``ssh://...@host/o/r`` -> ``ssh://host/o/r``): what ``retire``
-    prints of a remote goes to a log the weekly run shows."""
-    return _URL_USER.sub(r"\1", url, count=1)
+    """``url`` without its user part (a user and password before ``@host`` in ``ssh://...@host/o/r`` -> ``ssh://host/o/r``,
+    ``git@host:o/r`` -> ``host:o/r``): what ``retire`` prints of a remote goes to a log the weekly run shows."""
+    if re.match(r"(?i)^[a-z][a-z0-9+.-]*://", url):
+        return _URL_USER.sub(r"\1", url, count=1)
+    return _SCP_USER.sub("", url, count=1)
 
 
 def _github_repo(url, *, run, hosts=None, say=None):
@@ -874,14 +883,16 @@ def _github_repo(url, *, run, hosts=None, say=None):
     found = _SSH_REMOTE.match(url)
     if not found:
         return None
-    host = found.group(1) or found.group(2)
+    # never a user or password fragment on the host ssh -G is run with, or kept as a key (#137):
+    # ``ssh://u:p@ss@gitserver/o/r`` reads the host ``ss@gitserver``
+    host = (found.group(1) or found.group(2)).rsplit("@", 1)[-1]
     hosts = {} if hosts is None else hosts
     if host not in hosts:
         hosts[host] = _ssh_hostname(host, run=run)
     if hosts[host] in _GITHUB_HOSTS:
         return found.group(3)
     if say and hosts[host] != host.lower():  # an alias, or ssh failed: a plain other host is not worth a line
-        say(f"{_without_user(url)}: ssh host {host.rsplit('@', 1)[-1]} is not GitHub's ({hosts[host] or 'ssh -G did not say'}), "
+        say(f"{_without_user(url)}: ssh host {host} is not GitHub's ({hosts[host] or 'ssh -G did not say'}), "
             "so its commits match no row")
     return None
 
