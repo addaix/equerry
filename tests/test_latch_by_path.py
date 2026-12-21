@@ -833,6 +833,28 @@ def test_a_desk_replaced_during_a_passing_error_is_still_held(tmp_path, monkeypa
         desk_gate(spelled)
 
 
+def test_a_marker_that_cannot_be_written_leaves_no_note_without_it(tmp_path, monkeypatch):
+    import errno
+    from pathlib import Path
+
+    from equerry import consent
+
+    spelled = _link_swapped_desk(tmp_path)
+    real_same, real_pending = consent.os.path.samefile, consent._pending_of
+
+    def loop(*args):
+        raise OSError(errno.ELOOP, "a symlink loop")
+
+    monkeypatch.setattr(consent.os.path, "samefile", loop)
+    monkeypatch.setattr(consent, "_pending_of", lambda note: Path("/nonexistent-dir-eq138/x"))
+    with pytest.raises(GateError):  # the marker cannot be made: the read fails, and no note is written
+        desk_gate(spelled)
+    monkeypatch.setattr(consent, "_pending_of", real_pending)
+    monkeypatch.setattr(consent.os.path, "samefile", real_same)
+    with pytest.raises(GateError, match="looser"):  # so the collapsed key's note is judged again (#138)
+        desk_gate(spelled)
+
+
 def test_reach_tells_a_missing_path_from_a_missing_desk(tmp_path):
     from equerry import consent
 

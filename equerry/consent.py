@@ -1689,14 +1689,16 @@ def _take_over(root: Path, mine: Path) -> dict[str, Any] | None:
     if certain and certain != [mine]:
         _write_latch(mine, lasting["loosest"], lasting["tables"], lasting["layers"], lasting["letters"])
         _redirect(root, mine, {p.name for p in certain if p != mine})
-    _note(root, mine)
     # the collapsed key's note is read only while this spelling has no note of its own: while a
-    # comparison fails, a marker beside the spelling's note keeps it read until it is judged (#138)
+    # comparison fails, a marker beside the spelling's note keeps it read until it is judged (#138).
+    # The marker is made before the note and removed after it, so no note stands without it.
     pending = _pending_of(_path_notes(root, mine)[0])
-    with _notes_lock(mine.parent):
-        if uncertain:
+    if uncertain:
+        with _notes_lock(mine.parent):
             pending.touch()
-        else:
+    _note(root, mine)
+    if not uncertain:
+        with _notes_lock(mine.parent):
             pending.unlink(missing_ok=True)
     return dict(held, certain=lasting, all_certain=lasting is held)
 
