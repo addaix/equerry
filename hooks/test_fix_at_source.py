@@ -1326,14 +1326,14 @@ class RetireLeftovers(unittest.TestCase):
 
     def test_say_never_gets_a_user_part_for_any_remote_form(self):
         for url in ("git@gitserver:o/r.git", "ssh://git@gitserver/o/r.git", "ssh://u:p@ss@gitserver:2222/o/r.git",
-                    "deploy@gitserver:o/r.git", "ssh://deploy:secret@gitserver/o/r", "deploy:secret@gitserver:o/r.git",
+                    "deploy@gitserver:o/r.git", "ssh://deploy:p@ss@gitserver/o/r", "deploy:secret@gitserver:o/r.git",
                     "deploy@git@gitserver:o/r.git", "deploy:secret@host/r", "deploy@x:secret@host/r"):
             with self.subTest(url=url):
                 asked, said = self.resolve(url)
                 self.assertEqual(len(said), 1)
                 self.assertNotIn("@", asked[0])
                 for line in said:
-                    self.assertNotRegex(line, r"(?:deploy|git|u)(?::[^@\s]*)?@|secret|:p@")
+                    self.assertNotRegex(line, r"(?:deploy|git|u)(?::[^@\s]*)?@|secret|:p@|p@ss")
 
     def test_an_empty_path_setting_is_ignored_and_reported(self):
         f = Path(tempfile.mkdtemp()) / "s.json"
