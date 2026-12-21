@@ -857,18 +857,18 @@ def _ssh_hostname(host, *, run):
     return ""
 
 
-_URL_USER = re.compile(r"(?i)^([a-z][a-z0-9+.-]*://)[^/\s]*@")
-#: The user (and any password) of an scp-like remote, ``user[:pw]@host:path``: everything up to the last
-#: ``@`` that a host and its ``:`` follow, so an ``@`` in the path (``git@gitserver:o@x/r.git``) stays (#137).
-_SCP_USER = re.compile(r"^[^/\s]*@(?=[^@/:\s]*:)")
+_URL_USER = re.compile(r"(?i)^((?:[a-z][a-z0-9+.-]*://)?)[^/\s]*@")
 
 
 def _without_user(url):
-    """``url`` without its user part (a user and password before ``@host`` in ``ssh://...@host/o/r`` -> ``ssh://host/o/r``,
-    ``git@host:o/r`` -> ``host:o/r``): what ``retire`` prints of a remote goes to a log the weekly run shows."""
-    if re.match(r"(?i)^[a-z][a-z0-9+.-]*://", url):
-        return _URL_USER.sub(r"\1", url, count=1)
-    return _SCP_USER.sub("", url, count=1)
+    """``url`` without its user part (a user and password before ``@host`` in ``ssh://...@host/o/r`` -> ``ssh://host/o/r``): what ``retire``
+    prints of a remote goes to a log the weekly run shows.
+
+    Everything up to the last ``@`` before the first ``/`` goes, in the scp-like form too. That form
+    cannot tell a path from a password: ``gitserver:o@x/r.git`` (host, then a path holding ``@``) reads
+    exactly like ``u:pw@host/r`` (a user and password), so an ``@`` in such a path is cut with it, and
+    the printed line names the host on its own (#137: fail closed)."""
+    return _URL_USER.sub(r"\1", url, count=1)
 
 
 def _github_repo(url, *, run, hosts=None, say=None):

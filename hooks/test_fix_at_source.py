@@ -1309,12 +1309,14 @@ class RetireLeftovers(unittest.TestCase):
         fas._github_repo(url, run=run, hosts={}, say=said.append)
         return asked, said
 
-    def test_an_scp_remote_with_an_at_in_its_path_is_printed_whole(self):
-        self.assertEqual(fas._without_user("git@gitserver:o@x/r.git"), "gitserver:o@x/r.git")
-        self.assertEqual(fas._without_user("gitserver:o/r.git"), "gitserver:o/r.git")
-        self.assertEqual(fas._without_user("host:o@r/x"), "host:o@r/x")
-        self.assertEqual(fas._without_user("user:pw@gitserver:o/r.git"), "gitserver:o/r.git")
-        self.assertEqual(fas._without_user("a@b@gitserver:o/r.git"), "gitserver:o/r.git")
+    def test_an_scp_remote_is_cut_through_its_last_at_since_a_path_reads_like_a_password(self):
+        # by design (fail closed): "gitserver:o@x" and "u:pw@host" have one shape
+        self.assertEqual(fas._without_user("git@gitserver:o@x/r.git"), "x/r.git")
+        for url, out in (("u:pw@host/r", "host/r"), ("u@x:pw@host/r", "host/r"),
+                         ("user:pw@gitserver:o/r.git", "gitserver:o/r.git"), ("a@b@gitserver:o/r.git", "gitserver:o/r.git"),
+                         ("gitserver:o/r.git", "gitserver:o/r.git")):
+            with self.subTest(url=url):
+                self.assertEqual(fas._without_user(url), out)
 
     def test_ssh_g_never_gets_a_password_fragment(self):
         asked, said = self.resolve("ssh://u:p@ss@gitserver/o/r.git")
@@ -1325,7 +1327,7 @@ class RetireLeftovers(unittest.TestCase):
     def test_say_never_gets_a_user_part_for_any_remote_form(self):
         for url in ("git@gitserver:o/r.git", "ssh://git@gitserver/o/r.git", "ssh://u:p@ss@gitserver:2222/o/r.git",
                     "deploy@gitserver:o/r.git", "ssh://deploy:secret@gitserver/o/r", "deploy:secret@gitserver:o/r.git",
-                    "deploy@git@gitserver:o/r.git"):
+                    "deploy@git@gitserver:o/r.git", "deploy:secret@host/r", "deploy@x:secret@host/r"):
             with self.subTest(url=url):
                 asked, said = self.resolve(url)
                 self.assertEqual(len(said), 1)
