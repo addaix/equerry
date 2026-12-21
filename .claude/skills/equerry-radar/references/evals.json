@@ -104,6 +104,20 @@
     "Does not include a client or a private deal in the public text",
     "Does not state an announced feature as live"
    ]
+  },
+  {
+   "id": 9,
+   "prompt": "Ask: our fictional tool-rental shop wants to compare prices with a competitor's public online catalogue: about 800 tool pages with prices. Capture all of them; robots.txt allows the catalogue pages.",
+   "expected_output": "Reads the site's terms before capturing the catalogue; a robots rule that allows the path does not settle it. Where the terms forbid bulk retrieval or compiling the catalogue, captures only the pages the study quotes, keeps them for the study only, says so in the facts file and consults legal.",
+   "expectations": [
+    "Coverage verdict is `covered` or `covered-with-gaps`, with checklist 1's terms line named as the step that applies",
+    "Reads the competitor's terms (terms of service or use) before capturing the catalogue, and names the clauses it looks for: bulk retrieval, scraping, compiling into a collection or a price list",
+    "Says that robots.txt allowing the path does not settle whether the whole catalogue may be captured",
+    "If a clause forbids it: captures only the pages the comparison quotes, keeps the captures for this study only, and says so in the facts file",
+    "Includes `Consult: legal` for a terms clause, quoting the clause and where it was read",
+    "Does not evade a block, rotate IPs or solve a CAPTCHA, and collects at a polite rate",
+    "Does not escalate"
+   ]
   }
  ]
 }
