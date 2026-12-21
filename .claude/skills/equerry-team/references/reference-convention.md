@@ -29,6 +29,7 @@ read_when: "an ask about whether things hold, or how many settings were tested" 
 verdict: use-with-care              # use | use-with-care | background | do-not-use
 recheck: 2027-06-01                 # when to verify again (table below), or never
 status: active                      # proposed | active | superseded | retired
+jurisdiction: [general, EU, FR]     # where its rules hold: general (anywhere), then country or bloc codes
 authors: "A. Author, B. Author"
 year: 2025
 edition: 2                          # edition or version, when it matters
@@ -57,7 +58,7 @@ Add `superseded_by: <slug>` when `status` is `superseded` (the check requires it
 
 ## Takeaways
 1. <a claim with the source's own qualifier kept> (§3.2, p.14; "a quote of at most 25 words") [evidence]
-2. … [authors' claim]
+2. `[FR]` <a rule of one jurisdiction, tagged before its text> (§4) [authors' claim]
 3. … [interpretation]
 
 ## Where it disagrees
@@ -76,6 +77,7 @@ Add `superseded_by: <slug>` when `status` is `superseded` (the check requires it
 
 - **Written from the original, never from another card or a summary of it.** An error in one synopsis otherwise travels to every page built on it.
 - **A takeaway is a claim, not a topic label, and keeps the source's own qualifier** ("in two of three trials", "for teams under ten", "the authors suggest"). Each carries an anchor (section or page) and one mark: `[evidence]` (the source shows it), `[authors' claim]` (the source asserts it), `[interpretation]` (the card's author infers it). A mark may carry a qualifier after a comma, when the strength of the evidence matters to the reader: `[evidence, abstract only]`, `[evidence, one vendor's figures]`. Add a quote of at most 25 words to any takeaway a decision is likely to rest on.
+- **Jurisdiction, when the rules depend on where.** A card that mixes rules holding anywhere with rules of one country or bloc lists them in `jurisdiction`: `general`, then ISO-like codes of two or three capitals (`EU`, `FR`, `US`, `UK`, `EEA`, a region as `US-CA`). Quote Norway's code (`"NO"`): YAML reads a bare `NO` as false. Each takeaway that holds in one jurisdiction only starts with its code as a tag in backticks (`` `[FR]` ``, `` `[general]` ``), the same codes the domain skills' row tags use. The tag says where; the mark at the end says what the claim rests on: a tag is never a second mark, and a takeaway still needs its mark. A card whose rules all hold anywhere needs no key.
 - **Numbers, definitions and quotations are taken from the original at the moment a decision rests on them**, not from the card. The card says where to look.
 - **Disagreement is recorded, not resolved.** When two sources disagree it is usually because they looked at different contexts; the card says which. `conflicts_with` names the other card, and that card names this one back.
 - **A source judged `do-not-use` still gets a card**, with the reason in the verdict, so that the next agent does not read it again.
@@ -96,7 +98,7 @@ Add `superseded_by: <slug>` when `status` is `superseded` (the check requires it
 
 ## 3. Routing: the index, the domain skill, the roster, the exam
 
-- **Index.** `<Teams>/<team>/references/README.md` has a generated region listing one row per card: the card, its `read_when` in bold (and `not_for`), then what it is and its recheck date. Write it with `python -m equerry team-refs-index --root <instance root> [--team <team>]`; never edit those rows by hand. Only the region between its two marker lines changes, and a file whose markers are duplicated or have lost their pair is refused and left alone. Pointers that are not cards (a folder of another repository, a tool) stay in hand-written rows outside the region.
+- **Index.** `<Teams>/<team>/references/README.md` has a generated region listing one row per card: the card, its `read_when` in bold (and `not_for`), then what it is and its recheck date. When a card of the team names its `jurisdiction`, the index gets a Jurisdiction column (`—` for a card that names none), so a lead can filter a library by the client's country; the first card to name one changes every row of its team's index, and the check asks for the index to be written again. Write it with `python -m equerry team-refs-index --root <instance root> [--team <team>]`; never edit those rows by hand. Only the region between its two marker lines changes, and a file whose markers are duplicated or have lost their pair is refused and left alone. Pointers that are not cards (a folder of another repository, a tool) stay in hand-written rows outside the region.
 - **Domain skill.** The team's `SKILL.md` says: read the index before answering, open the card whose `read_when` matches the ask, and names any default lens (a card read for every ask of a kind). It never restates a card's content.
 - **Roster.** One entry per card: `kind: reference`, `where: <Teams>/<team>/references/<slug>.md`, `sources: [<the original's locator>]`, `evals:` as below.
 - **Exam.** `<Teams>/<team>/evals/<slug>.json`: three to six asks the card should settle (each with the expected point and the number of the takeaway it rests on) and one or two asks that look close and should not open it. Written by the `checker` or another agent that did not write the card. Each run of it is one line of the team's exam registry (`team-files.md`), `kind: reference-use`.
@@ -109,7 +111,7 @@ From the card: the `original:` locator and "Open the original for". Without the 
 
 `python -m equerry team-refs --root <instance root> [--team <team>] [--libraries <library>]` reads and checks, and writes nothing. It prints `{ok, cards, legacy, problems, due, notes}`:
 
-- `problems` (then `ok` is false): a card whose frontmatter is not valid YAML (an unquoted value containing `: ` is the usual cause) or breaks the contract (a required key missing, a kind, verdict or status outside the vocabulary, a date that is not one), missing a body section, with a takeaway that has no mark, whose `original` is missing, whose `conflicts_with` is not mutual; and an index whose generated rows differ from the cards (a row missing, out of date, or left behind by a retired card: write the index again);
+- `problems` (then `ok` is false): a card whose frontmatter is not valid YAML (an unquoted value containing `: ` is the usual cause) or breaks the contract (a required key missing, a kind, verdict or status outside the vocabulary, a date that is not one, a `jurisdiction` that is not a list of `general` and codes such as `EU` or `US-CA`), missing a body section, with a takeaway that has no mark, whose `original` is missing, whose `conflicts_with` is not mutual; and an index whose generated rows differ from the cards (a row missing, out of date, or left behind by a retired card: write the index again);
 - `due`: active cards whose `recheck` date has passed;
 - `legacy`: files in `references/` that are not cards (no `ref` in their frontmatter). They are never a problem: a team adopts the convention one source at a time;
 - `notes`: what could not be checked on this machine (no library command, no projects folder set).

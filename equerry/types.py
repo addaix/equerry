@@ -476,6 +476,9 @@ RefVerdict = Literal['use', 'use-with-care', 'background', 'do-not-use']
 RefStatus = Literal['proposed', 'active', 'superseded', 'retired']
 
 
+JurisdictionItem = str
+
+
 class ReferenceCard(TypedDict):
     ref: str
     title: str
@@ -486,6 +489,7 @@ class ReferenceCard(TypedDict):
     verdict: RefVerdict
     recheck: str
     status: RefStatus
+    jurisdiction: NotRequired[List[JurisdictionItem]]
     year: NotRequired[Union[int, str]]
     authors: NotRequired[Union[str, List[str]]]
     url: NotRequired[str]

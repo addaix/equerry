@@ -269,3 +269,54 @@ def test_a_card_whose_frontmatter_does_not_parse_is_a_problem_not_a_legacy_file(
     assert answer["problems"][0].startswith("teams/legal/references/book.md: frontmatter: not valid YAML at line ")
     assert "quote a value" in answer["problems"][0]
     assert "book.md" not in refs.render_index(refs.cards(str(tmp_path))["cards"])  # a broken card gets no index row
+
+
+def test_a_card_may_name_its_jurisdictions_and_the_check_holds_them_to_the_vocabulary(tmp_path):
+    # equerry#152
+    folder = _team(tmp_path)
+    _write(folder, "eu-rules", extra="jurisdiction: [general, EU, FR, US-CA]\n")
+    for bad, ref in (("[Europe]", "named"), ("[eu]", "lower"), ("[]", "empty"), ("[EU, EU]", "twice"), ("EU", "bare")):
+        _write(folder, ref, extra=f"jurisdiction: {bad}\n")
+    out = refs.check(str(tmp_path), team="legal")
+    flagged = {p.split(":", 1)[0] for p in out["problems"] if "jurisdiction" in p}
+    assert flagged == {f"teams/legal/references/{ref}.md" for ref in ("named", "lower", "empty", "twice", "bare")}, out["problems"]
+    assert not [p for p in out["problems"] if p.startswith("teams/legal/references/eu-rules.md")]
+    named = next(p for p in out["problems"] if p.startswith("teams/legal/references/named.md"))
+    assert "'Europe'" in named and "EU, FR or US-CA" in named  # the value written, then what is expected
+
+
+def test_a_bare_no_for_norway_is_flagged_with_how_to_write_it(tmp_path):
+    folder = _team(tmp_path)
+    _write(folder, "nordic", extra="jurisdiction: [general, NO]\n")
+    _write(folder, "quoted", extra='jurisdiction: [general, "NO"]\n')
+    problems = refs.check(str(tmp_path), team="legal")["problems"]
+    assert [p for p in problems if "nordic.md" in p and "quote it" in p], problems
+    assert not [p for p in problems if "quoted.md" in p]
+    _write(folder, "yes", extra="jurisdiction: [general, yes]\n")
+    _write(folder, "bare", extra="jurisdiction: NO\n")  # not a list either
+    problems = refs.check(str(tmp_path), team="legal")["problems"]
+    for ref in ("yes", "bare"):
+        assert [p for p in problems if f"{ref}.md" in p and "as a boolean" in p], problems
+
+
+def test_the_index_gets_a_jurisdiction_column_only_when_a_card_names_one(tmp_path):
+    folder = _team(tmp_path)
+    _write(folder, "things")
+    plain = refs.render_index(refs.cards(str(tmp_path))["cards"])
+    assert "Jurisdiction" not in plain  # an index of cards that name none stays as it was
+    _write(folder, "eu-rules", extra="jurisdiction: [general, EU]\n")
+    rows = refs.render_index(refs.cards(str(tmp_path))["cards"]).splitlines()
+    assert rows[1] == "| Card | Read when | Jurisdiction | What it holds |"
+    assert all(row.count(" | ") == 3 for row in rows[3:-1]), rows
+    assert "| general, EU |" in rows[3] and "| — |" in rows[4]
+    assert tools.team_refs_index(str(tmp_path))["ok"] and tools.team_refs(str(tmp_path))["ok"]
+
+
+def test_a_takeaway_tag_is_not_its_mark(tmp_path):
+    folder = _team(tmp_path)
+    path = _write(folder, "tagged", extra="jurisdiction: [general, FR]\n")
+    text = path.read_text()
+    path.write_text(text.replace("1. Things held", "1. `[FR]` Things held"))
+    assert not [p for p in refs.check(str(tmp_path), team="legal")["problems"] if "mark" in p]
+    path.write_text(text.replace("(§5) [authors' claim]", "(§5) `[FR]`"))
+    assert [p for p in refs.check(str(tmp_path), team="legal")["problems"] if "without a mark" in p]
