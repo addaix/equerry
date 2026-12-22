@@ -18,9 +18,9 @@ the caller resolved:
 >>> facts = {"repo": "acme/docs", "owner": "acme", "visibility": "public"}
 >>> d = draft_rule("release", facts=facts)
 >>> d["rule"]["match"]
-"repo == 'acme/docs' and visibility == 'public'"
+"owner == 'acme' and repo == 'acme/docs' and visibility == 'public'"
 >>> d["now"]["setting"], d["with_rule"]["setting"], d["on_a_desk"]
-('ask_first', 'allowed', 'ask_first')
+('ask_first', 'allowed', {'with_facts': 'ask_first', 'without_facts': 'ask_first'})
 >>> draft_rule("set_secret", facts=facts)
 Traceback (most recent call last):
 ...
@@ -34,6 +34,7 @@ import re
 from collections.abc import Iterable, Mapping
 from dataclasses import replace
 from datetime import date, timedelta
+from itertools import count
 from typing import Any
 
 import yaml
@@ -63,19 +64,21 @@ def draft_rule(action: str, *, facts: Mapping[str, Any] | None = None, table: Ta
     """The narrowest saved rule that allows ``action`` on the target ``facts`` name.
 
     ``facts`` are what the caller resolved itself, as for :func:`equerry.consent.decide`, and the rule
-    matches every one of them (but an ``owner`` that the ``repo`` already names), so it ends when one
-    changes. What the raiser says (``args``) is not taken at all.
+    matches every one of them, so it ends when one changes. What the raiser says (``args``) is not
+    taken at all. ``table`` is the one the rule is for: only its own stricter rules are seen.
 
     Gives ``rule`` (its fields), ``yaml`` (an entry for the file's ``rules:`` list), ``covers`` (in
     words), ``now`` and ``with_rule`` (``{setting, from}`` without and with it; when ``with_rule`` is not
     ``allowed``, its ``from`` names the layer or the rule that holds it), ``on_a_desk`` (the setting on
-    a desk with its own gate, where the shipped table stays the floor), ``desk_refuses`` (whether a desk
-    that has read this table before refuses the file with the rule in it, as looser, until the principal
-    removes its latch) and ``by_hand``.
+    a desk with its own gate, where the shipped table stays the floor, when its ``forge_targets`` resolve
+    these facts and when it has none), ``desk_refuses`` (whether a desk that has read this table before
+    refuses the file with the rule in it, as looser, until the principal removes its latch),
+    ``judged_against`` (the table's name), ``not_ascii`` (the facts with letters beyond ASCII, escaped:
+    some look like others, or like nothing) and ``by_hand``.
 
     Raises :class:`~equerry.consent.ConsentError` when there is no rule to draft.
     """
-    table, today, layers = table or default_table(), today or date.today(), list(layers)
+    table, today, layers = table or default_table(), consent._as_day(today), list(layers)
     facts = {k: v.lower() if isinstance(v, str) else v for k, v in (facts or {}).items() if not _blank(v)}
 
     def verdict(with_table: Table, given: Mapping[str, Any] | None = facts) -> Verdict:
@@ -96,13 +99,16 @@ def draft_rule(action: str, *, facts: Mapping[str, Any] | None = None, table: Ta
         raise ConsentError(f"no resolved fact names the target ({', '.join(TARGET_FACTS)}), so a rule would cover all of {cls}")
     if extra := sorted(str(k) for k in set(facts) - table.facts):
         raise ConsentError(f"{len(extra)} of the facts given are not facts of the table, so no rule can match them")
-    said = {k: v for k, v in sorted(facts.items()) if not (k == "owner" and _names_owner(facts.get("repo"), v))}
-    named = " and ".join(f"{k} == {_literal(k, v)}" for k, v in said.items())
+    named = " and ".join(f"{k} == {_literal(k, v)}" for k, v in sorted(facts.items()))
 
     digest = hashlib.sha256(f"{cls} {named}".encode()).hexdigest()[:8]
     target = next(facts[k] for k in TARGET_FACTS if isinstance(facts.get(k), str))
     base = re.sub(r"[^a-z0-9]+", "-", f"{cls}-{target}").strip("-")[:50].strip("-")
-    rule = {"id": f"{base}-{digest}", "class": cls, "match": named, "setting": "allowed", "added": today,
+    taken = {r["id"] for r in table.rules}  # an earlier draft of the same rule, revoked since or still held by a layer
+    if any(r["id"].startswith(f"{base}-{digest}") and consent._active(r, today) for r in table.rules):
+        raise ConsentError(f"the table has this rule already ({now.source} holds the action)")
+    ids = (f"{base}-{digest}{n and f'-{n}' or ''}" for n in count())
+    rule = {"id": next(i for i in ids if i not in taken), "class": cls, "match": named, "setting": "allowed", "added": today,
             "review_by": today + timedelta(days=review_days), "note": f"every {cls} action on this target"}
     text = yaml.safe_dump([rule], sort_keys=False, allow_unicode=True, width=1000)
     whole = f"version: 1\nrules:\n{text}"
@@ -113,15 +119,18 @@ def draft_rule(action: str, *, facts: Mapping[str, Any] | None = None, table: Ta
         raise ConsentError(f"the rule would outrank a stricter one of the table ({', '.join(over)}): that one is the principal's to change")
     wider = replace(table, rules=(*table.rules, added))
     after = verdict(wider)
-    desk = stricter(verdict(wider, None).setting, verdict(default_table(), None).setting)
+    shipped = verdict(default_table(), None).setting
     return {
         "rule": {k: v.isoformat() if isinstance(v, date) else v for k, v in rule.items()},
         "yaml": text,
         "covers": f"every {cls} action where {named}, not only {action}",
         "now": {"setting": now.setting, "from": now.source},
         "with_rule": {"setting": after.setting, "from": after.source},
-        "on_a_desk": stricter(after.setting, desk),
-        "desk_refuses": _reach(wider, cls) != _reach(table, cls),
+        "on_a_desk": {"with_facts": stricter(after.setting, shipped),
+                      "without_facts": stricter(verdict(wider, None).setting, shipped)},
+        "desk_refuses": _reach(wider, cls, layers) != _reach(table, cls, layers),
+        "judged_against": table.source,
+        "not_ascii": {k: ascii(v)[1:-1] for k, v in sorted(facts.items()) if isinstance(v, str) and not v.isascii()},
         "by_hand": BY_HAND,
     }
 
@@ -129,10 +138,6 @@ def draft_rule(action: str, *, facts: Mapping[str, Any] | None = None, table: Ta
 def _blank(value: Any) -> bool:
     """Whether the gate reads ``value`` as a fact nobody resolved."""
     return value is None or (isinstance(value, str) and not consent._norm(value))
-
-
-def _names_owner(repo: Any, owner: Any) -> bool:
-    return isinstance(repo, str) and isinstance(owner, str) and repo.startswith(f"{owner}/")
 
 
 def _literal(name: str, value: Any) -> str:
@@ -158,6 +163,6 @@ def _outranked(added: Mapping[str, Any], table: Table, *, facts: Mapping[str, An
             and r["match"].specificity < added["match"].specificity and r["match"](ns) is not False]
 
 
-def _reach(table: Table, cls: str) -> str:
-    """The loosest setting a desk's gate can give ``cls`` under ``table``."""
-    return consent.loosest(table, floor=default_table())[cls]
+def _reach(table: Table, cls: str, layers: Iterable[tuple[str, Mapping[str, Any]]]) -> str:
+    """The loosest setting a desk's gate can give ``cls`` under ``table`` and ``layers``."""
+    return consent.loosest(table, floor=default_table(), layers=layers)[cls]

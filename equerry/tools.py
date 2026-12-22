@@ -229,20 +229,22 @@ def consent_decide(action: str, *, args: dict[str, Any] | str = "", facts: dict[
             "from": verdict.source, "rule": verdict.classified_by, "reversibility": verdict.reversibility}
 
 
-def consent_rule(action: str, *, facts: dict[str, Any] | str = "", layers: dict[str, Any] | str = "",
-                 table: str = "") -> dict[str, Any]:
+def consent_rule(action: str, *, table: str = "", facts: dict[str, Any] | str = "",
+                 layers: dict[str, Any] | str = "") -> dict[str, Any]:
     """Draft the saved rule that would always allow an action on its target, for the principal to add by hand.
 
     Only the principal adds it, by editing the consent file: an agent, a skill or a hook shows the draft
-    and never pastes it. Takes ``facts``, ``layers`` and ``table`` as ``consent-decide`` does, never the
-    raiser's ``args``, and writes nothing. Gives the ``rule``, its ``yaml`` (an entry for the file's
+    and never pastes it. ``table`` is the file the rule is for, because a draft is refused when it would
+    outrank a stricter rule in there; ``default`` names the shipped table. Takes ``facts`` and ``layers``
+    as ``consent-decide`` does, never the raiser's ``args``, and writes nothing. Gives the ``rule``, its ``yaml`` (an entry for the file's
     ``rules:`` list, in the place of an empty ``[]``), what it ``covers`` (every action of the class on
     that target), the setting ``now`` and ``with_rule``, the one ``on_a_desk`` whose gate keeps the
     shipped table as its floor, and ``desk_refuses`` when such a desk would stop at the changed file.
-    ``{"ok": false, "error": ...}`` when there is no rule to draft, as when it would outrank a stricter
-    rule of the table. See :func:`equerry.saved_rules.draft_rule`.
+    ``{"ok": false, "error": ...}`` when there is no rule to draft. See :func:`equerry.saved_rules.draft_rule`.
     """
-    given, problem = _consent_inputs(args="", facts=facts, layers=layers, table=table)
+    if not table:
+        return {"ok": False, "error": "table: name the consent file the rule is for, or `default` for the shipped table"}
+    given, problem = _consent_inputs(args="", facts=facts, layers=layers, table="" if table == "default" else table)
     if problem:
         return {"ok": False, "error": problem}
     given.pop("args")

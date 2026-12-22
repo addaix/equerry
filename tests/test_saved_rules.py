@@ -77,7 +77,7 @@ def test_a_desk_s_own_gate_stays_at_the_shipped_table(tmp_path):
     _file(tmp_path, draft["yaml"])
     (tmp_path / "gate.json").write_text('{"table": "consent.yaml"}', encoding="utf-8")
     verdict = consent.desk_gate(tmp_path).verdict({"action_request": {"action": "release"}})
-    assert verdict.setting == draft["on_a_desk"] == "ask_first"
+    assert verdict.setting == draft["on_a_desk"]["without_facts"] == draft["on_a_desk"]["with_facts"] == "ask_first"
 
 
 def _refused(tmp_path, rules, action, facts, *, extra=""):
@@ -151,11 +151,49 @@ def test_a_class_the_instance_tightened_stays_so_on_a_desk_which_refuses_the_fil
     item = {"action_request": {"action": "open_pr"}}
     assert consent.desk_gate(tmp_path).verdict(item).setting == "ask_first"
     draft = draft_rule("open_pr", facts=FACTS, table=consent.load_table(path))
-    assert (draft["with_rule"]["setting"], draft["on_a_desk"], draft["desk_refuses"]) == ("allowed", "ask_first", True)
+    assert (draft["with_rule"]["setting"], draft["on_a_desk"]["without_facts"], draft["desk_refuses"]) == ("allowed", "ask_first", True)
     path.write_text(before + draft["yaml"], encoding="utf-8")
     with pytest.raises(consent.GateError, match="looser"):
         consent.desk_gate(tmp_path)
     assert draft_rule("release", facts=FACTS)["desk_refuses"] is False
+    held = draft_rule("open_pr", facts=FACTS, table=_tight(), layers=[("desk", {"reversible": "ask_first"})])
+    assert held["desk_refuses"] is False  # the layer holds the class either way
+
+
+def _tight():
+    return consent.table_from({"version": 1, "classes": {"reversible": "ask_first"}}, base=consent.default_table())
+
+
+def test_a_desk_that_resolves_the_facts_gives_the_other_setting(tmp_path):
+    draft = draft_rule("open_pr", facts=FACTS, table=_tight())
+    text = "version: 1\nclasses: {reversible: ask_first}\nrules:\n" + draft["yaml"]
+    gate = consent.Gate(table=consent.table_from_text(text), facts=lambda item: FACTS)
+    item = {"action_request": {"action": "open_pr"}}
+    assert gate.verdict(item).setting == draft["on_a_desk"]["with_facts"] == "allowed"
+    assert consent.Gate(table=consent.table_from_text(text)).verdict(item).setting == draft["on_a_desk"]["without_facts"] == "ask_first"
+
+
+def test_a_rule_drafted_again_still_loads(tmp_path):
+    first = draft_rule("release", facts=FACTS, today=DAY)
+    revoked = first["yaml"] + "  revoked: 2026-02-01\n"
+    again = draft_rule("release", facts=FACTS, table=_file(tmp_path, revoked), today=date(2026, 3, 1))
+    assert again["rule"]["id"] == first["rule"]["id"] + "-1"
+    assert consent.decide("release", facts=FACTS, table=_file(tmp_path, revoked, again["yaml"]), today=date(2026, 3, 1)).setting == "allowed"
+    with pytest.raises(consent.ConsentError, match="has this rule already \\(letter:x holds"):
+        draft_rule("release", facts=FACTS, table=_file(tmp_path, first["yaml"]), layers=[("letter:x", {"publish": "ask_first"})])
+
+
+def test_an_owner_rule_holds_where_only_the_repository_is_resolved(tmp_path):
+    rule = '- {id: mine, class: publish, match: "owner != \'else\'", setting: "off"}\n'
+    facts = {"owner": "else", "repo": "else/x"}
+    table = _file(tmp_path, rule, draft_rule("release", facts=facts, table=_file(tmp_path, rule))["yaml"])
+    assert consent.decide("release", facts=facts, table=table).setting == "allowed"
+    assert consent.decide("release", facts={"repo": "else/x"}, table=table).setting == "off"
+
+
+def test_letters_beyond_ascii_are_shown_escaped():
+    assert draft_rule("send_message", facts={"recipient": "\u0430lice"})["not_ascii"] == {"recipient": "\\u0430lice"}
+    assert draft_rule("release", facts=FACTS)["not_ascii"] == {}
 
 
 def test_the_draft_goes_into_the_shipped_template_and_claims_no_signature(tmp_path):
@@ -201,12 +239,16 @@ def test_every_fact_that_names_a_target_is_one_the_table_reserves():
 
 
 def test_the_command_gives_the_draft_or_the_reason(tmp_path):
-    out = tools.consent_rule("release", facts='{"repo": "acme/docs"}')
+    out = tools.consent_rule("release", table="default", facts='{"repo": "acme/docs"}')
     assert out["ok"] and out["rule"]["match"] == "repo == 'acme/docs'"
-    assert tools.consent_rule("release") == {"ok": False, "error": out_reason()}
-    assert tools.consent_rule("release", facts="[")["ok"] is False
+    assert tools.consent_rule("release", table="default") == {"ok": False, "error": out_reason()}
+    assert tools.consent_rule("release", table="default", facts="[")["ok"] is False
+    assert tools.consent_rule("release", facts=FACTS)["error"].startswith("table: name the consent file")
     assert tools.consent_rule("release", table=str(tmp_path / "none.yaml"))["error"].startswith("table: cannot read")
     assert not list(tmp_path.iterdir())
+    _file(tmp_path, '- {id: mine, class: publish, match: "args.kind == \'major\'", setting: ask_first}\n')
+    mine = tools.consent_rule("release", table=str(tmp_path / "consent.yaml"), facts=FACTS)
+    assert not mine["ok"] and "outrank" in mine["error"]
 
 
 def out_reason():
