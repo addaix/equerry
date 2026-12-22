@@ -2105,7 +2105,7 @@
         },
         "options_sha256": {
           "type": "string",
-          "description": "On an item whose options name actions: sha256 of the canonical JSON of their actions and args, in order, first 32 hex digits (equerry.consent.options_binding). accept and edit are refused when an option's action_request no longer matches."
+          "description": "On an item whose options name actions: sha256 of the canonical JSON of their ids, actions and args, in order, first 32 hex digits (equerry.consent.options_binding). accept and edit are refused when an option's action_request no longer matches."
         }
       },
       "description": "The consent table's verdict on an action: its setting, where the setting came from, and the classification rule."

@@ -947,9 +947,13 @@ def option_actions(item: Mapping[str, Any]) -> list[Mapping[str, Any]]:
     """The ``action_request`` of each of ``item``'s options that names an action, in order."""
     decision = item.get("decision")
     options = decision.get("options") if isinstance(decision, Mapping) else None
-    requests = (option.get("action_request") if isinstance(option, Mapping) else None
-                for option in (options if isinstance(options, list) else ()))
-    return [r for r in requests if isinstance(r, Mapping) and r.get("action")]
+    return [r for option in (options if isinstance(options, list) else ()) if (r := _action_of(option))]
+
+
+def _action_of(option: Any) -> Mapping[str, Any] | None:
+    """The ``action_request`` of an option that names an action, else ``None``."""
+    request = option.get("action_request") if isinstance(option, Mapping) else None
+    return request if isinstance(request, Mapping) and request.get("action") else None
 
 
 def option_id(option: Any) -> str | None:
@@ -985,10 +989,7 @@ def handed_action(item: Mapping[str, Any], *, option: str | None = None) -> Mapp
     named = options_named(item, option)
     if len(named) != 1:
         return None
-    request = named[0].get("action_request") if isinstance(named[0], Mapping) else None
-    if isinstance(request, Mapping) and request.get("action"):
-        return request
-    return None if option_actions(item) else own
+    return _action_of(named[0]) or (None if option_actions(item) else own)
 
 
 def team_labels(item: Mapping[str, Any]) -> list[str]:
@@ -1008,11 +1009,14 @@ def binding(action_request: Mapping[str, Any]) -> dict[str, str]:
 
 
 def options_binding(item: Mapping[str, Any]) -> dict[str, str]:
-    """What ties a verdict to the actions of ``item``'s options: a digest of their actions and args, in order
-    (canonical JSON, sha256, first 32 hex digits); empty when no option names an action, so an item without
+    """What ties a verdict to the actions of ``item``'s options: a digest of each one's id (what an answer names
+    it by), action and args, in order (canonical JSON, sha256, first 32 hex digits); empty when no option names an action, so an item without
     them is bound as before. A revision that adds, removes or changes an option's action without the gate
     no longer matches the verdict it keeps."""
-    requests = [{"action": str(r.get("action")), "args": r.get("args") or {}} for r in option_actions(item)]
+    decision = item.get("decision")
+    options = decision.get("options") if isinstance(decision, Mapping) else None
+    requests = [{"id": option_id(option), "action": str(r.get("action")), "args": r.get("args") or {}}
+                for option in (options if isinstance(options, list) else ()) if (r := _action_of(option))]
     if not requests:
         return {}
     text = json.dumps(requests, sort_keys=True, separators=(",", ":"), ensure_ascii=False)

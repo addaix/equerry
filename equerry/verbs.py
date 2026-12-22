@@ -48,7 +48,7 @@ import hashlib
 import json
 import os
 import time
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from datetime import datetime, timezone
 
 from dol.atomic import file_lock
@@ -58,7 +58,7 @@ from equerry.consent import bound as consent_bound
 from equerry.consent import TEAM_LABEL, act_refusal, binding, team_labels
 from equerry.consent import routed_data as consent_routed_data
 from equerry.consent import actions as consent_actions
-from equerry.consent import MAX_OPTION_ACTIONS, handed_action, option_actions, options_bound, options_named
+from equerry.consent import MAX_OPTION_ACTIONS, handed_action, option_actions, option_id, options_bound, options_named
 from equerry.contract import ValidationError, errors, validate
 from equerry.events import EventLog, cloudevent, machine_id, utc_now
 from equerry.store import CreateOnceFiles, Desk, KeyConflict, WriteConflict, file_name
@@ -208,6 +208,8 @@ def submit(
         raise ValueError("an item needs a dedupe_key")
     if len(option_actions(item)) > MAX_OPTION_ACTIONS:
         raise ValueError(f"an item's options name at most {MAX_OPTION_ACTIONS} actions")
+    if problem := _options_problem(item):
+        raise ValueError(problem)
     now = now or utc_now()
     log = _log(desk, machine)
     fields = {k: v for k, v in item.items() if k not in STORE_FIELDS or k == "id"}
@@ -450,6 +452,17 @@ def _ignore_problem(inv: Mapping[str, Any]) -> str:
     return ""
 
 
+def _options_problem(fields: Mapping[str, Any]) -> str:
+    """What keeps an answer from naming one of an item's options, when any of them names an action: an option
+    without an id, or an id two share. Else ``""``."""
+    if not option_actions(fields):
+        return ""
+    ids = [option_id(o) for o in fields["decision"]["options"]]
+    if not all(ids):
+        return "an option has no id, so no answer can choose it"
+    return "two options have the same id, so no answer can choose one" if len(set(ids)) < len(ids) else ""
+
+
 def _option_named(inv: Mapping[str, Any]) -> Any:
     """What an ``accept`` gives as the option chosen (``args.option``), or ``None``."""
     args = inv.get("args")
@@ -457,15 +470,23 @@ def _option_named(inv: Mapping[str, Any]) -> Any:
 
 
 def _option_problem(inv: Mapping[str, Any], item: Mapping[str, Any] | None = None) -> str:
-    """What is wrong with the option an ``accept`` names, else ``""``: that it is not a text and, given the
-    ``item``, that it names none of its options, or two."""
-    option = _option_named(inv)
-    if option is None:
+    """What is wrong with the option an ``accept`` names (``args: {option: <id>}``), else ``""``. Given the
+    ``item``: that the option is none of its, or two of them; and where options have actions, that none is named
+    though ``args`` says something (a misspelt key would hand over the item's own action instead of the one
+    chosen) or though only the options have one."""
+    if inv.get("verb") != "accept":
         return ""
-    if not isinstance(option, str) or not option:
+    args = inv.get("args") or {}
+    option = args.get("option")
+    if "option" in args and not (isinstance(option, str) and option):
         return "accept: args.option is the id of the option chosen"
     if item is None:
         return ""
+    if option is None:
+        if not option_actions(item) or (handed_action(item) is not None and not args):
+            return ""
+        return ("its options name actions, and args names none of them (args.option)" if args else
+                "only its options name actions: accept with the option chosen (args.option), or answer with respond")
     found = len(options_named(item, option))
     return "" if found == 1 else "the item has no such option" if not found else "two of the item's options have that id"
 
@@ -976,19 +997,35 @@ CLAIMS = "claims"  # the desk's create-once folder of handed-out actions: one pe
 MAX_ACTOR = 200
 
 
-def _handed_action(desk: Desk, item: Mapping[str, Any], gate: Gate | None) -> tuple[dict[str, Any], tuple[str, str] | None]:
-    """The action the principal handed over (the item's, or the chosen option's; an edit's
-    args replace the item's) and, for edited args, the verdict on them."""
-    last = item["last_response"]
-    if last["type"] != "edit":
-        return dict(handed_action(item, option=last.get("option"))), None
-    request = dict(item["action_request"])
+def _recorded_answer(desk: Desk, item: Mapping[str, Any]) -> dict[str, Any] | None:
+    """The principal's response behind ``item``'s ``last_response``, as it was recorded (create-once), or ``None``
+    when it cannot be read or is another one."""
+    last = item.get("last_response")
+    if not isinstance(last, Mapping):
+        return None
     try:
-        answer = desk.responses[last.get("key", "")]
-    except (KeyError, ValueError, OSError):
-        answer = None
-    if not isinstance(answer, dict):
-        return request, ("not_allowed", "the edit's args cannot be read")
+        answer = desk.responses[last.get("key") or ""]
+    except (KeyError, ValueError, OSError, TypeError):
+        return None
+    same = isinstance(answer, dict) and all(
+        answer.get(k) == v for k, v in (("item", item.get("id")), ("verb", last.get("type")), ("revision", last.get("revision"))))
+    return answer if same else None
+
+
+def _as_answered(item: Mapping[str, Any], answer: Mapping[str, Any]) -> dict[str, Any]:
+    """``item`` with the option the recorded ``answer`` chose: the item is a copy, which an older version wrote
+    without the option and anyone may have edited since."""
+    last = {k: v for k, v in item["last_response"].items() if k != "option"}
+    option = _option_named(answer)
+    return {**item, "last_response": last if option is None else {**last, "option": option}}
+
+
+def _handed_action(answer: Mapping[str, Any], item: Mapping[str, Any], gate: Gate | None) -> tuple[dict[str, Any], tuple[str, str] | None]:
+    """The action the principal's ``answer`` handed over (the item's, or the chosen option's; an
+    edit's args replace the item's) and, for edited args, the verdict on them."""
+    if answer["verb"] != "edit":
+        return dict(handed_action(item, option=item["last_response"].get("option"))), None
+    request = dict(item["action_request"])
     if answer.get("args"):
         request["args"] = answer["args"]
         verdict = (gate or Gate()).verdict({**item, "action_request": request})
@@ -997,20 +1034,31 @@ def _handed_action(desk: Desk, item: Mapping[str, Any], gate: Gate | None) -> tu
     return request, None
 
 
+def _claims_of(desk: Desk, item_id: str) -> Iterator[dict[str, Any]]:
+    store = CreateOnceFiles(desk.rootdir / CLAIMS)
+    for key in store:
+        if not str(key).startswith(f"{item_id}#"):
+            continue
+        try:
+            claim = store[key]
+        except (KeyError, ValueError, OSError):
+            continue
+        if isinstance(claim, dict):
+            yield claim
+
+
+def _claimed(desk: Desk, claim: Mapping[str, Any]) -> bool:
+    """Whether the principal's answer behind ``claim`` has handed out an action already, this one or another
+    (an item changed by hand since must not make one answer start two things)."""
+    return any(other.get("answer") == claim["answer"] for other in _claims_of(desk, claim["item"]))
+
+
 def _handed_out_before(desk: Desk, claim: Mapping[str, Any]) -> list[dict[str, Any]]:
     """The earlier handouts of the same action and args on this item, for other answers:
     a re-accept (after a reworded resubmit, or to retry) runs again, but never unknowingly."""
-    store, out = CreateOnceFiles(desk.rootdir / CLAIMS), []
-    for key in store:
-        if not str(key).startswith(f"{claim['item']}#"):
-            continue
-        try:
-            other = store[key]
-        except (KeyError, ValueError, OSError):
-            continue
-        if (isinstance(other, dict) and other.get("answer") != claim["answer"]
-                and (other.get("action"), other.get("args_sha256")) == (claim["action"], claim["args_sha256"])):
-            out.append({k: other.get(k) for k in ("at", "by", "revision")})
+    out = [{k: other.get(k) for k in ("at", "by", "revision")} for other in _claims_of(desk, claim["item"])
+           if other.get("answer") != claim["answer"]
+           and (other.get("action"), other.get("args_sha256")) == (claim["action"], claim["args_sha256"])]
     return sorted(out, key=lambda c: str(c["at"]))
 
 
@@ -1054,9 +1102,13 @@ def attempt(desk: Desk, item_id: str, *, by: str, gate: GateArg = FROM_DESK, mac
         elif not isinstance(item, dict):
             refusal = ("not_allowed", "no such item")
         else:
+            answered = _recorded_answer(desk, item)
+            item = _as_answered(item, answered) if answered else item
             refusal = act_refusal(item, gate=gate)
+            if refusal is None and answered is None:
+                refusal = ("not_allowed", "the principal's answer cannot be read")
             if refusal is None:
-                action, refusal = _handed_action(desk, item, gate)
+                action, refusal = _handed_action(answered, item, gate)
         if refusal is None:
             bound_to = binding(action)
             answer = item["last_response"].get("key", "")
@@ -1064,7 +1116,7 @@ def attempt(desk: Desk, item_id: str, *, by: str, gate: GateArg = FROM_DESK, mac
             claim = {"item": item["id"], "revision": item["revision"], "answer": answer, "by": by, "machine": here,
                      "at": now, **bound_to}
             try:
-                created = CreateOnceFiles(desk.rootdir / CLAIMS).add(key, claim)
+                created = not _claimed(desk, claim) and CreateOnceFiles(desk.rootdir / CLAIMS).add(key, claim)
             except (KeyConflict, OSError, ValueError):  # a conflict, or something odd at the claim's path: never twice
                 created = False
             if not created:  # whoever asks: this action, for this answer of the principal's, went out once

@@ -3,6 +3,7 @@
 import pytest
 
 import equerry
+from equerry import tools
 from equerry.consent import Gate, action_classes
 from equerry.events import EventLog
 from equerry.store import mk_desk
@@ -434,19 +435,89 @@ def test_a_choice_the_item_does_not_offer_is_refused(desk, option):
     assert desk.items[item["id"]]["state"] == "input-required"
 
 
-def test_an_id_two_options_share_names_neither(desk):
-    decision = _options("open_pr", "merge_pr")
-    decision["options"][1]["id"] = "o0"
-    item = _submit(desk, "open_pr", state="input-required", decision=decision)["item"]
-    [event] = respond(desk, _answer(item, args={"option": "o0"}), machine="m1", now=NOW)["events"]
+def test_options_no_answer_could_choose_are_refused(desk):
+    for ids in (["o0", "o0"], ["o0", ""]):
+        decision = _options("open_pr", "merge_pr")
+        for option, given in zip(decision["options"], ids):
+            option["id"] = given
+        with pytest.raises(ValueError, match="no answer can choose"):
+            _submit(desk, "open_pr", decision=decision)
+    plain = {"question": "?", "options": ["now", "now"]}  # they name no action: as before, but not to be named
+    item = _submit(desk, "open_pr", state="input-required", decision=plain)["item"]
+    [event] = respond(desk, _answer(item, args={"option": "now"}), machine="m1", now=NOW)["events"]
     assert event["data"]["reason"] == "not_allowed" and "two" in event["data"]["detail"]
 
 
-def test_an_option_that_is_not_a_text_is_the_callers_bug(desk):
+@pytest.mark.parametrize("args", [{"option": 1}, {"option": ""}, {"option": None}])
+def test_an_accept_that_misnames_its_option_is_the_callers_bug(desk, args):
     item = _submit(desk, "open_pr", decision=_options("open_pr"))["item"]
-    for bad in (1, "", ["o0"]):
-        with pytest.raises(ValueError, match="args.option"):
-            record(desk, _answer(item, args={"option": bad}), machine="m1", now=NOW)
+    with pytest.raises(ValueError, match="args.option"):
+        record(desk, _answer(item, args=args), machine="m1", now=NOW)
+
+
+def test_a_misspelt_key_never_hands_over_another_action(desk):
+    item = _submit(desk, "open_pr", state="input-required", decision=_options("comment"))["item"]
+    [event] = respond(desk, _answer(item, args={"Option": "o0"}), machine="m1", now=NOW)["events"]
+    assert event["data"]["reason"] == "not_allowed" and "args.option" in event["data"]["detail"]
+
+
+def test_the_recorded_answer_says_what_was_chosen_not_the_items_copy(desk):
+    decision = _options("comment", "open_branch", None)
+    for key, chosen, kept, expected in [
+        ("a", "o0", None, "comment"),  # an older version's item: it kept no option
+        ("b", "plain 2", None, None),
+        ("c", "o0", "o1", "comment"),  # edited by hand since
+    ]:
+        item = _submit(desk, "open_pr", key=key, state="input-required", decision=decision)["item"]
+        respond(desk, _answer(item, args={"option": chosen}), machine="m1", now=NOW)
+        stored, version = desk.items.get_versioned(item["id"])
+        last = {k: v for k, v in stored["last_response"].items() if k != "option"}
+        last = last if kept is None else {**last, "option": kept}
+        desk.items.put(item["id"], {**stored, "state": "working", "last_response": last}, if_match=version)
+        out = attempt(desk, item["id"], by="session:a", now=NOW)
+        assert (out["action"] or {}).get("action") == expected
+
+
+def test_ids_swapped_by_hand_hand_out_nothing_more(desk):
+    item = _submit(desk, None, gate=Gate(), decision=_options("open_pr", "open_branch"))["item"]
+    respond(desk, _answer(item, args={"option": "o0"}), machine="m1", now=NOW)
+
+    def swap():
+        stored, version = desk.items.get_versioned(item["id"])
+        a, b = stored["decision"]["options"]
+        options = [{**a, "id": b["id"]}, {**b, "id": a["id"]}]
+        desk.items.put(item["id"], {**stored, "decision": {**stored["decision"], "options": options}}, if_match=version)
+
+    swap()
+    out = attempt(desk, item["id"], by="session:a", now=NOW)
+    assert not out["ok"] and "changed since the gate routed it" in out["reason"]
+    swap()
+    assert attempt(desk, item["id"], by="session:a", now=NOW)["action"]["action"] == "open_pr"
+
+
+def test_one_answer_hands_out_one_action(desk):
+    item = _submit(desk, None, state="input-required", decision=_options("open_pr", "open_branch"))["item"]  # no gate: no digest
+    respond(desk, _answer(item, args={"option": "o0"}), machine="m1", now=NOW)
+    assert attempt(desk, item["id"], by="session:a", now=NOW)["ok"]
+    stored, version = desk.items.get_versioned(item["id"])
+    stored["decision"]["options"].reverse()
+    for option, given in zip(stored["decision"]["options"], ("o0", "o1")):
+        option["id"] = given
+    desk.items.put(item["id"], stored, if_match=version)
+    assert not attempt(desk, item["id"], by="session:a", now=NOW)["ok"]
+
+
+def test_an_unrouted_item_with_only_its_options_actions_needs_a_choice_too(desk):
+    item = _submit(desk, None, state="input-required", decision=_options("open_pr"))["item"]
+    [event] = respond(desk, _answer(item), machine="m1", now=NOW)["events"]
+    assert event["data"]["reason"] == "not_allowed" and "option chosen" in event["data"]["detail"]
+
+
+def test_the_tools_surface_gives_the_option_chosen(desk):
+    item = _submit(desk, "open_pr", gate=Gate(), decision={"question": "?", "options": ["now", "tonight"]})["item"]
+    respond(desk, _answer(item, args={"option": "tonight"}), machine="m1", now=NOW)
+    out = tools.attempt(item["id"], by="session:a", rootdir=str(desk.rootdir))
+    assert (out["ok"], out["option"]) == (True, "tonight")
 
 
 def test_one_option_that_is_off_keeps_every_choice_from_an_agent(desk):

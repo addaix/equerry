@@ -281,12 +281,13 @@ def gate_check(*, rootdir: str = "") -> dict[str, Any]:
 
 def attempt(item_id: str, *, by: str, rootdir: str = "", machine: str = "") -> dict[str, Any]:
     """Claim an item's action before performing it: ``{ok, reason, action, before}``
-    (``before``: earlier handouts of the same action on this item, to check before acting again). Perform
+    (and ``option``, the id of the option the principal chose, when one was named; ``before``: earlier handouts of the same action on this item, to check before acting again). Perform
     exactly ``action`` and only on ``ok``; the command exits nonzero on a refusal, which
     is logged on the desk. See :func:`equerry.verbs.attempt`."""
     desk, gate = _desk_and_gate(rootdir)  # the desk's gate judges unrouted items and edits
     out = verbs.attempt(desk, item_id, by=by, gate=gate, machine=machine or None)
-    return {"ok": out["ok"], "reason": out["reason"], "action": out["action"], "before": out["before"]}
+    named = {} if out["option"] is None else {"option": out["option"]}
+    return {"ok": out["ok"], "reason": out["reason"], "action": out["action"], **named, "before": out["before"]}
 
 def record_outcome(item_id: str, *, text: str, met: str, by: str, rootdir: str = "", machine: str = "") -> dict[str, Any]:
     """Record what came of a decision against its expectation (``met``: yes, partly, no or unclear), once;
