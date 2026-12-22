@@ -109,15 +109,20 @@ def publication_check(words: list[str], *, repo: str) -> str | None:
 
 
 def _words(value: Any) -> Iterator[str]:
-    """Every string in ``value``, the keys of its mappings too, and its numbers as text; mappings in the order of
-    their keys, so a stored copy reads the same. ``TypeError`` for what JSON cannot hold."""
+    """Every string in ``value``, the keys of its mappings too, and its numbers as text; each list's words joined as
+    well, for a phrase split over them; mappings in the order of their keys, so a stored copy reads the same.
+    ``TypeError`` for what JSON cannot hold."""
     if isinstance(value, Mapping):
-        for key, inner in sorted(value.items(), key=lambda pair: str(pair[0])):
-            yield str(key)
+        if not all(isinstance(key, str) for key in value):
+            raise TypeError("a key that is no string")
+        for key, inner in sorted(value.items(), key=lambda pair: pair[0]):
+            yield key
             yield from _words(inner)
     elif isinstance(value, (list, tuple)):
-        for inner in value:
-            yield from _words(inner)
+        words = [word for inner in value for word in _words(inner)]
+        yield from words
+        if len(words) > 1:
+            yield "\n\n".join(words)
     elif isinstance(value, (str, int, float)):
         if not isinstance(value, bool):
             yield str(value)
@@ -134,9 +139,10 @@ def egress_facts(*, targets: Mapping[str, str], check: Check | None = None, cach
     list of those strings (default :func:`publication_check`).
 
     List only an action whose ``args`` hold all it publishes. The check reads the words it is given, never
-    what they point to: for an action that takes a file, a folder or a link, ``pass`` would speak of the path.
+    what they point to: for an action that takes a file, a folder or a link, ``pass`` would speak of the path. Nor
+    does it know how the action joins them: a phrase split over two arguments may pass.
 
-    >>> facts = egress_facts(targets={"comment": "repo"}, check=lambda words, **kw: "flag" if "secret" in words else "pass")
+    >>> facts = egress_facts(targets={"comment": "repo"}, check=lambda words, **kw: "flag" if "secret" in " ".join(words) else "pass")
     >>> item = {"action_request": {"action": "comment", "args": {"repo": "acme/site", "body": "fixed"}}}
     >>> facts(item)
     {'egress': 'pass'}

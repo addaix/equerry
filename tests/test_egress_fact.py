@@ -71,9 +71,10 @@ def test_the_order_of_the_arguments_changes_nothing():
     assert [words for words, _ in check.calls] == [["a", "x", "b", "y", "repo", "acme/open"]]
 
 
-def test_what_json_cannot_hold_gives_no_fact():
+@pytest.mark.parametrize("odd", [{"hush"}, {("hush",): 1}, b"hush"])
+def test_what_json_cannot_hold_gives_no_fact(odd):
     check = _check()
-    assert egress_facts(targets={"comment": "repo"}, check=check)(_request(tags={"hush"})) == {} and check.calls == []
+    assert egress_facts(targets={"comment": "repo"}, check=check)(_request(odd=odd)) == {} and check.calls == []
 
 
 def test_marks_in_other_arguments_hide_nothing_from_pubcheck(monkeypatch):
@@ -84,6 +85,12 @@ def test_marks_in_other_arguments_hide_nothing_from_pubcheck(monkeypatch):
     facts = egress_facts(targets={"comment": "repo"})
     held = "@alice please look"
     assert facts(_request(held)) == facts(_request(held, a="`", z="`")) == {"egress": "hold"}
+
+
+def test_a_phrase_split_over_a_list_is_read_joined_too():
+    check = _check()
+    egress_facts(targets={"comment": "repo"}, check=check)(_request(lines=["the", "words"]))
+    assert "the\n\nwords" in check.calls[0][0]
 
 
 def test_a_remembered_answer_is_for_the_same_words_and_repository_only():
@@ -179,7 +186,7 @@ def test_the_facts_of_one_action_are_about_one_repository(desk):
 
     (Path(desk[0]) / "gate.json").write_text(json.dumps(
         {"forge_targets": {"comment": "source"}, "egress_targets": {"comment": "repo"}}))
-    with pytest.raises(ConsentError, match="different arguments for comment"):
+    with pytest.raises(ConsentError, match="different arguments for one action"):
         desk_gate(desk[0])
 
 
