@@ -123,19 +123,23 @@ def _plain(value: Any) -> Any:
 def _named(error: str, meta: dict[str, Any]) -> str:
     """A contract error as a card's author reads it: the key, the value written, what is expected."""
     key, sep, why = error.removeprefix("$.").removeprefix("$: ").partition(": ")
-    if sep and key in meta and not isinstance(meta[key], (dict, list)):
-        return f"{key}: {meta[key]!r} {why}{_QUOTE_IT if isinstance(meta[key], bool) else ''}"
-    item = re.fullmatch(r"jurisdiction\[(\d+)\]", key)
-    values = meta.get("jurisdiction")
-    if sep and item and isinstance(values, list) and int(item.group(1)) < len(values):
-        value = values[int(item.group(1))]
-        hint = _QUOTE_IT if isinstance(value, bool) else ""
-        return f"{key}: {value!r} is not `general` or a code of two or three capitals such as EU, FR or US-CA{hint}"
-    return error.removeprefix("$.").removeprefix("$: ")
+    item = re.fullmatch(r"(\w+)\[(\d+)\]", key)
+    name, index = (item.group(1), int(item.group(2))) if item else (key, None)
+    value = meta.get(name)
+    if index is not None and isinstance(value, list) and index < len(value):
+        value = value[index]
+    if not sep or name not in meta or isinstance(value, (dict, list)):
+        return error.removeprefix("$.").removeprefix("$: ")
+    hint = _QUOTE_IT if isinstance(value, bool) else ""
+    if name == "jurisdiction":
+        hint = hint and hint.removesuffix(")") + ', as "NO" for Norway)'
+        if index is not None:
+            why = "is not `general` or a code of two or three capitals such as EU, FR or US-CA"
+    return f"{key}: {value!r} {why}{hint}"
 
 
 #: why a value written as a word arrived as true or false
-_QUOTE_IT = ' (YAML reads a bare yes, no, on, off, true or false as a boolean: quote it, as "NO" for Norway)'
+_QUOTE_IT = " (YAML reads a bare yes, no, on, off, true or false as a boolean: quote it)"
 
 
 def _body_problems(text: str) -> list[str]:
