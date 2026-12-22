@@ -199,6 +199,18 @@ class Events(unittest.TestCase):
         self.assertEqual(self._logged_strength(CORRECTIONS[0]), "strong")
         self.assertEqual(self._logged_strength(WEAK_ONLY[0]), "weak")
 
+    def test_a_prompt_trigger_logs_whether_it_arms_the_stop(self):
+        for prompt, armed in ((CORRECTIONS[0], True), (WEAK_ONLY[0], False)):
+            self._logged_strength(prompt)
+            last = json.loads(self.log.read_text().splitlines()[-1])
+            self.assertIs(last["armed"], armed)
+
+    def test_a_trigger_counts_by_armed_when_the_log_says_it(self):
+        row = {"event": "trigger-prompt"}
+        for fields, counted in (({"strength": "strong", "armed": True}, True), ({"strength": "firm", "armed": False}, False),
+                                ({"strength": "strong"}, True), ({"strength": "weak"}, False), ({}, True)):
+            self.assertIs(fas._resolvable(dict(row, **fields)), counted, fields)
+
     def test_strength_is_judged_on_what_the_human_typed(self):
         quoted = WEAK_ONLY[0] + "\n> " + CORRECTIONS[0] + "\n"  # a strong line only quoted
         self.assertEqual(self._logged_strength(quoted), "weak")

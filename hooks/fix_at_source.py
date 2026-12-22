@@ -58,9 +58,11 @@ only, never prompt text: ``{"v": 1, "ts", "session", "cwd", "event"}``, where ``
 at a stop for the latest resolved trigger). A ``trigger-prompt`` also carries ``strength``:
 ``strong`` (a correction's phrasing, which arms the Stop check when the transcript shows the
 human typed it) or ``weak`` (a standing-instruction phrasing, which only injects the line and
-never arms it); events logged before the field have none. "Corrections written back" is
-read as ``writeback-seen`` over the triggers that can be resolved (fix commits and strong
-prompts). It is an approximation that errs low: one ``Write-back:`` line resolves every
+never arms it), and ``armed``, ``true`` or ``false``: whether a prompt of that strength arms
+the check (not whether this turn will be stopped: see below). Count triggers by it, so that a
+strength added later is read right. Events logged before a field have none. "Corrections
+written back" is read as ``writeback-seen`` over the triggers that can be resolved (fix
+commits and prompts with ``armed`` true). It is an approximation that errs low: one ``Write-back:`` line resolves every
 trigger before it but is logged once, every fix commit is logged, a strong prompt the
 transcript does not show as typed by the human (a slash command's arguments, a scheduled
 turn) or one in a headless session is counted but never stops a turn, and a window can
@@ -89,6 +91,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 LOG_SCHEMA_VERSION = 1
+#: The ``strength`` of a prompt that arms the Stop check; any other only injects the line.
+ARMING_STRENGTH = "strong"
 DIGEST_SCHEMA_VERSION = 1
 SETTINGS_ENV = "FIX_AT_SOURCE_SETTINGS"
 SETTINGS_FILE = "~/.claude/fix-at-source.json"
@@ -679,8 +683,9 @@ def handle(event, *, settings=None, state_dir=STATE_DIR, log_file=None, settle_s
     if name == "UserPromptSubmit":
         typed = _typed_text(event.get("prompt"))
         if is_correction(typed):
-            strength = "strong" if is_correction(typed, strong_only=True) else "weak"
-            log(event, "trigger-prompt", log_file=log_file, fields={"strength": strength})
+            strength = ARMING_STRENGTH if is_correction(typed, strong_only=True) else "weak"
+            log(event, "trigger-prompt", log_file=log_file,
+                fields={"strength": strength, "armed": strength == ARMING_STRENGTH})
             return {"hookSpecificOutput": {"hookEventName": name, "additionalContext": lines["prompt"]}}
     elif name == "PostToolUse" and event.get("tool_name") == "Bash":
         command = (event.get("tool_input") or {}).get("command", "")
@@ -806,9 +811,11 @@ def _events(*, settings):
 
 
 def _resolvable(row):
-    """A trigger a write-back can resolve: a fix commit, or a prompt not rated ``weak``."""
+    """A trigger a write-back can resolve: a fix commit, or a prompt that armed the Stop check
+    (logged before ``armed``: one not rated ``weak``)."""
     return row.get("event") == "trigger-fix-commit" or (
-        row.get("event") == "trigger-prompt" and row.get("strength") != "weak")
+        row.get("event") == "trigger-prompt"
+        and (row["armed"] is True if "armed" in row else row.get("strength") != "weak"))
 
 
 def _local_naive(when):
