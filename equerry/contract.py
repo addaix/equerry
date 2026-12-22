@@ -99,6 +99,8 @@ def _message(error: ValidationError) -> str:
         return f"is not a valid {expected}"
     if rule == "uniqueItems":
         return "has the same item twice"
+    if rule == "minLength":
+        return "is empty" if expected == 1 else f"is shorter than {expected} characters"
     if rule == "minItems":
         return "is empty" if expected == 1 else f"has fewer than {expected} items"
     return f"fails the {rule} rule ({expected!r})"

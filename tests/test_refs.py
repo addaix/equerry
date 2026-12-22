@@ -303,6 +303,8 @@ def test_a_bare_no_for_norway_is_flagged_with_how_to_write_it(tmp_path):
     ("jurisdiction: [EU, EU]", "jurisdiction: has the same item twice"),
     ("jurisdiction: [no, off]", "jurisdiction: has the same item twice"),
     ("jurisdiction: []", "jurisdiction: is empty"),
+    ("jurisdiction: [[no]]", "jurisdiction[0]: [False] is not `general` or a code of two or three capitals such as EU, FR or US-CA"),
+    ('title: ""', "title: '' is empty"),
     ("authors: [no, Smith]", "authors[0]: False is not of type 'string' (YAML reads a bare yes, no, on, off, true or false as a boolean: quote it)"),
     ("authors: [Smith, 7]", "authors[1]: 7 is not of type 'string'"),
     ("title: yes", "title: True is not of type 'string' (YAML reads a bare yes, no, on, off, true or false as a boolean: quote it)"),

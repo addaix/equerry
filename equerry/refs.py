@@ -128,18 +128,18 @@ def _named(error: str, meta: dict[str, Any]) -> str:
     value = meta.get(name)
     if index is not None and isinstance(value, list) and index < len(value):
         value = value[index]
-    if not sep or name not in meta or isinstance(value, (dict, list)):
+    code = name == "jurisdiction" and index is not None
+    if not sep or name not in meta or (isinstance(value, (dict, list)) and not code):
         return error.removeprefix("$.").removeprefix("$: ")
-    hint = _QUOTE_IT if isinstance(value, bool) else ""
-    if name == "jurisdiction":
-        hint = hint and hint.removesuffix(")") + ', as "NO" for Norway)'
-        if index is not None:
-            why = "is not `general` or a code of two or three capitals such as EU, FR or US-CA"
-    return f"{key}: {value!r} {why}{hint}"
+    if code:
+        why = "is not `general` or a code of two or three capitals such as EU, FR or US-CA"
+    example = ', as "NO" for Norway' if name == "jurisdiction" else ""
+    return f"{key}: {value!r} {why}{_quote_it(example) if isinstance(value, bool) else ''}"
 
 
-#: why a value written as a word arrived as true or false
-_QUOTE_IT = " (YAML reads a bare yes, no, on, off, true or false as a boolean: quote it)"
+def _quote_it(example: str = "") -> str:
+    """Why a value written as a word arrived as true or false."""
+    return f" (YAML reads a bare yes, no, on, off, true or false as a boolean: quote it{example})"
 
 
 def _body_problems(text: str) -> list[str]:
