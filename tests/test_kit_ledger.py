@@ -1,6 +1,9 @@
 """The kit's ledger stays under its cap: the last entries, of the last days."""
 
+import contextlib
 import json
+import subprocess
+import sys
 import time
 
 import pytest
@@ -33,6 +36,38 @@ def test_the_ledger_drops_what_is_too_old_and_keeps_the_newest(lay):
                                + _row(3, days_ago=st.LEDGER_DAYS - 1) + _row(4))
     st.log(lay, "verified")
     assert [r.get("n", r["action"]) for r in st.read_ledger(lay)] == [3, 4, "verified"]
+
+
+def test_one_line_with_a_wrong_clock_drops_nothing_after_it(lay):
+    lay.ledger_file.write_text(_row(1) + _row(2) + _row(3, days_ago=20_000) + "[" * 200_000 + "\n" + _row(4))
+    st.log(lay, "verified")
+    assert len(lay.ledger_file.read_text().splitlines()) == 6
+
+
+def test_without_a_lock_the_ledger_is_only_appended_to(lay, monkeypatch):
+    monkeypatch.setattr(st, "LEDGER_ENTRIES", 2)
+    monkeypatch.setattr(st, "file_lock", lambda path: contextlib.nullcontext(False))
+    for n in range(4):
+        st.log(lay, "verified", generation=n)
+    assert len(st.read_ledger(lay)) == 4
+
+
+WRITER = """
+import sys
+from equerry.kit import state as st
+st.LEDGER_ENTRIES = 100
+for n in range(25):
+    st.log(st.layout(sys.argv[1]), "verified", by=sys.argv[2], n=n)
+"""
+
+
+def test_writers_at_the_cap_lose_no_line_of_each_other(lay):
+    lay.ledger_file.write_text("".join(_row(n) for n in range(100)))
+    runs = [subprocess.Popen([sys.executable, "-c", WRITER, str(lay.home), str(w)]) for w in range(4)]
+    assert [run.wait() for run in runs] == [0] * 4
+    rows = st.read_ledger(lay)
+    assert len(rows) == 100
+    assert {(r["by"], r["n"]) for r in rows} == {(str(w), n) for w in range(4) for n in range(25)}
 
 
 def test_a_ledger_within_the_cap_is_only_appended_to(lay, monkeypatch):

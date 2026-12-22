@@ -173,9 +173,11 @@ def log(lay: Layout, action: str, **detail) -> dict:
     clean = {k: (home_relative(lay, v) if isinstance(v, Path) else v) for k, v in detail.items()}
     line = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "action": action, **clean}
     lay.data_dir.mkdir(parents=True, exist_ok=True)
-    with file_lock(lay.ledger_file):
+    with file_lock(lay.ledger_file) as held:
         with open(lay.ledger_file, "a", encoding="utf-8") as handle:
             handle.write(json.dumps(line, sort_keys=True) + "\n")
+        if not held:  # where nothing can be locked, a rewrite could lose another writer's line
+            return line
         with contextlib.suppress(OSError):  # the line is written; the next one trims
             rows = lay.ledger_file.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)
             kept = _within_cap(rows, now=time.time())
@@ -188,17 +190,17 @@ def _written_at(row: str) -> float | None:
     """When a ledger line was written (seconds), or ``None`` when it does not say."""
     try:
         return datetime.strptime(json.loads(row)["ts"], "%Y-%m-%dT%H:%M:%S%z").timestamp()
-    except (ValueError, KeyError, TypeError):
+    except (ValueError, KeyError, TypeError, RecursionError):
         return None
 
 
 def _within_cap(rows: list[str], *, now: float) -> list[str]:
-    """The last lines of the ledger that are within its cap; the newest always stays, and a line
-    without a readable time goes with the next one that has it."""
+    """The last lines of the ledger that are within its cap: from the first one of the last days
+    on, whatever a wrong clock wrote after it. The newest always stays."""
     rows = rows[-LEDGER_ENTRIES:]
     since = now - LEDGER_DAYS * ONE_DAY_S
-    old = [i for i, row in enumerate(rows[:-1]) if (at := _written_at(row)) is not None and at < since]
-    return rows[old[-1] + 1:] if old else rows
+    recent = (i for i, row in enumerate(rows) if (at := _written_at(row)) is not None and at >= since)
+    return rows[next(recent, len(rows) - 1):]
 
 
 def read_ledger(lay: Layout) -> list[dict]:
