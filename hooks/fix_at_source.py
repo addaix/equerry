@@ -920,10 +920,14 @@ def _say(message):
     sys.stderr.write(f"retire: {message}\n")
 
 
-def _git(path, *args, run, errors="replace"):
+def _git(path, *args, run, errors="replace", bytewise=False):
     """``git -C path args`` with no inherited ``GIT_*`` setting, so ``path`` alone says which repository; its
-    output read as UTF-8, a byte that is not (a commit message in latin-1) replaced rather than fatal."""
+    output read as UTF-8, a byte that is not (a commit message in latin-1) replaced rather than fatal.
+    ``bytewise``: in the C locale, so a ``--grep`` matches bytes: macOS's regex, which Apple's Git uses, matches
+    nothing in a message that is not valid UTF-8 under a UTF-8 locale (an illegal byte sequence, #142)."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    if bytewise:
+        env["LC_ALL"] = "C"
     return run(["git", "-C", path, *args], capture_output=True, text=True, encoding="utf-8", errors=errors,
                env=env)
 
@@ -953,7 +957,7 @@ def origin_commits(*, repos, run=subprocess.run, say=None):
         if branch is None:
             continue
         r = _git(path, "log", branch, "-z", "--no-merges", "--no-show-signature", "--basic-regexp", "--grep", "^Origin:",
-                 "--format=%H%n%cI%n%B", run=run)
+                 "--format=%H%n%cI%n%B", run=run, bytewise=True)
         if r.returncode != 0:
             raise RuntimeError(f"git log in {given}: " + ((r.stderr or "").strip() or "failed"))
         remote = _git(path, "remote", "get-url", "origin", run=run)
