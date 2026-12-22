@@ -595,13 +595,13 @@ def _consent_decided(item: Mapping[str, Any], inv: Mapping[str, Any]) -> tuple[b
     if verdict.get("setting") == "off":
         return True, f"{item.get('action_class', 'its class')} is off: no agent performs it"
     if consent_actions(item) and not options_bound(verdict, item):  # an option's action changed without the gate
-        return True, "an option's action changed since the gate routed it: route it again"
+        return True, "an option's action changed since the gate routed it: its raiser submits it again as a new revision"
     if item.get("action_request") is None:  # resubmitted with an ask only: nothing to perform (#63)
         if not consent_actions(item) or _option_named(inv) is not None:  # a wrong name is refused by _refusal
             return True, None
         return True, "only its options name actions: accept with the option chosen (args.option), or answer with respond"
     if not consent_bound(verdict, item.get("action_request")):
-        return True, "the action changed since the gate routed it: route it again"
+        return True, "the action changed since the gate routed it: its raiser submits it again as a new revision"
     return not (inv["verb"] == "edit" and inv.get("args")), None
 
 
@@ -1042,15 +1042,15 @@ def _claims_of(desk: Desk, item_id: str) -> Iterator[dict[str, Any]]:
         try:
             claim = store[key]
         except (KeyError, ValueError, OSError):
-            continue
-        if isinstance(claim, dict):
-            yield claim
+            claim = None
+        yield claim if isinstance(claim, dict) else {}
 
 
 def _claimed(desk: Desk, claim: Mapping[str, Any]) -> bool:
     """Whether the principal's answer behind ``claim`` has handed out an action already, this one or another
-    (an item changed by hand since must not make one answer start two things)."""
-    return any(other.get("answer") == claim["answer"] for other in _claims_of(desk, claim["item"]))
+    (an item changed by hand since must not make one answer start two things). A claim that cannot be read
+    counts: it may be this answer's."""
+    return any(not other or other.get("answer") == claim["answer"] for other in _claims_of(desk, claim["item"]))
 
 
 def _handed_out_before(desk: Desk, claim: Mapping[str, Any]) -> list[dict[str, Any]]:
@@ -1107,6 +1107,10 @@ def attempt(desk: Desk, item_id: str, *, by: str, gate: GateArg = FROM_DESK, mac
             refusal = act_refusal(item, gate=gate)
             if refusal is None and answered is None:
                 refusal = ("not_allowed", "the principal's answer cannot be read")
+            if refusal is None and (problem := _option_problem(answered, item)):
+                refusal = ("not_allowed", problem)
+            if refusal is None and _applied(desk, answered["idempotency_key"]).get("refused"):
+                refusal = ("not_allowed", "the principal's answer was refused")
             if refusal is None:
                 action, refusal = _handed_action(answered, item, gate)
         if refusal is None:

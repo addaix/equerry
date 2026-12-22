@@ -554,3 +554,39 @@ def test_an_item_left_with_only_its_options_actions_cannot_be_accepted(desk):
     for verb in ("accept", "edit"):
         [event] = respond(desk, _answer(item, verb), machine="m1", now=NOW)["events"]
         assert event["data"]["reason"] == "off_by_consent" and "respond" in event["data"]["detail"]
+
+
+@pytest.mark.parametrize("args", [{"Option": "o0"}, {"option": None}])
+def test_an_answer_an_older_writer_applied_is_checked_before_the_handout(desk, args):
+    item = _submit(desk, "open_pr", state="input-required", decision=_options("open_branch"))["item"]
+    respond(desk, _answer(item, args={"option": "o0"}), machine="m1", now=NOW)
+    stored, version = desk.items.get_versioned(item["id"])
+    answer = desk.responses[stored["last_response"]["key"]]
+    desk.responses["old"] = {**answer, "idempotency_key": "old", "args": args}
+    desk.items.put(item["id"], {**stored, "last_response": {**stored["last_response"], "key": "old"}}, if_match=version)
+    out = attempt(desk, item["id"], by="session:a", now=NOW)
+    assert not out["ok"], out
+
+
+def test_an_answer_that_was_refused_hands_out_nothing(desk):
+    item = _submit(desk, None, state="input-required", decision=_options("open_pr", "open_branch"))["item"]
+    respond(desk, _answer(item, args={"option": "o0"}), machine="m1", now=NOW)
+    late = respond(desk, _answer(item, args={"option": "o1"}), machine="m1", now=NOW)
+    assert "refused" in _types(late["events"])
+    stored, version = desk.items.get_versioned(item["id"])
+    changed = {**stored, "last_response": {**stored["last_response"], "key": late["key"]}}
+    desk.items.put(item["id"], changed, if_match=version)
+    assert not attempt(desk, item["id"], by="session:a", now=NOW)["ok"]
+
+
+def test_a_claim_that_cannot_be_read_counts_as_this_answers(desk):
+    item = _submit(desk, None, state="input-required", decision=_options("open_pr"))["item"]
+    respond(desk, _answer(item, args={"option": "o0"}), machine="m1", now=NOW)
+    assert attempt(desk, item["id"], by="session:a", now=NOW)["ok"]
+    for claim in (desk.rootdir / "claims").rglob("*"):
+        if claim.is_file():
+            claim.write_text("{")
+    stored, version = desk.items.get_versioned(item["id"])
+    stored["decision"]["options"][0]["action_request"]["args"] = {"other": 1}
+    desk.items.put(item["id"], stored, if_match=version)
+    assert not attempt(desk, item["id"], by="session:a", now=NOW)["ok"]
