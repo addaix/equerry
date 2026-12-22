@@ -1008,8 +1008,9 @@ def _recorded_answer(desk: Desk, item: Mapping[str, Any]) -> dict[str, Any] | No
     except (KeyError, ValueError, OSError, TypeError):
         return None
     same = isinstance(answer, dict) and all(
-        answer.get(k) == v for k, v in (("item", item.get("id")), ("verb", last.get("type")), ("revision", last.get("revision"))))
-    return answer if same else None
+        answer.get(k) == v for k, v in (("item", item.get("id")), ("verb", last.get("type")), ("revision", last.get("revision")),
+                                        ("idempotency_key", last.get("key"))))
+    return answer if same and isinstance(answer.get("args") or {}, Mapping) else None
 
 
 def _as_answered(item: Mapping[str, Any], answer: Mapping[str, Any]) -> dict[str, Any]:
@@ -1119,12 +1120,15 @@ def attempt(desk: Desk, item_id: str, *, by: str, gate: GateArg = FROM_DESK, mac
             key = f"{item['id']}#" + hashlib.sha256(json.dumps([bound_to, answer], sort_keys=True).encode("utf-8")).hexdigest()[:32]
             claim = {"item": item["id"], "revision": item["revision"], "answer": answer, "by": by, "machine": here,
                      "at": now, **bound_to}
+            broken = any(not other for other in _claims_of(desk, claim["item"]))
             try:
                 created = not _claimed(desk, claim) and CreateOnceFiles(desk.rootdir / CLAIMS).add(key, claim)
             except (KeyConflict, OSError, ValueError):  # a conflict, or something odd at the claim's path: never twice
                 created = False
             if not created:  # whoever asks: this action, for this answer of the principal's, went out once
-                refusal = ("not_allowed", "this action was already handed out for the principal's answer")
+                refusal = ("not_allowed", f"a claim of this item in {CLAIMS}/ cannot be read, so it may have been handed out: check what it "
+                           "started, then mend or remove that file" if broken else
+                           "this action was already handed out for the principal's answer")
         if refusal is None:
             return {"ok": True, "reason": "", "action": action, "option": item["last_response"].get("option"), "before": _handed_out_before(desk, claim), "events": []}
     reason, detail = refusal

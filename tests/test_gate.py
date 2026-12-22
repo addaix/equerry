@@ -589,4 +589,15 @@ def test_a_claim_that_cannot_be_read_counts_as_this_answers(desk):
     stored, version = desk.items.get_versioned(item["id"])
     stored["decision"]["options"][0]["action_request"]["args"] = {"other": 1}
     desk.items.put(item["id"], stored, if_match=version)
+    out = attempt(desk, item["id"], by="session:a", now=NOW)
+    assert not out["ok"] and "cannot be read" in out["reason"] + str(out)
+
+
+@pytest.mark.parametrize("change", [{"idempotency_key": None}, {"args": ["o0"]}, {"idempotency_key": "another"}])
+def test_an_answer_that_is_not_the_one_its_key_names_is_refused(desk, change):
+    item = _submit(desk, None, state="input-required", decision=_options("open_pr"))["item"]
+    respond(desk, _answer(item, args={"option": "o0"}), machine="m1", now=NOW)
+    stored, version = desk.items.get_versioned(item["id"])
+    desk.responses["copy"] = {**desk.responses[stored["last_response"]["key"]], "idempotency_key": "copy", **change}
+    desk.items.put(item["id"], {**stored, "last_response": {**stored["last_response"], "key": "copy"}}, if_match=version)
     assert not attempt(desk, item["id"], by="session:a", now=NOW)["ok"]
