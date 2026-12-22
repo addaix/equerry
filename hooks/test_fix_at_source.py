@@ -20,15 +20,27 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import fix_at_source as fas  # noqa: E402
 
-# Every temporary folder these tests make (git repositories, logs, settings) goes under one folder
-# per run, removed when the run ends: left in /tmp they pile up, about 50 per run.
-_RUN_TMP = tempfile.mkdtemp(prefix="fix-at-source-tests-")
-tempfile.tempdir = _RUN_TMP
+_RUN_TMP_PREFIX = "fix-at-source-tests-"
+_LEFT_BEHIND_S = 24 * 3600  # a run lasts a minute or two
 
 
-def tearDownModule():
-    tempfile.tempdir = None
-    shutil.rmtree(_RUN_TMP, ignore_errors=True)
+def setUpModule():
+    """Put every temporary folder these tests make (git repositories, logs, settings) under one
+    folder per run, removed when the run ends: left in /tmp they pile up, about 14,000 files a
+    run. Made here and not at import, so collecting the module without running it makes none; a
+    killed run cannot remove its own, so the next run removes those a day old."""
+    unittest.addModuleCleanup(setattr, tempfile, "tempdir", tempfile.tempdir)
+    parent = Path(tempfile.gettempdir())
+    for old in parent.glob(_RUN_TMP_PREFIX + "*"):
+        try:
+            if not old.is_symlink() and time.time() - old.stat().st_mtime > _LEFT_BEHIND_S:
+                shutil.rmtree(old, ignore_errors=True)
+        except OSError:  # another run removed it first
+            pass
+    run_tmp = tempfile.mkdtemp(prefix=_RUN_TMP_PREFIX)
+    unittest.addModuleCleanup(shutil.rmtree, run_tmp, ignore_errors=True)
+    tempfile.tempdir = run_tmp
+
 
 CORRECTIONS = [
     "Remember to solve the problem and also find out what the origin of it was",
@@ -1361,6 +1373,24 @@ class RetireLeftovers(unittest.TestCase):
         self.assertEqual(fas.invalid_settings(f), ["digest", "event_log", "skill"])
         f.write_text(json.dumps({"digest": "a\u0000b"}))
         self.assertEqual(fas.invalid_settings(f), ["digest"])
+
+    def test_a_run_leaves_no_folder_behind(self):
+        """Collected but not run: no folder is made. Run: its own is gone, a day-old one of a
+        killed run too, and a recent one (another run's) stays."""
+        parent = Path(tempfile.mkdtemp())
+        left = lambda: sorted(p.name for p in parent.glob(_RUN_TMP_PREFIX + "*"))
+        script = str(Path(__file__).resolve())
+        env = {**os.environ, "TMPDIR": str(parent), "TEMP": str(parent), "TMP": str(parent)}
+        only_import = "import runpy, sys; runpy.run_path(sys.argv[1])"
+        subprocess.run([sys.executable, "-c", only_import, script], env=env, check=True)
+        self.assertEqual(left(), [])
+        for name, age in (("killed", 2 * _LEFT_BEHIND_S), ("running", 60)):
+            folder = parent / (_RUN_TMP_PREFIX + name)
+            (folder / "repo").mkdir(parents=True)
+            os.utime(folder, (time.time() - age,) * 2)
+        one_test = [sys.executable, script, f"{type(self).__name__}.test_no_host_means_no_ssh_g"]
+        subprocess.run(one_test, env=env, check=True, capture_output=True)
+        self.assertEqual(left(), [_RUN_TMP_PREFIX + "running"])
 
     def test_no_host_means_no_ssh_g(self):
         asked, said = self.resolve("ssh://u@x@/o/r")
