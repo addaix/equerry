@@ -20,9 +20,9 @@ def _request(body="fixed", repo="acme/open", action="comment", **more):
 def _check(decision="pass"):
     """A check that decides ``decision``, or holds what has the word ``hush``; with its calls."""
 
-    def check(text, *, repo):
-        check.calls.append((text, repo))
-        return "flag" if "hush" in text else decision
+    def check(words, *, repo):
+        check.calls.append((words, repo))
+        return "flag" if "hush" in words else decision
 
     check.calls = []
     return check
@@ -56,10 +56,34 @@ def test_a_number_is_checked_as_text():
 
 @pytest.mark.parametrize("item", [
     {}, {"action_request": "comment"}, _request(action="release"), _request(repo="not a repo"), _request(repo=None),
+    _request(repo="acme/.."), _request(repo="-b/x"),
     {"action_request": {"action": "comment", "args": None}}])
 def test_an_action_without_a_target_is_never_checked(item):
     check = _check()
     assert egress_facts(targets={"comment": "repo"}, check=check)(item) == {} and check.calls == []
+
+
+def test_the_order_of_the_arguments_changes_nothing():
+    check = _check()
+    facts = egress_facts(targets={"comment": "repo"}, check=check, cache_s=10)
+    facts({"action_request": {"action": "comment", "args": {"repo": "acme/open", "a": "x", "b": "y"}}})
+    facts({"action_request": {"action": "comment", "args": {"b": "y", "a": "x", "repo": "acme/open"}}})
+    assert [words for words, _ in check.calls] == [["a", "x", "b", "y", "repo", "acme/open"]]
+
+
+def test_what_json_cannot_hold_gives_no_fact():
+    check = _check()
+    assert egress_facts(targets={"comment": "repo"}, check=check)(_request(tags={"hush"})) == {} and check.calls == []
+
+
+def test_marks_in_other_arguments_hide_nothing_from_pubcheck(monkeypatch):
+    pubcheck = pytest.importorskip("pubcheck")
+    monkeypatch.setitem(sys.modules, "pubcheck", types.SimpleNamespace(
+        check=lambda text, **kw: pubcheck.check(text, **{**kw, "public": True, "unattended": False, "log": False,
+                                                  "detectors": [pubcheck.detectors.mention]})))
+    facts = egress_facts(targets={"comment": "repo"})
+    held = "@alice please look"
+    assert facts(_request(held)) == facts(_request(held, a="`", z="`")) == {"egress": "hold"}
 
 
 def test_a_remembered_answer_is_for_the_same_words_and_repository_only():
@@ -91,10 +115,11 @@ def test_the_default_check_is_pubcheck_unattended_and_none_without_it(monkeypatc
         return types.SimpleNamespace(decision="flag")
 
     monkeypatch.setitem(sys.modules, "pubcheck", types.SimpleNamespace(check=check))
-    assert publication_check("words", repo="acme/open") == "flag"
-    assert seen["unattended"] is True and (seen["text"], seen["repo"]) == ("words", "acme/open")
+    assert publication_check(["some", "words"], repo="acme/open") == "flag"
+    assert seen["more"] == ["some", "words"]
+    assert seen["unattended"] is True and (seen["text"], seen["repo"]) == ("some\n\nwords", "acme/open")
     monkeypatch.setitem(sys.modules, "pubcheck", None)
-    assert publication_check("words", repo="acme/open") is None
+    assert publication_check(["words"], repo="acme/open") is None
 
 
 # --- the desk's own gate ---------------------------------------------------------------------------------------------
@@ -147,6 +172,15 @@ def test_the_words_are_checked_once_and_before_the_writer_lock(desk, monkeypatch
     monkeypatch.setattr(verbs, "_writer", watching)
     _submit(rootdir, "a", "fixed")
     assert order[0] == 1 and len(check.calls) == 1
+
+
+def test_the_facts_of_one_action_are_about_one_repository(desk):
+    from pathlib import Path
+
+    (Path(desk[0]) / "gate.json").write_text(json.dumps(
+        {"forge_targets": {"comment": "source"}, "egress_targets": {"comment": "repo"}}))
+    with pytest.raises(ConsentError, match="different arguments for comment"):
+        desk_gate(desk[0])
 
 
 @pytest.mark.parametrize("value", [["comment"], {"comment": ""}, {}, "repo"])

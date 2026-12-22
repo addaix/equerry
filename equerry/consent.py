@@ -1520,10 +1520,13 @@ def _facts_of(data: Mapping[str, Any]) -> Any:
     the action's arguments for that repository (:func:`equerry.facts.egress_facts`)."""
     from equerry.facts import DFLT_DESK_CACHE_S, all_facts, egress_facts, forge_facts
 
-    seams = [make(targets=_targets_of(data[key], key), cache_s=DFLT_DESK_CACHE_S)
-             for key, make in (("forge_targets", forge_facts), ("egress_targets", egress_facts))
-             if data.get(key) is not None]
-    return all_facts(*seams) if seams else None
+    targets = {key: _targets_of(data[key], key) for key in ("forge_targets", "egress_targets") if data.get(key) is not None}
+    forge, egress = targets.get("forge_targets", {}), targets.get("egress_targets", {})
+    if split := sorted(action for action in forge.keys() & egress.keys() if forge[action] != egress[action]):
+        raise GateError(f"{GATE_FILE}: forge_targets and egress_targets name different arguments for {', '.join(split)}; "
+                        "the facts of one action are about one repository")
+    make = {"forge_targets": forge_facts, "egress_targets": egress_facts}
+    return all_facts(*(make[key](targets=of, cache_s=DFLT_DESK_CACHE_S) for key, of in targets.items())) if targets else None
 
 
 def _targets_of(targets: Any, key: str) -> dict[str, str]:
