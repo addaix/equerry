@@ -48,7 +48,7 @@ def setUpModule():
 
 def tearDownModule():
     """unittest runs a module's cleanups by itself, pytest does not (and again is harmless)."""
-    unittest.doModuleCleanups()
+    unittest.case.doModuleCleanups()  # exported by unittest itself only from 3.11 on
 
 
 CORRECTIONS = [
@@ -1390,6 +1390,7 @@ class RetireLeftovers(unittest.TestCase):
         left = lambda: sorted(p.name for p in parent.glob(_RUN_TMP_PREFIX + "*"))
         script = str(Path(__file__).resolve())
         env = {**os.environ, "TMPDIR": str(parent), "TEMP": str(parent), "TMP": str(parent)}
+        env.pop("PYTEST_ADDOPTS", None)  # with a --basetemp in it, the inner run would wipe the outer's
         only_import = "import runpy, sys; runpy.run_path(sys.argv[1])"
         subprocess.run([sys.executable, "-c", only_import, script], env=env, check=True)
         self.assertEqual(left(), [])

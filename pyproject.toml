@@ -65,6 +65,8 @@ ignore = ["E501"]
 [tool.pytest.ini_options]
 testpaths = ["tests", "equerry", "hooks"]
 addopts = "--doctest-modules"
+# a passing test's folder goes at once; by default pytest keeps those of the last three runs
+tmp_path_retention_policy = "failed"
 doctest_optionflags = ["NORMALIZE_WHITESPACE", "ELLIPSIS"]
 
 [tool.wads.ci]
