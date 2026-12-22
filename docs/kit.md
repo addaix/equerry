@@ -32,7 +32,7 @@ The conffile rule: a region is replaced only if it still matches the hash of wha
     bin/update                           the bootstrap (stdlib only)
     sources/equerry/generations/N/       skills/, hooks/, claude-md/, kit_code/, release.json, pending/
     sources/equerry/current, last-good   links to generations
-    state.json, ledger.jsonl             what is true of this machine; one line per action, no file contents
+    state.json, ledger.jsonl             what is true of this machine; one line per action (the last 1000, of the last year), no file contents
     trash/                               what pruning and accepting move aside; nothing is deleted
 ```
 

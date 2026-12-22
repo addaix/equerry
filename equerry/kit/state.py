@@ -1,4 +1,4 @@
-"""Where the kit keeps things, and its two records: ``state.json`` and the append-only ledger.
+"""Where the kit keeps things, and its two records: ``state.json`` and the ledger.
 
 Everything is derived from one ``home`` root (default ``Path.home()``), so a test points the
 whole kit at a temporary folder. Layout under ``home``::
@@ -9,7 +9,8 @@ whole kit at a temporary folder. Layout under ``home``::
         sources/<source>/generations/N/       tool-owned files of release N
         sources/<source>/current, last-good   links to generations
         state.json                            what is true of this machine
-        ledger.jsonl                          one line per action; home-relative paths only
+        ledger.jsonl                          one line per action; home-relative paths only; the last
+                                              LEDGER_ENTRIES lines of the last LEDGER_DAYS days
         trash/                                what pruning and accepting move aside; never deleted
 
 The ledger never holds file contents or excerpts of a person's edits.
@@ -17,11 +18,13 @@ The ledger never holds file contents or excerpts of a person's edits.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
 import time
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
 from ._atomic import atomic_write, file_lock
@@ -32,6 +35,9 @@ DATA_REL = ".local/share/equerry-kit"
 STATE_SCHEMA = 1
 KEEP_GENERATIONS = 3
 ONE_DAY_S = 24 * 3600
+#: What the ledger keeps: a line goes when it is beyond either.
+LEDGER_ENTRIES = 1000
+LEDGER_DAYS = 365
 SAFE_TEXT_LIMIT = 80
 NOTICE_LIMIT = 400
 _UNSAFE_TEXT = re.compile(r"[^A-Za-z0-9 ._:+()/@=-]")
@@ -161,14 +167,38 @@ def edit_state(lay: Layout, change) -> dict:
 # --- ledger -----------------------------------------------------------------------------------
 
 def log(lay: Layout, action: str, **detail) -> dict:
-    """Append one ledger line ``{ts, action, ...detail}``; paths in ``detail`` become home-relative."""
+    """Append one ledger line ``{ts, action, ...detail}``; paths in ``detail`` become home-relative.
+    When that takes the ledger over its cap (:data:`LEDGER_ENTRIES`, :data:`LEDGER_DAYS`), it is
+    rewritten atomically without the oldest lines."""
     clean = {k: (home_relative(lay, v) if isinstance(v, Path) else v) for k, v in detail.items()}
     line = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "action": action, **clean}
     lay.data_dir.mkdir(parents=True, exist_ok=True)
     with file_lock(lay.ledger_file):
         with open(lay.ledger_file, "a", encoding="utf-8") as handle:
             handle.write(json.dumps(line, sort_keys=True) + "\n")
+        with contextlib.suppress(OSError):  # the line is written; the next one trims
+            rows = lay.ledger_file.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)
+            kept = _within_cap(rows, now=time.time())
+            if len(kept) < len(rows):
+                atomic_write(lay.ledger_file, "".join(kept).encode())
     return line
+
+
+def _written_at(row: str) -> float | None:
+    """When a ledger line was written (seconds), or ``None`` when it does not say."""
+    try:
+        return datetime.strptime(json.loads(row)["ts"], "%Y-%m-%dT%H:%M:%S%z").timestamp()
+    except (ValueError, KeyError, TypeError):
+        return None
+
+
+def _within_cap(rows: list[str], *, now: float) -> list[str]:
+    """The last lines of the ledger that are within its cap; the newest always stays, and a line
+    without a readable time goes with the next one that has it."""
+    rows = rows[-LEDGER_ENTRIES:]
+    since = now - LEDGER_DAYS * ONE_DAY_S
+    old = [i for i, row in enumerate(rows[:-1]) if (at := _written_at(row)) is not None and at < since]
+    return rows[old[-1] + 1:] if old else rows
 
 
 def read_ledger(lay: Layout) -> list[dict]:
