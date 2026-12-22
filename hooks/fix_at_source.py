@@ -58,10 +58,11 @@ only, never prompt text: ``{"v": 1, "ts", "session", "cwd", "event"}``, where ``
 at a stop for the latest resolved trigger). A ``trigger-prompt`` also carries ``strength``:
 ``strong`` (a correction's phrasing, which arms the Stop check when the transcript shows the
 human typed it) or ``weak`` (a standing-instruction phrasing, which only injects the line and
-never arms it), and ``armed``, that same answer as ``true`` or ``false``: count triggers by
-it, so that a strength added later is read right. Events logged before a field have none.
-"Corrections written back" is read as ``writeback-seen`` over the triggers that can be resolved (fix commits and strong
-prompts). It is an approximation that errs low: one ``Write-back:`` line resolves every
+never arms it), and ``armed``, ``true`` or ``false``: whether a prompt of that strength arms
+the check (not whether this turn will be stopped: see below). Count triggers by it, so that a
+strength added later is read right. Events logged before a field have none. "Corrections
+written back" is read as ``writeback-seen`` over the triggers that can be resolved (fix
+commits and prompts with ``armed`` true). It is an approximation that errs low: one ``Write-back:`` line resolves every
 trigger before it but is logged once, every fix commit is logged, a strong prompt the
 transcript does not show as typed by the human (a slash command's arguments, a scheduled
 turn) or one in a headless session is counted but never stops a turn, and a window can
