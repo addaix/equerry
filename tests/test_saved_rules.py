@@ -6,7 +6,7 @@ import pytest
 import yaml
 
 from equerry import consent, tools
-from equerry.saved_rules import MATCHED_FACTS, NOT_DRAFTED, TARGET_FACTS, draft_rule
+from equerry.saved_rules import NOT_DRAFTED, TARGET_FACTS, draft_rule
 
 FACTS = {"owner": "Acme", "repo": "Acme/Docs", "visibility": "public"}
 DAY = date(2026, 1, 10)
@@ -26,7 +26,7 @@ def test_the_yaml_pasted_into_a_file_gives_what_the_draft_says(tmp_path):
     assert yaml.safe_load(draft["yaml"])[0]["review_by"] == date(2026, 4, 10)
 
 
-@pytest.mark.parametrize("other", [{"repo": "acme/other"}, {"visibility": "private"}, {"owner": "else"}, {"repo": None}])
+@pytest.mark.parametrize("other", [{"repo": "acme/other"}, {"visibility": "private"}, {"repo": None}])
 def test_the_rule_holds_for_no_other_target(tmp_path, other):
     table = _file(tmp_path, draft_rule("release", facts=FACTS)["yaml"])
     facts = {k: v for k, v in {**FACTS, **other}.items() if v is not None}
@@ -39,10 +39,10 @@ def test_the_draft_says_that_it_covers_the_whole_class_on_the_target():
     assert draft["covers"].startswith("every publish action where ") and "not only release" in draft["covers"]
 
 
-@pytest.mark.parametrize("facts", [None, {}, {"owner": "acme"}, {"visibility": "public"}, {"repo": ""}, {"repo": 7}])
+@pytest.mark.parametrize("facts", [None, {}, {"owner": "acme"}, {"visibility": "public"}, {"repo": ""}, {"repo": " \u200b"}, {"repo": 7}])
 def test_without_a_fact_that_names_the_target_there_is_no_draft(facts):
     with pytest.raises(consent.ConsentError, match="names the target"):
-        draft_rule("release", {"repo": "acme/docs"}, facts=facts)
+        draft_rule("release", facts=facts)
 
 
 def _action_of(cls):
@@ -52,8 +52,9 @@ def _action_of(cls):
 @pytest.mark.parametrize("cls", sorted(NOT_DRAFTED))
 def test_a_class_too_wide_for_a_rule_has_no_draft(cls):
     action = "never heard of" if cls == "unknown" else _action_of(cls)
+    table = consent.table_from({"version": 1, "classes": {cls: "ask_first"}}, base=consent.default_table())
     with pytest.raises(consent.ConsentError, match=f"no draft for {cls}"):
-        draft_rule(action, facts=FACTS)
+        draft_rule(action, facts=FACTS, table=table)
 
 
 def test_what_is_allowed_or_off_has_no_draft():
@@ -79,15 +80,109 @@ def test_a_desk_s_own_gate_stays_at_the_shipped_table(tmp_path):
     assert verdict.setting == draft["on_a_desk"] == "ask_first"
 
 
-def test_a_second_rule_gets_its_own_id(tmp_path):
-    first = draft_rule("release", facts=FACTS)
-    table = _file(tmp_path, first["yaml"])
-    second = draft_rule("release", facts={**FACTS, "visibility": "private"}, table=table)
-    assert second["rule"]["id"] == first["rule"]["id"] + "-2"
-    _file(tmp_path, first["yaml"], second["yaml"])  # both load together
+def _refused(tmp_path, rules, action, facts, *, extra=""):
+    path = tmp_path / "consent.yaml"
+    path.write_text(f"version: 1\n{extra}rules:\n" + "".join(f"  - {r}\n" for r in rules), encoding="utf-8")
+    table = consent.load_table(path)
+    assert consent.decide(action, facts=facts, table=table).setting == "ask_first"
+    with pytest.raises(consent.ConsentError, match=r"outrank a stricter one of the table \(mine\)"):
+        draft_rule(action, facts=facts, table=table)
 
 
-@pytest.mark.parametrize("name", ["o'brien", 'the "docs"', "a: b #c", "é\u2028x"])
+@pytest.mark.parametrize("condition, extra", [
+    ("environment == 'production'", "facts: [environment]\n"), ("branch == 'main'", ""), ("args.kind == 'major'", "")])
+def test_a_draft_never_outranks_a_stricter_rule(tmp_path, condition, extra):
+    """The most specific rule wins: a draft that says nothing of the rule's fact would undo it."""
+    rule = f'{{id: mine, class: publish, match: "{condition}", setting: ask_first}}'
+    _refused(tmp_path, [rule], "release", FACTS, extra=extra)
+    rule = f'{{id: mine, class: publish, match: "{condition}", setting: "off"}}'
+    path = tmp_path / "consent.yaml"
+    path.write_text(f"version: 1\n{extra}rules:\n  - {rule}\n", encoding="utf-8")
+    with pytest.raises(consent.ConsentError, match="off for this action"):  # unresolved: the gate holds it
+        draft_rule("release", facts=FACTS, table=consent.load_table(path))
+
+
+@pytest.mark.parametrize("fact, mine, other", [("machine", "dev", "prod"), ("branch", "dev", "main")])
+def test_every_resolved_fact_is_in_the_rule_so_a_stricter_rule_for_another_value_holds(tmp_path, fact, mine, other):
+    rule = f'{{id: mine, class: publish, match: "{fact} == \'{other}\'", setting: "off"}}\n'
+    table = _file(tmp_path, f"- {rule}")
+    draft = draft_rule("release", facts={**FACTS, fact: mine}, table=table)
+    assert f"{fact} == '{mine}'" in draft["rule"]["match"]
+    table = _file(tmp_path, f"- {rule}", draft["yaml"])
+    assert consent.decide("release", facts={**FACTS, fact: mine}, table=table).setting == "allowed"
+    assert consent.decide("release", facts={**FACTS, fact: other}, table=table).setting == "off"
+    assert consent.decide("release", facts=FACTS, table=table).setting == "off"
+
+
+@pytest.mark.parametrize("value", [["alice"], True, 1.5, {"a": 1}])
+def test_a_fact_no_condition_can_say_is_refused_not_dropped(value):
+    with pytest.raises(consent.ConsentError, match="recipient is not text or a whole number"):
+        draft_rule("send_message", facts={"target": "team-chat", "recipient": value})
+
+
+def test_a_whole_number_is_matched(tmp_path):
+    facts = {"target": "team-chat", "recipient": 8}
+    table = _file(tmp_path, draft_rule("send_message", facts=facts)["yaml"])
+    assert consent.decide("send_message", facts=facts, table=table).setting == "allowed"
+    assert consent.decide("send_message", facts={**facts, "recipient": 7}, table=table).setting == "ask_first"
+
+
+def test_a_fact_the_table_does_not_know_is_refused_without_repeating_it():
+    with pytest.raises(consent.ConsentError, match="1 of the facts given") as caught:
+        draft_rule("release", facts={**FACTS, "zanzibar": "x"})
+    assert "zanzibar" not in str(caught.value)
+
+
+def test_an_action_of_an_undecided_class_has_no_draft():
+    table = consent.default_table()
+    several = [r["action"] for r in table.classify if "when" in r]
+    undecided = [a for a in dict.fromkeys(several) if len(consent.classify(a, consent.namespace(None, {"target": "x"}, table=table), table=table)) > 1]
+    assert undecided
+    for action in undecided:
+        with pytest.raises(consent.ConsentError):
+            draft_rule(action, facts={"target": "x"})
+
+
+def test_a_class_the_instance_tightened_stays_so_on_a_desk_which_refuses_the_file(tmp_path):
+    before = "version: 1\nclasses: {reversible: ask_first}\nrules:\n"
+    path = tmp_path / "consent.yaml"
+    path.write_text(before + "  []\n", encoding="utf-8")
+    (tmp_path / "gate.json").write_text('{"table": "consent.yaml"}', encoding="utf-8")
+    item = {"action_request": {"action": "open_pr"}}
+    assert consent.desk_gate(tmp_path).verdict(item).setting == "ask_first"
+    draft = draft_rule("open_pr", facts=FACTS, table=consent.load_table(path))
+    assert (draft["with_rule"]["setting"], draft["on_a_desk"], draft["desk_refuses"]) == ("allowed", "ask_first", True)
+    path.write_text(before + draft["yaml"], encoding="utf-8")
+    with pytest.raises(consent.GateError, match="looser"):
+        consent.desk_gate(tmp_path)
+    assert draft_rule("release", facts=FACTS)["desk_refuses"] is False
+
+
+def test_the_draft_goes_into_the_shipped_template_and_claims_no_signature(tmp_path):
+    text = consent.SOURCE_TABLE.read_text(encoding="utf-8")
+    draft = draft_rule("release", facts=FACTS)
+    path = tmp_path / "consent.yaml"
+    assert text.count("\nrules: []\n") == 1
+    path.write_text(text.replace("\nrules: []\n", "\nrules:\n" + draft["yaml"]), encoding="utf-8")
+    assert consent.decide("release", facts=FACTS, table=consent.load_table(path)).setting == "allowed"
+    assert "by" not in draft["rule"] and "only the principal adds" in draft["by_hand"]
+
+
+def test_two_drafts_from_one_table_load_together(tmp_path):
+    names = ["Мария", "Иван", "x" * 70 + "1", "x" * 70 + "2"]
+    drafts = [draft_rule("send_message", facts={"recipient": n})["yaml"] for n in names]
+    drafts += [draft_rule("release", facts={**FACTS, "visibility": v})["yaml"] for v in ("public", "private")]
+    assert len(_file(tmp_path, *drafts).rules) == 6
+
+
+@pytest.mark.parametrize("name", ["alice\x85smith", "a\u2028b", "\u202eecila", "al\u200bice", "a\tb", "a\xa0b"])
+def test_a_character_that_does_not_show_is_refused(name):
+    with pytest.raises(consent.ConsentError, match="does not show") as caught:
+        draft_rule("send_message", facts={"recipient": name})
+    assert name not in str(caught.value)
+
+
+@pytest.mark.parametrize("name", ["o'brien", 'the "docs"', "a: b #c", "é ü", "- [x]", "null"])
 def test_a_name_with_odd_characters_stays_inside_its_rule(tmp_path, name):
     facts = {"recipient": name}
     table = _file(tmp_path, draft_rule("send_message", facts=facts)["yaml"])
@@ -101,8 +196,8 @@ def test_a_name_with_both_quotes_is_refused_without_repeating_it():
     assert "or" not in str(caught.value).split() and "both kinds of quotes" in str(caught.value)
 
 
-def test_every_fact_a_draft_matches_is_one_the_table_reserves():
-    assert set(TARGET_FACTS) < set(MATCHED_FACTS) <= consent.default_table().facts
+def test_every_fact_that_names_a_target_is_one_the_table_reserves():
+    assert set(TARGET_FACTS) <= consent.default_table().facts
 
 
 def test_the_command_gives_the_draft_or_the_reason(tmp_path):

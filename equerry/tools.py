@@ -229,19 +229,23 @@ def consent_decide(action: str, *, args: dict[str, Any] | str = "", facts: dict[
             "from": verdict.source, "rule": verdict.classified_by, "reversibility": verdict.reversibility}
 
 
-def consent_rule(action: str, *, args: dict[str, Any] | str = "", facts: dict[str, Any] | str = "",
-                 layers: dict[str, Any] | str = "", table: str = "") -> dict[str, Any]:
+def consent_rule(action: str, *, facts: dict[str, Any] | str = "", layers: dict[str, Any] | str = "",
+                 table: str = "") -> dict[str, Any]:
     """Draft the saved rule that would always allow an action on its target, for the principal to add by hand.
 
-    Takes what ``consent-decide`` takes, and writes nothing. Gives the ``rule``, its ``yaml`` for the
-    consent file's ``rules:`` list, what it ``covers`` (every action of the class on that target), the
-    setting ``now`` and ``with_rule``, and the one ``on_a_desk`` whose gate keeps the shipped table as its
-    floor. ``{"ok": false, "error": ...}`` when there is no rule to draft.
-    See :func:`equerry.saved_rules.draft_rule`.
+    Only the principal adds it, by editing the consent file: an agent, a skill or a hook shows the draft
+    and never pastes it. Takes ``facts``, ``layers`` and ``table`` as ``consent-decide`` does, never the
+    raiser's ``args``, and writes nothing. Gives the ``rule``, its ``yaml`` (an entry for the file's
+    ``rules:`` list, in the place of an empty ``[]``), what it ``covers`` (every action of the class on
+    that target), the setting ``now`` and ``with_rule``, the one ``on_a_desk`` whose gate keeps the
+    shipped table as its floor, and ``desk_refuses`` when such a desk would stop at the changed file.
+    ``{"ok": false, "error": ...}`` when there is no rule to draft, as when it would outrank a stricter
+    rule of the table. See :func:`equerry.saved_rules.draft_rule`.
     """
-    given, problem = _consent_inputs(args=args, facts=facts, layers=layers, table=table)
+    given, problem = _consent_inputs(args="", facts=facts, layers=layers, table=table)
     if problem:
         return {"ok": False, "error": problem}
+    given.pop("args")
     try:
         return {"ok": True, **saved_rules.draft_rule(action, **given)}
     except consent.ConsentError as exc:
