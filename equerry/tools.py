@@ -20,7 +20,7 @@ from typing import Any
 import json
 from pathlib import Path
 
-from equerry import consent, contract, items, refs, teams, telemetry, verbs
+from equerry import consent, contract, items, refs, saved_rules, teams, telemetry, verbs
 from equerry.store import DFLT_ROOTDIR, mk_desk
 
 
@@ -187,6 +187,20 @@ def _load_table(path: str):
         return None, f"table: {getattr(exc, 'safe', None) or exc}"
 
 
+def _consent_inputs(*, args: Any, facts: Any, layers: Any, table: str) -> tuple[dict[str, Any], str]:
+    """What the consent verbs pass on, read from objects or JSON text, as ``(keyword arguments, problem)``."""
+    parsed = {name: _json_object(value, name) for name, value in (("args", args), ("facts", facts), ("layers", layers))}
+    if problem := next((p for _, p in parsed.values() if p), ""):
+        return {}, problem
+    chosen = None
+    if table:
+        chosen, problem = _load_table(table)
+        if problem:
+            return {}, problem
+    return {"args": parsed["args"][0], "facts": parsed["facts"][0], "table": chosen,
+            "layers": list(parsed["layers"][0].items())}, ""
+
+
 def consent_decide(action: str, *, args: dict[str, Any] | str = "", facts: dict[str, Any] | str = "",
                    layers: dict[str, Any] | str = "", table: str = "") -> dict[str, Any]:
     """What the consent table says about one action: the same function the desk calls, for skills and hooks.
@@ -204,21 +218,42 @@ def consent_decide(action: str, *, args: dict[str, Any] | str = "", facts: dict[
     says nothing), and treat anything but ``ok`` with ``setting`` ``allowed`` as not allowed.
     See :func:`equerry.consent.decide`.
     """
-    parsed = {name: _json_object(value, name) for name, value in (("args", args), ("facts", facts), ("layers", layers))}
-    if problem := next((p for _, p in parsed.values() if p), ""):
+    given, problem = _consent_inputs(args=args, facts=facts, layers=layers, table=table)
+    if problem:
         return {"ok": False, "error": problem}
-    chosen = None
-    if table:
-        chosen, problem = _load_table(table)
-        if problem:
-            return {"ok": False, "error": problem}
     try:
-        verdict = consent.decide(action, parsed["args"][0], facts=parsed["facts"][0], table=chosen,
-                                 layers=list(parsed["layers"][0].items()))
+        verdict = consent.decide(action, **given)
     except consent.ConsentError as exc:
         return {"ok": False, "error": str(exc)}
     return {"ok": True, "action": str(action), "class": verdict.action_class, "setting": verdict.setting,
             "from": verdict.source, "rule": verdict.classified_by, "reversibility": verdict.reversibility}
+
+
+def consent_rule(action: str, *, table: str = "", facts: dict[str, Any] | str = "",
+                 layers: dict[str, Any] | str = "") -> dict[str, Any]:
+    """Draft the saved rule that would always allow an action on its target, for the principal to add by hand.
+
+    Only the principal adds it, by editing the consent file: an agent, a skill or a hook shows the draft
+    and never pastes it. ``table`` is the file the rule is for, because a draft is refused when it would
+    outrank a stricter rule in there; ``default`` names the shipped table. Takes ``facts`` and ``layers``
+    as ``consent-decide`` does, never the raiser's ``args``, and writes nothing. Gives the ``rule``, its ``yaml`` (an entry for the file's
+    ``rules:`` list, in the place of an empty ``[]``), what it ``covers`` (every action of the class on
+    that target), the setting ``now`` and ``with_rule``, the two ``on_a_desk`` whose gate keeps the
+    shipped table as its floor (with these facts resolved and without), ``desk_refuses`` when such a
+    desk would stop at the changed file, the table it was ``judged_against``, and ``not_ascii``: facts
+    whose letters may look like others or like nothing, escaped, to read before adding the rule.
+    ``{"ok": false, "error": ...}`` when there is no rule to draft. See :func:`equerry.saved_rules.draft_rule`.
+    """
+    if not table:
+        return {"ok": False, "error": "table: name the consent file the rule is for, or `default` for the shipped table"}
+    given, problem = _consent_inputs(args="", facts=facts, layers=layers, table="" if table == "default" else table)
+    if problem:
+        return {"ok": False, "error": problem}
+    given.pop("args")
+    try:
+        return {"ok": True, **saved_rules.draft_rule(action, **given)}
+    except consent.ConsentError as exc:
+        return {"ok": False, "error": str(exc)}
 
 
 def team_roster(root: str = ".", *, team: str = "") -> list[dict[str, Any]]:
@@ -311,4 +346,5 @@ def expectations_due(*, rootdir: str = "") -> list[dict[str, Any]] | dict[str, A
 
 
 TOOLS = [validate_file, kinds, list_items, get_item, submit, record, apply, respond, attempt, record_outcome,
-         expectations_due, decision_stats, team_log, team_roster, team_refs, team_refs_index, team_exams, consent_decide, gate_check]
+         expectations_due, decision_stats, team_log, team_roster, team_refs, team_refs_index, team_exams, consent_decide,
+         consent_rule, gate_check]
