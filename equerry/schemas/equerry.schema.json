@@ -521,6 +521,10 @@
                 "null"
               ],
               "description": "The key of the answer this one replaced as the item's latest (null for the first): lets the writer of record tell, after a crash, which answer it supersedes."
+            },
+            "option": {
+              "type": "string",
+              "description": "The option an accept named (its id, or its text): the action handed over is that option's, when it names one."
             }
           }
         },
@@ -622,7 +626,7 @@
           ]
         },
         "action_request": {
-          "description": "What choosing this option would hand to an agent, when it is an action: the gate routes the item by the strictest of its own action_request and its options' (an agent performs only the item's action_request until a response can name the option chosen).",
+          "description": "What choosing this option would hand to an agent, when it is an action: the gate routes the item by the strictest of its own action_request and its options' (an accept that names this option hands over this action instead of the item's own).",
           "type": "object",
           "additionalProperties": false,
           "required": [
@@ -1404,7 +1408,7 @@
         },
         "args": {
           "type": "object",
-          "description": "edit: the edited action args; accept: optional chosen option {option}; ignore: optional {reason: not_for_me} and nothing else, which says the item should never have reached the principal."
+          "description": "edit: the edited action args; accept: optional chosen option {option: its id, or its text when it is only a text}; ignore: optional {reason: not_for_me} and nothing else, which says the item should never have reached the principal."
         },
         "text": {
           "type": "string",
@@ -2101,7 +2105,7 @@
         },
         "options_sha256": {
           "type": "string",
-          "description": "On an item whose options name actions: sha256 of the canonical JSON of their actions and args, in order, first 32 hex digits (equerry.consent.options_binding). accept and edit are refused when an option's action_request no longer matches."
+          "description": "On an item whose options name actions: sha256 of the canonical JSON of their ids, actions and args, in order, first 32 hex digits (equerry.consent.options_binding). accept and edit are refused when an option's action_request no longer matches."
         }
       },
       "description": "The consent table's verdict on an action: its setting, where the setting came from, and the classification rule."
@@ -2258,7 +2262,7 @@
         },
         "args": {
           "type": "object",
-          "description": "edit: the edited action args; accept: optional chosen option {option}; ignore: optional {reason: not_for_me} and nothing else, which says the item should never have reached the principal."
+          "description": "edit: the edited action args; accept: optional chosen option {option: its id, or its text when it is only a text}; ignore: optional {reason: not_for_me} and nothing else, which says the item should never have reached the principal."
         },
         "text": {
           "type": "string",
