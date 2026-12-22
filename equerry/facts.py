@@ -4,6 +4,8 @@ A rule that widens may read only facts (``owner``, ``repo``, ``visibility``, ``d
 and the gate strips a fact's name from the raiser's ``args``, so a fact is whatever the host resolved.
 This module is that resolution for a code forge: :func:`repo_facts` asks the forge about one
 repository, and :func:`forge_facts` makes the function of an item that ``Gate(facts=...)`` takes.
+:func:`egress_facts` makes the same for the publication check: ``egress`` is ``pass`` or ``hold``,
+what the check says of the words an action would publish; :func:`all_facts` joins the two.
 
 Nothing it cannot resolve is guessed: a repository the forge does not answer for, a malformed name,
 an offline machine all give *no* fact, and a condition on a fact nobody resolved is undecided, so
@@ -22,7 +24,7 @@ import json
 import re
 import subprocess
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from typing import Any
 
 #: What names a repository to look up: ``owner/name``, plain forge characters only (it reaches a command line).
@@ -76,6 +78,97 @@ def repo_facts(repo: Any, *, lookup: Lookup | None = None) -> dict[str, str]:
         "default_branch": record.get("default_branch"),
     }
     return {k: v for k, v in facts.items() if isinstance(v, str) and v}
+
+
+#: What the publication check decided, as the ``egress`` fact: held for a finding, or free to go. Any other
+#: decision (it could not be made, or someone overrode it) is no fact.
+EGRESS = {"pass": "pass", "flag": "hold"}
+
+Check = Callable[..., Any]
+
+
+def publication_check(text: str, *, repo: str) -> str | None:
+    """The decision of ``pubcheck`` on ``text`` for ``repo``, made as for a publication nobody watches (it asks
+    the forge for the visibility, and an override does not count); ``None`` when ``pubcheck`` is not installed."""
+    try:
+        from pubcheck import check
+    except ImportError:
+        return None
+    return check(text, repo=repo, unattended=True, surface="equerry egress", writer="equerry",
+                 budget=DFLT_TIMEOUT_S).decision
+
+
+def _words(value: Any) -> Iterator[str]:
+    """Every string in ``value``, the keys of its mappings too, and its numbers as text."""
+    if isinstance(value, Mapping):
+        for key, inner in value.items():
+            yield str(key)
+            yield from _words(inner)
+    elif isinstance(value, (list, tuple)):
+        for inner in value:
+            yield from _words(inner)
+    elif value is not None and not isinstance(value, bool):
+        yield str(value)
+
+
+def egress_facts(*, targets: Mapping[str, str], check: Check | None = None, cache_s: float = 0,
+                 clock: Callable[[], float] = time.monotonic) -> Callable[[Mapping[str, Any]], dict[str, str]]:
+    """The ``egress`` fact as a ``facts`` seam of :class:`equerry.consent.Gate`: ``pass`` or ``hold``, what the
+    publication check says of everything in an action's ``args`` for the repository it goes to, or no fact when
+    the check could not decide. ``targets`` maps each action to the argument that holds that repository, as
+    for :func:`forge_facts`; ``check(text, repo=)`` gives the decision (default
+    :func:`publication_check`).
+
+    List only an action whose ``args`` hold all it publishes. The check reads the words it is given, never
+    what they point to: for an action that takes a file, a folder or a link, ``pass`` would speak of the path.
+
+    >>> facts = egress_facts(targets={"comment": "repo"}, check=lambda text, **kw: "flag" if "secret" in text else "pass")
+    >>> item = {"action_request": {"action": "comment", "args": {"repo": "acme/site", "body": "fixed"}}}
+    >>> facts(item)
+    {'egress': 'pass'}
+    >>> facts({"action_request": {"action": "send_message", "args": {"body": "fixed"}}})
+    {}
+    """
+    seen: dict[str, tuple[float, dict[str, str]]] = {}
+
+    def decided(args: Mapping[str, Any], repo: str) -> dict[str, str]:
+        try:
+            decision = EGRESS.get((check or publication_check)("\n\n".join(_words(args)), repo=repo))
+        except Exception:  # the check is a seam: whatever it raises is "not decided", never an error in the gate
+            return {}
+        return {"egress": decision} if decision else {}
+
+    def facts(item: Mapping[str, Any]) -> dict[str, str]:
+        request = item.get("action_request")
+        if not isinstance(request, Mapping):
+            return {}
+        args, arg = request.get("args"), targets.get(request.get("action"))
+        repo = args.get(arg) if arg and isinstance(args, Mapping) else None
+        if not isinstance(repo, str) or not REPO.fullmatch(repo):
+            return {}
+        if cache_s <= 0:
+            return decided(args, repo)
+        try:
+            key = json.dumps([repo, args], sort_keys=True)
+        except (TypeError, ValueError, RecursionError):  # nothing a store could hold
+            return {}
+        if key not in seen or clock() - seen[key][0] >= cache_s:
+            got = decided(args, repo)
+            seen[key] = (clock(), got)
+        return dict(seen[key][1])
+
+    facts.warmable = cache_s > 0
+    return facts
+
+
+def all_facts(*seams: Callable[[Mapping[str, Any]], Mapping[str, str]]) -> Callable[[Mapping[str, Any]], dict[str, str]]:
+    """Several ``facts`` seams as one: what each resolves, a later one's word standing over an earlier one's."""
+
+    def facts(item: Mapping[str, Any]) -> dict[str, str]:
+        return {name: value for seam in seams for name, value in seam(item).items()}
+
+    facts.warmable = all(getattr(seam, "warmable", False) for seam in seams)
+    return facts
 
 
 #: How long a desk's gate remembers what the forge said about a repository (seconds).
