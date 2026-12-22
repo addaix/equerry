@@ -296,7 +296,27 @@ def test_a_bare_no_for_norway_is_flagged_with_how_to_write_it(tmp_path):
     _write(folder, "bare", extra="jurisdiction: NO\n")  # not a list either
     problems = refs.check(str(tmp_path), team="legal")["problems"]
     for ref in ("yes", "bare"):
-        assert [p for p in problems if f"{ref}.md" in p and "as a boolean" in p], problems
+        assert [p for p in problems if f"{ref}.md" in p and "as a boolean" in p and "Norway" in p], problems
+
+
+@pytest.mark.parametrize("extra, expect", [
+    ("jurisdiction: [EU, EU]", "jurisdiction: has the same item twice"),
+    ("jurisdiction: [no, off]", "jurisdiction: has the same item twice"),
+    ("jurisdiction: []", "jurisdiction: is empty"),
+    ("jurisdiction: [[no]]", "jurisdiction[0]: [False] is not `general` or a code of two or three capitals such as EU, FR or US-CA"),
+    ('title: ""', "title: '' is empty"),
+    ("authors: [no, Smith]", "authors[0]: False is not of type 'string' (YAML reads a bare yes, no, on, off, true or false as a boolean: quote it)"),
+    ("authors: [Smith, 7]", "authors[1]: 7 is not of type 'string'"),
+    ("title: yes", "title: True is not of type 'string' (YAML reads a bare yes, no, on, off, true or false as a boolean: quote it)"),
+])
+def test_a_list_rule_and_a_list_item_are_named_in_plain_words(tmp_path, extra, expect):
+    # equerry#156
+    path = _write(_team(tmp_path), "things")
+    key = extra.partition(":")[0]
+    lines = [line for line in path.read_text().splitlines() if not line.startswith(key + ":")]
+    path.write_text("\n".join([lines[0], extra, *lines[1:]]) + "\n")
+    problems = refs.check(str(tmp_path), team="legal")["problems"]
+    assert "teams/legal/references/things.md: " + expect in problems, problems
 
 
 def test_the_index_gets_a_jurisdiction_column_only_when_a_card_names_one(tmp_path):
