@@ -1032,6 +1032,22 @@ class Retire(unittest.TestCase):
         self.assertEqual(len(rows), 2)
         self.assertIn("Caf\ufffd", "".join(r["rule"] for r in rows))  # replaced, never fatal
 
+    def test_the_origin_search_matches_bytes_whatever_the_locale(self):
+        # macOS's regex finds nothing in a latin-1 message under a UTF-8 locale (#142): the log runs in C
+        seen = []
+
+        def run(cmd, **kw):
+            seen.append((cmd, kw.get("env", {})))
+            return subprocess.run(cmd, **kw)
+
+        repo = self.git_repo([("Rule\n\nOrigin: o", 100)])
+        with mock.patch.dict(os.environ, {"LC_ALL": "en_US.UTF-8", "LANG": "en_US.UTF-8"}):
+            fas.origin_commits(repos=[str(repo)], run=run, say=lambda m: None)
+        logs = [env for cmd, env in seen if "log" in cmd and "--grep" in cmd]
+        self.assertEqual([env.get("LC_ALL") for env in logs], ["C"])
+        others = [env for cmd, env in seen if "--grep" not in cmd]
+        self.assertTrue(others and all(env.get("LC_ALL") == "en_US.UTF-8" for env in others))
+
     def test_a_remote_with_credentials_is_said_without_them(self):
         run = self.ssh_says({"gitserver": "git.example.org"})
         for remote, shown in (("ssh://user:" + SECRET + "@gitserver/acme/_private.git", "ssh://gitserver/acme/_private.git"),
