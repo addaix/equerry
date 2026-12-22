@@ -3,10 +3,10 @@
 import pytest
 
 import equerry
-from equerry.consent import Gate
+from equerry.consent import Gate, action_classes
 from equerry.events import EventLog
 from equerry.store import mk_desk
-from equerry.verbs import apply, record, respond, submit
+from equerry.verbs import apply, attempt, record, respond, submit
 
 NOW = "2026-12-07T06:00:00Z"
 ASK = {"title": "Rotate the CI token", "ask": "Rotate it.", "why_now": "It leaks in logs.", "raised_by": "session:ci"}
@@ -390,10 +390,76 @@ def test_static_facts_are_the_items_own_targets_never_an_options(desk):
         assert Gate(table=table, facts=mine).verdict(item).setting == Gate(table=table).verdict(item).setting != "allowed"
 
 
-def test_an_item_whose_only_actions_are_its_options_cannot_be_accepted_yet(desk):
-    item = _submit(desk, None, gate=Gate(), decision={"question": "?", "options": [_option("open_pr")]})["item"]
-    assert item["consent"]["setting"] == "allowed" and not {"accept", "edit"} & set(item["allowed_responses"])
-    assert "respond" in item["allowed_responses"]
+def test_an_item_whose_only_actions_are_its_options_is_accepted_by_naming_one(desk):
+    item = _submit(desk, None, gate=Gate(), decision=_options("open_pr", None))["item"]
+    assert item["consent"]["setting"] == "allowed" and "edit" not in item["allowed_responses"]
+    [event] = respond(desk, _answer(item), machine="m1", now=NOW)["events"]
+    assert event["data"]["reason"] == "off_by_consent" and "option chosen" in event["data"]["detail"]
+    respond(desk, _answer(item, args={"option": "o0"}), machine="m1", now=NOW)
+    out = attempt(desk, item["id"], by="session:a", now=NOW)
+    assert (out["ok"], out["action"]["action"], out["option"]) == (True, "open_pr", "o0")
+    assert equerry.is_valid(desk.items[item["id"]], "Item")
+
+
+@pytest.mark.parametrize("option, state, action", [
+    (None, "working", "open_pr"),  # the item's own
+    ("o0", "working", "comment"),
+    ("o1", "working", "open_branch"),
+    ("plain 2", "completed", None),  # beside options that say what they do, it starts nothing
+])
+def test_the_chosen_options_action_is_the_one_handed_over(desk, option, state, action):
+    item = _submit(desk, "open_pr", state="input-required", decision=_options("comment", "open_branch", None))["item"]
+    args = {} if option is None else {"args": {"option": option}}
+    respond(desk, _answer(item, **args), machine="m1", now=NOW)
+    stored = desk.items[item["id"]]
+    assert stored["state"] == state and stored["last_response"].get("option") == option
+    out = attempt(desk, item["id"], by="session:a", now=NOW)
+    assert (out["action"] or {}).get("action") == action
+    if out["ok"]:  # once, whichever it was
+        assert not attempt(desk, item["id"], by="session:b", now=NOW)["ok"]
+
+
+def test_a_plain_choice_is_a_detail_of_the_items_own_action(desk):
+    item = _submit(desk, "open_pr", gate=Gate(), decision={"question": "?", "options": ["now", "tonight"]})["item"]
+    respond(desk, _answer(item, args={"option": "tonight"}), machine="m1", now=NOW)
+    out = attempt(desk, item["id"], by="session:a", now=NOW)
+    assert (out["action"]["action"], out["option"]) == ("open_pr", "tonight")
+
+
+@pytest.mark.parametrize("option", ["o7", "Option 0"])
+def test_a_choice_the_item_does_not_offer_is_refused(desk, option):
+    item = _submit(desk, "open_pr", gate=Gate(), decision=_options("open_pr"))["item"]
+    [event] = respond(desk, _answer(item, args={"option": option}), machine="m1", now=NOW)["events"]
+    assert event["data"]["reason"] == "not_allowed" and "no such option" in event["data"]["detail"]
+    assert desk.items[item["id"]]["state"] == "input-required"
+
+
+def test_an_id_two_options_share_names_neither(desk):
+    decision = _options("open_pr", "merge_pr")
+    decision["options"][1]["id"] = "o0"
+    item = _submit(desk, "open_pr", state="input-required", decision=decision)["item"]
+    [event] = respond(desk, _answer(item, args={"option": "o0"}), machine="m1", now=NOW)["events"]
+    assert event["data"]["reason"] == "not_allowed" and "two" in event["data"]["detail"]
+
+
+def test_an_option_that_is_not_a_text_is_the_callers_bug(desk):
+    item = _submit(desk, "open_pr", decision=_options("open_pr"))["item"]
+    for bad in (1, "", ["o0"]):
+        with pytest.raises(ValueError, match="args.option"):
+            record(desk, _answer(item, args={"option": bad}), machine="m1", now=NOW)
+
+
+def test_one_option_that_is_off_keeps_every_choice_from_an_agent(desk):
+    item = _submit(desk, None, gate=Gate(), decision=_options("open_pr", "set_secret"))["item"]
+    [event] = respond(desk, _answer(item, args={"option": "o0"}), machine="m1", now=NOW)["events"]
+    assert event["data"]["reason"] == "off_by_consent"
+
+
+def test_an_option_narrowed_after_the_choice_is_not_handed_out(desk):
+    item = _submit(desk, None, gate=Gate(), decision=_options("open_pr"))["item"]
+    respond(desk, _answer(item, args={"option": "o0"}), machine="m1", now=NOW)
+    closed = Gate(layers=[("host", dict.fromkeys(action_classes(), "off"))])
+    assert not attempt(desk, item["id"], by="session:a", gate=closed, now=NOW)["ok"]
 
 
 def test_an_ask_only_resubmission_after_options_can_be_accepted(desk):

@@ -913,8 +913,8 @@ class Gate:
             responses = [r for r in responses if r not in ACTING_RESPONSES] or list(BY_HAND_RESPONSES)
         request = item.get("action_request")
         bind = binding(request) if isinstance(request, Mapping) and request.get("action") else {}
-        if not bind:  # only options name actions: no response names the option chosen yet, so none is handed over
-            responses = [r for r in responses if r not in ACTING_RESPONSES] or list(BY_HAND_RESPONSES)
+        if not bind:  # only options name actions: accept names the one chosen, and an edit has no action to edit
+            responses = [r for r in responses if r != "edit"] or list(BY_HAND_RESPONSES)
         fields = {"action_class": v.action_class, "reversibility": v.reversibility,
                   "route": route(v, confidence=decision.get("confidence")),
                   "consent": {**v.consent(), **bind, **options_binding(item)}, "allowed_responses": responses}
@@ -950,6 +950,45 @@ def option_actions(item: Mapping[str, Any]) -> list[Mapping[str, Any]]:
     requests = (option.get("action_request") if isinstance(option, Mapping) else None
                 for option in (options if isinstance(options, list) else ()))
     return [r for r in requests if isinstance(r, Mapping) and r.get("action")]
+
+
+def option_id(option: Any) -> str | None:
+    """What a response names ``option`` by: its ``id``, or the text itself for an option that is only a text."""
+    found = option.get("id") if isinstance(option, Mapping) else option
+    return found if isinstance(found, str) else None
+
+
+def options_named(item: Mapping[str, Any], name: str) -> list[Any]:
+    """``item``'s options that ``name`` names: one, unless the name is wrong (none) or two options share it."""
+    decision = item.get("decision")
+    options = decision.get("options") if isinstance(decision, Mapping) else None
+    return [o for o in (options if isinstance(options, list) else ()) if option_id(o) == name]
+
+
+def handed_action(item: Mapping[str, Any], *, option: str | None = None) -> Mapping[str, Any] | None:
+    """The action an ``accept`` of ``item`` hands to an agent, or ``None`` when it hands over none.
+
+    With no ``option`` it is the item's own ``action_request``. A chosen option that names an action hands over
+    that one, instead of the item's. One that names none hands over the item's own when no option names an action
+    (the choice is then a detail of it), and nothing when others do: beside options that each say what they would
+    do, one that says nothing must not start the item's own action.
+
+    >>> item = {"action_request": {"action": "open_pr"}, "decision": {"question": "?", "options": [
+    ...     "leave it", {"id": "m", "label": "Merge", "action_request": {"action": "merge_pr"}}]}}
+    >>> [handed_action(item, option=o) for o in (None, "m", "leave it")]
+    [{'action': 'open_pr'}, {'action': 'merge_pr'}, None]
+    """
+    request = item.get("action_request")
+    own = request if isinstance(request, Mapping) and request.get("action") else None
+    if option is None:
+        return own
+    named = options_named(item, option)
+    if len(named) != 1:
+        return None
+    request = named[0].get("action_request") if isinstance(named[0], Mapping) else None
+    if isinstance(request, Mapping) and request.get("action"):
+        return request
+    return None if option_actions(item) else own
 
 
 def team_labels(item: Mapping[str, Any]) -> list[str]:
@@ -998,12 +1037,13 @@ _PERFORMABLE = frozenset({"allowed", "ask_first"})
 
 
 def act_refusal(item: Mapping[str, Any], *, gate: Gate | None = None) -> tuple[str, str] | None:
-    """Why an agent may not perform ``item``'s ``action_request`` now, as ``(reason,
+    """Why an agent may not perform what the principal handed over (``item``'s ``action_request``, or
+    that of the option an ``accept`` named: :func:`handed_action`) now, as ``(reason,
     detail)`` with a refusal reason of the contract, or ``None`` when it may.
 
     It may when the item is ``working`` because the principal accepted or edited its
     current revision, and the verdict is performable: the stored one (bound to the current
-    ``action_request``) and ``gate``'s verdict now (default: the shipped table), the
+    ``action_request`` and to every option's) and ``gate``'s verdict now (default: the shipped table), the
     stricter of the two, so a narrowing made after routing holds, and an ``off`` action is
     refused whoever routed it or not.
     (An edit's new args are checked by :func:`equerry.verbs.attempt`, which reads them.)
@@ -1016,14 +1056,16 @@ def act_refusal(item: Mapping[str, Any], *, gate: Gate | None = None) -> tuple[s
         return "not_allowed", f"the principal answered {last.get('type')}, which hands over no action"
     if last.get("revision") != item.get("revision"):
         return "not_allowed", "the answer was to an earlier revision"
-    request = item.get("action_request")
-    if not isinstance(request, Mapping) or not request.get("action"):
-        return "not_allowed", "the item has no action"
+    option = last.get("option") if last.get("type") == "accept" else None
+    request = handed_action(item, option=option)
+    if request is None:
+        return "not_allowed", "the item has no action" if option is None else "the option chosen hands over no action"
+    own = item.get("action_request")
     if "consent" in item:
         verdict = item["consent"]
         if not isinstance(verdict, Mapping) or verdict.get("setting") not in _PERFORMABLE:
             return "off_by_consent", f"{item.get('action_class', 'its class')} is off or unreadable: no agent performs it"
-        if not bound(verdict, request):
+        if isinstance(own, Mapping) and own.get("action") and not bound(verdict, own):
             return "off_by_consent", "the action changed since the gate routed it"
         if not options_bound(verdict, item):
             return "off_by_consent", "an option's action changed since the gate routed it"

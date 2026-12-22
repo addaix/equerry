@@ -58,7 +58,7 @@ from equerry.consent import bound as consent_bound
 from equerry.consent import TEAM_LABEL, act_refusal, binding, team_labels
 from equerry.consent import routed_data as consent_routed_data
 from equerry.consent import actions as consent_actions
-from equerry.consent import MAX_OPTION_ACTIONS, option_actions, options_bound
+from equerry.consent import MAX_OPTION_ACTIONS, handed_action, option_actions, options_bound, options_named
 from equerry.contract import ValidationError, errors, validate
 from equerry.events import EventLog, cloudevent, machine_id, utc_now
 from equerry.store import CreateOnceFiles, Desk, KeyConflict, WriteConflict, file_name
@@ -450,6 +450,26 @@ def _ignore_problem(inv: Mapping[str, Any]) -> str:
     return ""
 
 
+def _option_named(inv: Mapping[str, Any]) -> Any:
+    """What an ``accept`` gives as the option chosen (``args.option``), or ``None``."""
+    args = inv.get("args")
+    return args.get("option") if inv.get("verb") == "accept" and isinstance(args, Mapping) else None
+
+
+def _option_problem(inv: Mapping[str, Any], item: Mapping[str, Any] | None = None) -> str:
+    """What is wrong with the option an ``accept`` names, else ``""``: that it is not a text and, given the
+    ``item``, that it names none of its options, or two."""
+    option = _option_named(inv)
+    if option is None:
+        return ""
+    if not isinstance(option, str) or not option:
+        return "accept: args.option is the id of the option chosen"
+    if item is None:
+        return ""
+    found = len(options_named(item, option))
+    return "" if found == 1 else "the item has no such option" if not found else "two of the item's options have that id"
+
+
 def _expect_problem(inv: Mapping[str, Any], expect: Any) -> str:
     """What is wrong with a response's ``expect`` (only with a decision, never with ``later``), else ``""``."""
     if expect is not None and inv.get("verb") == "later":
@@ -508,7 +528,7 @@ def record(desk: Desk, invocation: Mapping[str, Any], *, machine: str | None = N
             raise ValidationError("expect is {text, check_at}")
         expect = validate({**expect, "item": inv["item"]}, "ResponseExpectation")
         expect["check_at"] = _utc(expect["check_at"])  # one spelling per moment, so the same one is the same file
-    if problem := _ignore_problem(inv) or _expect_problem(inv, expect):
+    if problem := _ignore_problem(inv) or _option_problem(inv) or _expect_problem(inv, expect):
         raise ValueError(problem)
     key = inv["idempotency_key"]
 
@@ -556,8 +576,9 @@ def _consent_decided(item: Mapping[str, Any], inv: Mapping[str, Any]) -> tuple[b
     if consent_actions(item) and not options_bound(verdict, item):  # an option's action changed without the gate
         return True, "an option's action changed since the gate routed it: route it again"
     if item.get("action_request") is None:  # resubmitted with an ask only: nothing to perform (#63)
-        return True, ("only its options name actions, and a response cannot name one yet: answer with respond"
-                      if consent_actions(item) else None)
+        if not consent_actions(item) or _option_named(inv) is not None:  # a wrong name is refused by _refusal
+            return True, None
+        return True, "only its options name actions: accept with the option chosen (args.option), or answer with respond"
     if not consent_bound(verdict, item.get("action_request")):
         return True, "the action changed since the gate routed it: route it again"
     return not (inv["verb"] == "edit" and inv.get("args")), None
@@ -607,15 +628,17 @@ def _refusal(item: Mapping[str, Any] | None, inv: Mapping[str, Any], gate: Gate 
         return "not_allowed", f"the item is {item['state']}"
     if inv["revision"] != item["revision"]:
         return "stale_revision", f"answered revision {inv['revision']}, the item is at {item['revision']}"
+    if problem := _option_problem(inv, item):
+        return "not_allowed", problem
     return None
 
 
-def _next_state(item: Mapping[str, Any], verb: str) -> str:
+def _next_state(item: Mapping[str, Any], verb: str, *, option: str | None = None) -> str:
     if verb == "later":
         return item["state"]
     if verb == "ignore":
         return "rejected"
-    if verb == "accept" and not item.get("action_request"):
+    if verb == "accept" and handed_action(item, option=option) is None:
         return "completed"
     return "working"
 
@@ -659,9 +682,11 @@ def _apply_one(desk: Desk, inv: Mapping[str, Any], log: EventLog, now: str,
             events = [_refused(inv, *refusal, log, now)]
             log.extend(events)
             return events, {"refused": True}
-        new = {**item, "state": _next_state(item, inv["verb"]), "updated": now, "last_response": {
+        option = _option_named(inv)
+        new = {**item, "state": _next_state(item, inv["verb"], option=option), "updated": now, "last_response": {
             "type": inv["verb"], "by": inv["by"], "at": inv.get("at", now), "surface": inv["surface"],
-            "revision": inv["revision"], "key": key, "from": item["state"], "after": last.get("key")}}
+            "revision": inv["revision"], "key": key, "from": item["state"], "after": last.get("key"),
+            **({} if option is None else {"option": option})}}
         if inv["verb"] == "later" and inv.get("until") and inv["until"] != "on_change":
             new["remind_at"] = inv["until"]
         if inv["verb"] != "later":  # a new decision: an earlier one's expectation leaves the item (its events stay)
@@ -952,13 +977,14 @@ MAX_ACTOR = 200
 
 
 def _handed_action(desk: Desk, item: Mapping[str, Any], gate: Gate | None) -> tuple[dict[str, Any], tuple[str, str] | None]:
-    """The action the principal handed over (an edit's args replace the item's) and,
-    for edited args, the verdict on them."""
+    """The action the principal handed over (the item's, or the chosen option's; an edit's
+    args replace the item's) and, for edited args, the verdict on them."""
+    last = item["last_response"]
+    if last["type"] != "edit":
+        return dict(handed_action(item, option=last.get("option"))), None
     request = dict(item["action_request"])
-    if item["last_response"]["type"] != "edit":
-        return request, None
     try:
-        answer = desk.responses[item["last_response"].get("key", "")]
+        answer = desk.responses[last.get("key", "")]
     except (KeyError, ValueError, OSError):
         answer = None
     if not isinstance(answer, dict):
@@ -1002,7 +1028,9 @@ def attempt(desk: Desk, item_id: str, *, by: str, gate: GateArg = FROM_DESK, mac
     returned ``action``, nothing read from the item afterwards. A no is logged as
     ``equerry.item.refused``.
 
-    Returns ``{'ok', 'reason', 'action', 'before', 'events'}``: ``before`` lists earlier
+    Returns ``{'ok', 'reason', 'action', 'option', 'before', 'events'}``: ``action`` is the
+    item's own, or that of the option the principal chose, and ``option`` that option's id
+    (``None`` when the answer named none); ``before`` lists earlier
     handouts of the same action and args on this item (``at``, ``by``, ``revision``).
     """
     if not isinstance(by, str) or not by.strip() or len(by) > MAX_ACTOR:
@@ -1042,7 +1070,7 @@ def attempt(desk: Desk, item_id: str, *, by: str, gate: GateArg = FROM_DESK, mac
             if not created:  # whoever asks: this action, for this answer of the principal's, went out once
                 refusal = ("not_allowed", "this action was already handed out for the principal's answer")
         if refusal is None:
-            return {"ok": True, "reason": "", "action": action, "before": _handed_out_before(desk, claim), "events": []}
+            return {"ok": True, "reason": "", "action": action, "option": item["last_response"].get("option"), "before": _handed_out_before(desk, claim), "events": []}
     reason, detail = refusal
     known = isinstance(item, dict)
     subject = item_id if known else "attempt:" + hashlib.sha256(str(item_id).encode("utf-8")).hexdigest()[:16]
@@ -1051,4 +1079,4 @@ def attempt(desk: Desk, item_id: str, *, by: str, gate: GateArg = FROM_DESK, mac
     event = cloudevent("equerry.item.refused", {"reason": reason, "by": by, "detail": detail},
                        source=log.source, subject=subject, id=f"refused-act-{subject}-{revision}-{digest}", time=now)
     log.append(event)
-    return {"ok": False, "reason": detail, "action": None, "before": [], "events": [event]}
+    return {"ok": False, "reason": detail, "action": None, "option": None, "before": [], "events": [event]}

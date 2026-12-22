@@ -576,6 +576,7 @@ LastResponse = TypedDict(
         'key': NotRequired[str],
         'from': NotRequired[State],
         'after': NotRequired[Optional[str]],
+        'option': NotRequired[str],
     },
 )
 

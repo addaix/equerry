@@ -43,7 +43,7 @@ Writers: **raiser** (the producer that submitted it), **store** (the desk's writ
 | `remind_at` | date-time | no | verb (`later`), tick (clears it) | `2026-11-16T05:00:00Z` |
 | `reminder` | `{intent, verbatim, trigger, channel, done_when, echo, snoozes}` | no | the bosun (as raiser, `raised_by: secretary`) | see "A reminder" below |
 | `attention` | `{seen_at, seen_revision, shown_count}` | no | surfaces, via the store | the shown-ledger, per revision |
-| `last_response` | `{type, by, at, surface, revision, key?, from?, after?}` | no | store, from a verb | a copy for snapshots; the events are the record. `key`, `from` and `after` (the answer it replaced) let the writer of record redo an answer after a crash; `after` is new in this version, and an older version refuses an item that carries it, so upgrading the writer of record is one-way |
+| `last_response` | `{type, by, at, surface, revision, key?, from?, after?, option?}` | no | store, from a verb | a copy for snapshots; the events are the record. `key`, `from` and `after` (the answer it replaced) let the writer of record redo an answer after a crash; `after` is new in this version, and an older version refuses an item that carries it, so upgrading the writer of record is one-way |
 | `expectation` | `{text, check_at, key, revision, by, at, outcome?: {text, met, by, at}}` | no | store only: from a response's `expect`, `outcome` from `record_outcome` | what the latest decision's decider expected, compared with the result later (below); a raiser's value is dropped |
 | `created`, `updated` | date-time (UTC) | yes | store | `2026-11-09T14:03:00Z` |
 | `ext` | `{<source>: {…}}` | no | adapter | `ext.openloops.pattern`; nothing equerry reads |
@@ -63,8 +63,8 @@ The seven states of A2A, so an outside A2A agent needs no translation. `complete
 | `working` | `input-required` | the actor needs the principal again (a `respond` came back with a new proposal) | raiser or actor, with a revision bump |
 | `working` | `completed` / `failed` | receipt: the action was carried out, or failed | actor |
 | `working` | `input-required` | stall: no event for the configured period | tick (raises it to the principal with reason `stalled`) |
-| `input-required` | `working` | `accept` or `edit` with an `action_request`; `respond` | verb (principal's surface only) |
-| `input-required` | `completed` | `accept` with no `action_request` | verb |
+| `input-required` | `working` | `accept` or `edit` with an action to hand over; `respond` | verb (principal's surface only) |
+| `input-required` | `completed` | `accept` with no action to hand over | verb |
 | `input-required` | `rejected` | `ignore` | verb |
 | any non-terminal | `canceled` | raiser withdraws it; expiry with `on_expiry: cancel` | raiser; tick |
 | any | any | `later` | never: `later` sets `remind_at` and leaves the state as it was |
@@ -77,7 +77,7 @@ A response is a `VerbInvocation` (`equerry.item.responded` data): `item` (the it
 
 | Verb | Args | State | Log | Then |
 |---|---|---|---|---|
-| `accept` | optional `{option}` | `working` if there is an `action_request`, else `completed` | `responded`, `state_changed` | the dispatcher delivers the intent to `session`, or spawns one with the item as its brief |
+| `accept` | optional `{option}`: the id of the option chosen (its text, for an option that is only a text) | `working` if an action is handed over (the chosen option's when it names one, else the item's `action_request`), else `completed` | `responded`, `state_changed` | the dispatcher delivers the intent to `session`, or spawns one with the item as its brief |
 | `edit` | the edited `args` of the `action_request` | `working` | `responded`, `state_changed` | as `accept`, with the edited args |
 | `respond` | `text` | `working` | `responded`, `state_changed` | the text goes to the producer, who resolves the item or re-raises it with a new revision |
 | `ignore` | none, or `{reason: "not_for_me"}` | `rejected` | `responded`, `state_changed` | no effect; the refusal is labelled data for the representative; `not_for_me` says the item should never have reached the principal, and is what the decision stats' `precision` counts: of the answers, the share not labelled so, unknown until one is (any other reason or key in `args` is refused, at `record` and again at `apply`). It is chosen with the dismissal: a plain dismissal cannot be relabelled |
