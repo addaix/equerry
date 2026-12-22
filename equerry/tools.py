@@ -238,8 +238,10 @@ def consent_rule(action: str, *, table: str = "", facts: dict[str, Any] | str = 
     outrank a stricter rule in there; ``default`` names the shipped table. Takes ``facts`` and ``layers``
     as ``consent-decide`` does, never the raiser's ``args``, and writes nothing. Gives the ``rule``, its ``yaml`` (an entry for the file's
     ``rules:`` list, in the place of an empty ``[]``), what it ``covers`` (every action of the class on
-    that target), the setting ``now`` and ``with_rule``, the one ``on_a_desk`` whose gate keeps the
-    shipped table as its floor, and ``desk_refuses`` when such a desk would stop at the changed file.
+    that target), the setting ``now`` and ``with_rule``, the two ``on_a_desk`` whose gate keeps the
+    shipped table as its floor (with these facts resolved and without), ``desk_refuses`` when such a
+    desk would stop at the changed file, the table it was ``judged_against``, and ``not_ascii``: facts
+    whose letters may look like others or like nothing, escaped, to read before adding the rule.
     ``{"ok": false, "error": ...}`` when there is no rule to draft. See :func:`equerry.saved_rules.draft_rule`.
     """
     if not table:

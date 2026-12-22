@@ -71,7 +71,8 @@ def draft_rule(action: str, *, facts: Mapping[str, Any] | None = None, table: Ta
     words), ``now`` and ``with_rule`` (``{setting, from}`` without and with it; when ``with_rule`` is not
     ``allowed``, its ``from`` names the layer or the rule that holds it), ``on_a_desk`` (the setting on
     a desk with its own gate, where the shipped table stays the floor, when its ``forge_targets`` resolve
-    these facts and when it has none), ``desk_refuses`` (whether a desk that has read this table before
+    these facts and when it has none; one that resolves some of them falls between the two),
+    ``desk_refuses`` (whether a desk that has read this table before
     refuses the file with the rule in it, as looser, until the principal removes its latch),
     ``judged_against`` (the table's name), ``not_ascii`` (the facts with letters beyond ASCII, escaped:
     some look like others, or like nothing) and ``by_hand``.
