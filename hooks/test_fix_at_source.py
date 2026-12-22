@@ -3,11 +3,13 @@
 Run: ``python3 hooks/test_fix_at_source.py`` (stdlib ``unittest``; no dependencies).
 """
 
+import importlib.util
 import io
 import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -28,18 +30,25 @@ def setUpModule():
     """Put every temporary folder these tests make (git repositories, logs, settings) under one
     folder per run, removed when the run ends: left in /tmp they pile up, about 14,000 files a
     run. Made here and not at import, so collecting the module without running it makes none; a
-    killed run cannot remove its own, so the next run removes those a day old."""
+    killed run cannot remove its own, so the next run removes those a day old (this user's)."""
     unittest.addModuleCleanup(setattr, tempfile, "tempdir", tempfile.tempdir)
     parent = Path(tempfile.gettempdir())
     for old in parent.glob(_RUN_TMP_PREFIX + "*"):
         try:
-            if not old.is_symlink() and time.time() - old.stat().st_mtime > _LEFT_BEHIND_S:
+            found = old.lstat()
+            mine = stat.S_ISDIR(found.st_mode) and found.st_uid == os.getuid()
+            if mine and time.time() - found.st_mtime > _LEFT_BEHIND_S:
                 shutil.rmtree(old, ignore_errors=True)
         except OSError:  # another run removed it first
             pass
     run_tmp = tempfile.mkdtemp(prefix=_RUN_TMP_PREFIX)
     unittest.addModuleCleanup(shutil.rmtree, run_tmp, ignore_errors=True)
     tempfile.tempdir = run_tmp
+
+
+def tearDownModule():
+    """unittest runs a module's cleanups by itself, pytest does not (and again is harmless)."""
+    unittest.doModuleCleanups()
 
 
 CORRECTIONS = [
@@ -1388,9 +1397,14 @@ class RetireLeftovers(unittest.TestCase):
             folder = parent / (_RUN_TMP_PREFIX + name)
             (folder / "repo").mkdir(parents=True)
             os.utime(folder, (time.time() - age,) * 2)
-        one_test = [sys.executable, script, f"{type(self).__name__}.test_no_host_means_no_ssh_g"]
-        subprocess.run(one_test, env=env, check=True, capture_output=True)
-        self.assertEqual(left(), [_RUN_TMP_PREFIX + "running"])
+        name = "test_no_host_means_no_ssh_g"
+        runs = [[script, f"{type(self).__name__}.{name}"]]
+        if importlib.util.find_spec("pytest"):  # CI's runner; the hook itself needs none
+            runs.append(["-m", "pytest", "-q", "-p", "no:cacheprovider", f"{script}::{type(self).__name__}::{name}"])
+        for run in runs:
+            with self.subTest(run=run[0]):
+                subprocess.run([sys.executable, *run], env=env, check=True, capture_output=True)
+                self.assertEqual(left(), [_RUN_TMP_PREFIX + "running"])
 
     def test_no_host_means_no_ssh_g(self):
         asked, said = self.resolve("ssh://u@x@/o/r")
