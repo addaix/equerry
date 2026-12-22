@@ -1101,7 +1101,7 @@ GATE_LATCH = "gate.required"
 MAX_GATE_BYTES = 1 << 20
 #: The most a machine's latch may hold (the tables it keeps as floors) before it asks to be reset.
 MAX_LATCH_BYTES = 8 << 20  # the gate file and its table: a megabyte is far more than either needs
-_GATE_KEYS = frozenset({"table", "layers", "writer", "forge_targets", "teams"})
+_GATE_KEYS = frozenset({"table", "layers", "writer", "forge_targets", "egress_targets", "teams"})
 #: The keys a latch holds. One this version does not know is refused, never ignored: a reader that ignored a key
 #: and rewrote the latch without it would drop what a newer version held (#101).
 _LATCH_KEYS = frozenset({"loosest", "tables", "layers", "letters"})
@@ -1381,11 +1381,11 @@ def desk_gate(rootdir: str | Path) -> Gate | None:
     if not isinstance(data, dict):
         raise GateError(f"{GATE_FILE}: a JSON object with table and layers")
     if set(data) - _GATE_KEYS:
-        raise GateError(f"{GATE_FILE}: unknown keys (only table, layers, writer, forge_targets and teams)")
+        raise GateError(f"{GATE_FILE}: unknown keys (only table, layers, writer, forge_targets, egress_targets and teams)")
     writer = data.get("writer")
     if writer is not None and (not isinstance(writer, str) or not writer or machine_id(writer) != writer):
         raise GateError(f"{GATE_FILE}: writer is a machine id ([a-z0-9-]+), as equerry.events.machine_id gives it")
-    facts = _forge_facts_of(data.get("forge_targets"))
+    facts = _facts_of(data)
     table, table_entry = _gate_table(root, data.get("table", "default"))
     layers = data.get("layers", {})
     if not isinstance(layers, dict) or not all(isinstance(v, dict) for v in layers.values()):
@@ -1513,20 +1513,30 @@ def _letter_of(child: Path) -> dict[str, str] | None:
     return normal
 
 
-def _forge_facts_of(targets: Any) -> Any:
-    """The gate's ``facts`` seam from ``gate.json``'s ``forge_targets`` (``{action: argument}``), or ``None``
-    (the default: no facts are resolved). Each action is a name in the table's own form, each argument a plain
-    name; the forge is asked about the repository in that argument only (:func:`equerry.facts.forge_facts`)."""
-    if targets is None:
-        return None
+def _facts_of(data: Mapping[str, Any]) -> Any:
+    """The gate's ``facts`` seam from ``gate.json``'s ``forge_targets`` and ``egress_targets`` (each
+    ``{action: argument}``), or ``None`` (the default: no facts are resolved). The forge is asked about the
+    repository in that argument only (:func:`equerry.facts.forge_facts`), and the publication check about all
+    the action's arguments for that repository (:func:`equerry.facts.egress_facts`)."""
+    from equerry.facts import DFLT_DESK_CACHE_S, all_facts, egress_facts, forge_facts
+
+    targets = {key: _targets_of(data[key], key) for key in ("forge_targets", "egress_targets") if data.get(key) is not None}
+    forge, egress = targets.get("forge_targets", {}), targets.get("egress_targets", {})
+    if any(forge[action] != egress[action] for action in forge.keys() & egress.keys()):
+        raise GateError(f"{GATE_FILE}: forge_targets and egress_targets name different arguments for one action; "
+                        "its facts are about one repository")
+    make = {"forge_targets": forge_facts, "egress_targets": egress_facts}
+    return all_facts(*(make[key](targets=of, cache_s=DFLT_DESK_CACHE_S) for key, of in targets.items())) if targets else None
+
+
+def _targets_of(targets: Any, key: str) -> dict[str, str]:
+    """``targets`` when it maps action names, in the table's own form, to argument names."""
     ok = isinstance(targets, dict) and targets and all(
         isinstance(a, str) and isinstance(v, str) and re.fullmatch(r"[a-z][a-z0-9_]*", a) and re.fullmatch(r"[a-z][a-z0-9_]*", v)
         for a, v in targets.items())
     if not ok:
-        raise GateError(f"{GATE_FILE}: forge_targets maps an action to the name of the argument holding its repository")
-    from equerry.facts import DFLT_DESK_CACHE_S, forge_facts
-
-    return forge_facts(targets=targets, cache_s=DFLT_DESK_CACHE_S)
+        raise GateError(f"{GATE_FILE}: {key} maps an action to the name of the argument holding its repository")
+    return targets
 
 
 _RESET = ("to start again, remove this machine's latch (equerry.consent.gate_latch_path(<desk folder>) names it) "
