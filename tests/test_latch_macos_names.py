@@ -138,3 +138,45 @@ def test_a_comparison_that_fails_holds_the_folded_spelling_too(plain, monkeypatc
     for typed in ("Link", "link", "link"):
         with pytest.raises(GateError, match="looser"):
             desk_gate(f"{plain}/{typed}/../desk")
+
+
+def test_the_real_path_is_folded_too(names_ignore_case, tmp_path):
+    """Read through a link only; the folder is made again, and read by its own path in another case."""
+    root = _desk(tmp_path / "Real", "off")
+    (tmp_path / "link").symlink_to(root, target_is_directory=True)
+    desk_gate(tmp_path / "link")
+    root.rename(tmp_path / "aside")
+    _desk(tmp_path / "Real")
+    with pytest.raises(GateError, match="looser"):
+        desk_gate(tmp_path / "real")
+
+
+def test_a_folded_key_is_never_taken_for_a_typed_path(plain):
+    """Nor does it leave a marker that a spelling with ``..`` read later would be judged by."""
+    (plain / "a" / "x").mkdir(parents=True)
+    _desk(plain / "a" / "desk")
+    desk_gate(f"{plain}/A/x/../desk")
+    notes = gate_latch_path(plain / "a" / "desk").parent
+    typed = consent._note_of(f"{plain}/a/x/../desk", gate_latch_path(plain / "a" / "desk"))
+    assert not typed.exists() and not list(notes.glob("*.pending"))
+
+
+@pytest.mark.parametrize("second", ["a", "A"])
+def test_a_spelling_follows_a_moved_link_like_the_path_typed_one_way(plain, second):
+    """The third limit of ``_folded``: ``A`` and ``a`` are one path, so reading either moves both."""
+    first, other = plain / "r1", plain / "r2"
+    for place in (first, other):
+        place.mkdir()
+        _desk(place / "desk")
+    link = plain / "a"
+    link.symlink_to(first, target_is_directory=True)
+    desk_gate(f"{plain}/a/desk")
+    link.unlink()
+    link.symlink_to(other, target_is_directory=True)
+    desk_gate(f"{plain}/{second}/desk")
+    _desk(first / "desk", "off")
+    desk_gate(first / "desk")
+    assert desk_gate(f"{plain}/a/desk") is not None  # the second folder, never read as strict
+    _desk(first / "desk")
+    with pytest.raises(GateError, match="looser"):
+        desk_gate(first / "desk")

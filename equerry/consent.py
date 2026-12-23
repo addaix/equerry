@@ -1162,10 +1162,20 @@ def _spellings(rootdir: str | Path) -> list[str]:
 
 
 def _keys(rootdir: str | Path) -> list[str]:
-    """What the desk's notes are kept under: its spellings, then each as macOS compares it
+    """What the desk's notes are kept under: its spellings, then on macOS each as macOS compares it
     (:func:`_folded`), so another case of a name already read finds the note."""
     plain = _spellings(rootdir)
-    return list(dict.fromkeys((*plain, *map(_folded, plain))))
+    return list(dict.fromkeys((*plain, *_fold_keys(*plain))))
+
+
+#: Begins a folded key. No absolute path does, so a note kept under one is never taken for that of a
+#: path somebody typed.
+_FOLD = "fold:"
+
+
+def _fold_keys(*paths: str) -> list[str]:
+    """The folded key of each path; none where a name is its bytes."""
+    return [_FOLD + _folded(p) for p in paths] if sys.platform == "darwin" else []
 
 
 #: macOS's ``_PC_CASE_SENSITIVE`` (``<sys/unistd.h>``), which Python's ``os.pathconf_names`` leaves out
@@ -1179,9 +1189,11 @@ def _folded(path: str) -> str:
     it; one that cannot be asked is taken for macOS's usual, which ignores case (two desks that share a
     note hold each other: stricter, never looser). Elsewhere a name is its bytes: ``path`` unchanged.
 
-    Two limits: a folder first read under another case is not held when its path was last read by a
+    Three limits. A folder first read under another case is not held when its path was last read by a
     version without folded notes, or when a link in the path was moved in between to a volume with the
-    other rule."""
+    other rule. And two spellings are one here as well: once ``Desk`` has been read as another folder (a
+    link moved), ``desk`` follows it there, as a path typed one way always did, and no longer meets what
+    the first folder latched after that."""
     if sys.platform != "darwin":
         return path
     here, out = Path(path).anchor, []
@@ -1291,7 +1303,7 @@ def _latch_sources(rootdir: str | Path, *, uncertain: set[Path] | None = None) -
     unsure: list[Path] = []  # found only through a note held because a comparison failed
     notes = _path_notes(rootdir, mine)
     skip_marked: list[Path] = []  # the collapsed key's notes, skipped when this version wrote them fresh (#120)
-    collapsed = dict.fromkeys((_collapsed(rootdir), _folded(_collapsed(rootdir))))
+    collapsed = [_collapsed(rootdir), *_fold_keys(_collapsed(rootdir))]
     legacy = [n for n in (_note_of(p, mine) for p in collapsed) if n not in notes]
     if legacy and (not os.path.lexists(notes[0]) or os.path.lexists(_pending_of(notes[0]))):
         # a spelling with ``..`` not read since #99 changed its key: its note may still be under
@@ -1808,10 +1820,7 @@ def _note(root: Path, mine: Path) -> None:
     """Name ``mine`` in the note of each spelling of ``root``'s path. A note written where none was is
     marked (:data:`_FRESH`); a rewritten one keeps its mark or its lack of one, so a key that an
     earlier version may have written (for a spelling with ``..``, under its collapsed path) never
-    becomes one :func:`_latch_sources` skips. A folded key (:func:`_folded`) can be a spelling with
-    ``..`` that was never read here: its new note gets the marker of :func:`_take_over`, so that
-    spelling's own first read still judges its collapsed key."""
-    typed = _spellings(root)[0]
+    becomes one :func:`_latch_sources` skips."""
     with _notes_lock(mine.parent):
         for spelling in _keys(root):
             note = _note_of(spelling, mine)
@@ -1820,8 +1829,6 @@ def _note(root: Path, mine: Path) -> None:
                 continue  # names this latch under this spelling already
             # lexists, not exists: anything at the key (a link that dangles by now) may be an earlier version's
             fresh = not os.path.lexists(note) or (lines is not None and _fresh(note, lines))
-            if spelling != typed and os.pardir in Path(spelling).parts and not os.path.lexists(note):
-                _pending_of(note).touch()
             _replace(note, f"{mine.name}\n{spelling}{_FRESH if fresh else ''}\n")
 
 
@@ -1851,7 +1858,7 @@ def _redirect(root: Path, mine: Path, taken: set[str]) -> None:
                         pass  # pruning is housekeeping: it never stops a take-over
                 continue
             try:
-                same = spelling is not None and os.path.samefile(spelling, root)
+                same = spelling is not None and os.path.samefile(spelling.removeprefix(_FOLD), root)
             except OSError:
                 same = False
             if same:
@@ -1862,7 +1869,7 @@ def _inert(note: Path, lines: Sequence[str], spelling: str | None) -> bool:
     """Whether a note can never hold anything again: every latch it names (its own, and the one
     it held before a redirect) is gone, and nothing is at its path. A note that is damage, or
     that does not say its spelling, is kept: :func:`_latch_sources` reads either as a hold."""
-    if spelling is None or os.path.lexists(spelling):
+    if spelling is None or os.path.lexists(spelling.removeprefix(_FOLD)):
         return False
     names = [lines[0].strip()] + ([lines[2].strip()] if len(lines) > 2 and lines[2].strip() else [])
     if not all(_LATCH_NAME.fullmatch(n) for n in names):
