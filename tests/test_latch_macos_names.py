@@ -180,3 +180,39 @@ def test_a_spelling_follows_a_moved_link_like_the_path_typed_one_way(plain, seco
     _desk(first / "desk")
     with pytest.raises(GateError, match="looser"):
         desk_gate(first / "desk")
+
+
+def test_a_folded_spelling_already_read_does_not_judge_its_collapsed_path_again(plain):
+    """``a/x/../desk`` was read, so ``A/x/../desk`` is not new: reading it must not carry ``a/desk``
+    from the first folder to the second."""
+    (plain / "other" / "in").mkdir(parents=True)
+    (plain / "r2" / "x").mkdir(parents=True)
+    (plain / "r1").mkdir()
+    for place in ("r1", "r2", "other"):
+        _desk(plain / place / "desk")
+    (plain / "r1" / "x").symlink_to(plain / "other" / "in", target_is_directory=True)
+    link = plain / "a"
+    link.symlink_to(plain / "r1", target_is_directory=True)
+    desk_gate(f"{plain}/a/x/../desk")
+    desk_gate(f"{plain}/a/desk")
+    link.unlink()
+    link.symlink_to(plain / "r2", target_is_directory=True)
+    desk_gate(f"{plain}/A/x/../desk")
+    desk_gate(_desk(plain / "r1" / "desk", "off"))
+    with pytest.raises(GateError, match="looser"):
+        desk_gate(f"{plain}/a/desk")
+
+
+def test_a_folded_note_with_nothing_left_to_hold_is_pruned_like_any_other(plain):
+    """Kept while something is at its path, removed once nothing is."""
+    gone, stays = _desk(plain / "gone"), _desk(plain / "stays")
+    notes = []
+    for root in (gone, stays):
+        desk_gate(root)
+        latch = gate_latch_path(root)
+        notes.append(consent._note_of(consent._fold_keys(str(root))[0], latch))
+        latch.unlink()
+    gone.rename(plain / "elsewhere")
+    lines = [n.read_text(encoding="utf-8").split("\n") for n in notes]
+    found = [consent._inert(n, x, consent._note_spelling(n, x)) for n, x in zip(notes, lines)]
+    assert found == [True, False]
