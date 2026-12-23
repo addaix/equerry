@@ -1424,5 +1424,138 @@ class RetireLeftovers(unittest.TestCase):
         self.assertEqual((asked, said), ([], []))
 
 
+def _bash_call(command, uuid, call):
+    entry = _assistant_bash(command, uuid)
+    entry["message"]["content"][0]["id"] = call
+    return entry
+
+
+def _result(call, content="", *, error=False, **result):
+    """A tool result as Claude Code writes it: a dict for a command that ended well, a string
+    for one that failed or never ran."""
+    return {"type": "user", "uuid": "r-" + call,
+            "toolUseResult": "Error: " + content if error else dict({"stdout": content, "stderr": ""}, **result),
+            "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": call, "content": content, "is_error": error}]}}
+
+
+class StopReadsResults(unittest.TestCase):
+    """my_skills#352 row 1: a fix commit whose call never ran does not arm the Stop check."""
+
+    def pending(self, command, *args, **kw):
+        return fas.pending_trigger(_transcript([_bash_call(command, "a1", "c1"), _result("c1", *args, **kw)]))
+
+    def test_a_commit_that_never_ran_does_not_arm(self):
+        for command, content, error in (
+            (FIX_COMMITS[0], "PreToolUse:Bash hook error: this commit is held", True),
+            (FIX_COMMITS[0], "Permission to use Bash has been denied", True),
+            (FIX_COMMITS[0] + " && git push", "<tool_use_error>Blocked</tool_use_error>", True),
+        ):
+            with self.subTest(command=command, content=content):
+                self.assertIsNone(self.pending(command, content, error=error))
+
+    def test_whatever_is_not_proof_keeps_it_armed(self):
+        quiet = 'git commit -q -m "fix: x"'
+        for command, content, kw in (
+            (quiet, "", {}),
+            (FIX_COMMITS[0], "[main 1a2b3c4] fix: keep focus\n 1 file changed", {}),
+            (FIX_COMMITS[0] + " | tail -1", " 1 file changed, 2 insertions(+)", {}),
+            (FIX_COMMITS[0], "", {"backgroundTaskId": "b1"}),
+            # The commit was made, and that is why git status says there is nothing left.
+            (quiet + " && git status", "nothing to commit, working tree clean", {}),
+            (quiet + "\ngit push", "Exit code 1\nerror: failed to push some refs to 'x'", {"error": True}),
+            (quiet + "; ls nowhere", "Exit code 1\nfatal: whatever", {"error": True}),
+            # A pre-commit hook reformatted, and the second try was made.
+            (quiet + " || " + quiet, "ruff.....................Failed", {}),
+            # What a command before the commit printed is not the commit's refusal.
+            ("git status; git add -A; " + quiet, "no changes added to commit", {}),
+            ("git status && git add -A && " + quiet, "nothing added to commit but untracked files present", {}),
+            ("git status | head; " + FIX_COMMITS[0] + " >/dev/null", "nothing to commit, working tree clean", {}),
+            ('git commit -q -m "chore: y"; git add -A && ' + quiet, "no changes added to commit", {}),
+            ("./check; git add -A && " + quiet, "ruff.....................Failed", {}),
+            # A failed call may have made it: the status is a trap's, a pipe's, or a second try's.
+            (quiet, "Exit code 1\nnothing to commit, working tree clean", {"error": True}),
+            ("if " + quiet + "; then echo ok; fi; git add -A; " + quiet, "Exit code 1", {"error": True}),
+            ("set -e; trap 'git stash pop' EXIT; " + quiet, "Exit code 1", {"error": True}),
+            (quiet + " | grep x", "Exit code 1", {"error": True}),
+            (quiet, "Exit code 143\nCommand timed out", {"error": True}),
+            (quiet + " && pytest", "<tool_use_error>Cancelled: parallel tool call</tool_use_error>", {"error": True}),
+        ):
+            with self.subTest(command=command, content=content):
+                self.assertEqual(self.pending(command, content, **kw), "a1")
+
+    def test_a_call_with_no_result_yet_arms(self):
+        self.assertEqual(fas.pending_trigger(_transcript([_bash_call(FIX_COMMITS[0], "a1", "c1")])), "a1")
+
+    def test_a_failed_commit_leaves_the_correction_before_it_pending(self):
+        refused = "PreToolUse:Bash hook error: held"
+        t = _transcript([_user(CORRECTIONS[0], "u1"), _bash_call(FIX_COMMITS[0], "a1", "c1"),
+                         _result("c1", refused, error=True)])
+        self.assertEqual(fas.pending_trigger(t), "u1")
+        t = _transcript([_user(CORRECTIONS[0], "u1"), _assistant_text("Write-back: none: local", "a0"),
+                         _bash_call(FIX_COMMITS[0], "a1", "c1"), _result("c1", refused, error=True)])
+        self.assertEqual({k: fas.scan(t)[k] for k in ("pending", "resolved")}, {"pending": None, "resolved": "u1"})
+
+    def test_a_result_of_another_call_says_nothing_about_the_commit(self):
+        t = _transcript([_bash_call(FIX_COMMITS[0], "a1", "c1"), _bash_call("ls", "a2", "c2"),
+                         _result("c2", "PreToolUse:Bash hook error: x", error=True), _result("c1", "")])
+        self.assertEqual(fas.pending_trigger(t), "a1")
+
+    def test_an_entry_of_another_shape_never_raises(self):
+        for call in (["c1"], {"a": 1}, 7, None):
+            odd = _bash_call(FIX_COMMITS[0], "a1", call)
+            for content in (None, 5, {"a": 1}, ["x", None]):
+                result = {"type": "user", "uuid": "r", "message": {"content": [
+                    {"type": "tool_result", "tool_use_id": call, "content": content, "is_error": True}]}}
+                with self.subTest(call=call, content=content):
+                    self.assertEqual(fas.pending_trigger(_transcript([odd, result])), "a1")
+
+    def test_a_long_output_is_read_fast(self):
+        start = time.monotonic()
+        for text in ("." * 50000, "[" * 50000, "[a " * 20000, " " * 50000):
+            self.pending(FIX_COMMITS[0], "Exit code 1\n" + text, error=True)
+            fas._commit_succeeded({"tool_input": {"command": 'git commit -q -m "fix: x"'},
+                                   "tool_response": {"stdout": text, "stderr": text}})
+        self.assertLess(time.monotonic() - start, 2.0)
+
+    def test_a_result_given_as_blocks_is_read(self):
+        result = _result("c1", error=True)
+        del result["toolUseResult"]
+        result["message"]["content"][0]["content"] = [{"type": "text", "text": "Permission denied by a rule"}, None]
+        self.assertIsNone(fas.pending_trigger(_transcript([_bash_call(FIX_COMMITS[0], "a1", "c1"), result])))
+
+
+class ShellForms(unittest.TestCase):
+    """my_skills#352 rows 2 and 3."""
+
+    def test_a_commit_after_case_parameter_and_arithmetic_forms_is_seen(self):
+        for before in ("x=$(case $a in a) echo 1;; b) echo 2;; esac); ",
+                       'x="$(case $a in\n (a) echo 1;;\n b|c) echo 2;;\nesac)" && ',
+                       "if case $a in a) true;; esac; then ",
+                       "case $a in a) ", "case $a in (a) ",
+                       "y=${x// #/}; ", "y=${x//;/ }\n", 'y=${x:-"a}b"}; ', 'y=${x:-$(date; echo ")")}; ',
+                       'n=$(( ${#a} + "(" )); ', "n=$(( '(' ))\n", 'echo "$(( "(" ))" && '):
+            with self.subTest(before=before):
+                self.assertTrue(fas.is_fix_commit(before + 'git commit -m "fix: x"'))
+
+    def test_a_mention_inside_a_parameter_expansion_is_not_a_commit(self):
+        for command in ('echo ${x:-git commit -m "fix: x"}', "echo ${x//;git commit -m fix/}"):
+            with self.subTest(command=command):
+                self.assertFalse(fas.is_fix_commit(command))
+
+    def test_an_opener_or_a_flag_inside_quotes_starts_no_message(self):
+        for command in ('git commit --trailer "x: a <<B c"\nfix the build',
+                        "git commit -F msg --trailer 'a: <<B'\nfix it", 'git commit --trailer "x -m fix it"'):
+            with self.subTest(command=command):
+                self.assertFalse(fas.is_fix_commit(command))
+        self.assertTrue(fas.is_fix_commit('git commit --trailer "x: a <<B c" -m "fix: x"'))
+
+    def test_the_new_forms_stay_fast(self):
+        for command in ("${" * 50000, "case a in a) " * 20000, "$((" * 30000, "$(('" * 20000, "{ " * 40000):
+            start = time.monotonic()
+            fas.is_fix_commit(command + " commit")
+            self.assertLess(time.monotonic() - start, 2.0)
+
+
 if __name__ == "__main__":
     unittest.main()
