@@ -21,8 +21,8 @@ One script, three registrations (``hooks/registrations.json``, in ``settings.jso
     which prints nothing when it succeeds, no sign of a failure), log the trigger and inject
     one line asking for the fix's origin (the line once per session). A command only counts
     as a commit where a command starts, outside quotes. In a compound command the output of
-    the other commands is read too: a line only a remote's refusal prints (a later ``git
-    push``) is passed over, any other ``fatal:`` or ``error:`` hides a quiet commit. A quiet
+    the other commands is read too: a line only a remote's refusal prints is passed over
+    when nothing before the commit talks to a remote (it is a later ``git push``'s), any other ``fatal:`` or ``error:`` hides a quiet commit. A quiet
     commit that failed behind ``2>/dev/null || true`` counts as made: nothing shows it.
 ``Stop``
     Read the transcript since the last compaction. If a trigger (a strong correction
@@ -227,34 +227,31 @@ _PREFIXES = re.compile(
     r"(?:(?:\w+=(?:\$\([^()\n]*\)|[^\s;&|()<>])*|env|nice(?:\s+-n\s*-?\d+)?|time|command|sudo|then|do|else|\{|!)\s+)*"
 )
 COMMITTED = re.compile(r"(?m)^\[[^\]\n]+ [0-9a-f]{7,}\]")  # git's "[branch abc1234] subject"
-# What only a commit that did not happen prints (the last: a pre-commit hook's verdict).
-_REFUSED = (
-    r"nothing to commit|nothing added to commit|no changes added to commit|aborting commit|"
-    r"fatal: not a git repository|error: gpg failed to sign|fatal: failed to write commit object"
+# What git prints when a commit did not happen. ``git commit -q`` prints nothing at all when it
+# succeeds, so a quiet commit is judged by the absence of these.
+NOT_COMMITTED = re.compile(
+    r"(?im)^(?:nothing to commit|nothing added to commit|no changes added to commit|"
+    r"fatal:|error:|aborting commit)|(?<!\.)\.{3,}\s*Failed\s*$"  # the last: a pre-commit hook's verdict
 )
-_HOOK_FAILED = r"\.{3,}\s*Failed\s*$"
-COMMIT_REFUSED = re.compile(rf"(?im)^(?:{_REFUSED})|{_HOOK_FAILED}")
-# The same, or any error line. ``git commit -q`` prints nothing at all when it succeeds, so a
-# quiet commit is judged by the absence of these.
-NOT_COMMITTED = re.compile(rf"(?im)^(?:{_REFUSED}|fatal:|error:)|{_HOOK_FAILED}")
 # A failure only a command that talks to a remote prints (``git push`` after the commit): a commit
 # never does, so such a line says nothing about it. "remote:" lines are the server's own words.
 _REMOTE_FAILURE = re.compile(
-    r"(?im)^(?:remote:|error: failed to push some refs|error: src refspec|"
+    r"(?im)^(?:remote:|error: (?:failed to push some refs|src refspec|RPC failed|"
+    r"Repository not found|Permission to \S+ denied)|"
     r"fatal: (?:unable to access|could not read (?:from remote repository|Username|Password)|"
     r"Authentication failed|the remote end hung up|The current branch .* has no upstream branch|"
     r"No configured push destination|repository '[^'\n]*' not found|"
     r"'[^'\n]*' does not appear to be a git repository)).*$"
 )
+# The git commands that talk to a remote (one before the commit may be why it was not made).
+_REMOTE_COMMANDS = frozenset({"pull", "fetch", "push", "clone", "ls-remote", "submodule"})
 # How the transcript words a Bash call that never ran: refused by a hook, by the permission
-# system, by the tool itself, or by the human. One that ran and failed starts "Exit code N".
-_NEVER_RAN = re.compile(
-    r"(?:Error: )?(?:PreToolUse:|Permission |<tool_use_error>|The user doesn't want to proceed)"
-)
-# What may follow a commit that is a command's last: a pager, "|| true", closing brackets.
-_NOTHING_AFTER = re.compile(
-    r"\s*(?:\|\s*(?:tail|head|cat)\b[^|;&\n]*)?(?:\|\|\s*(?:true|:)\s*)?[\s;)}]*\Z"
-)
+# system or by the tool itself (one that was cancelled may have been running).
+_NEVER_RAN = re.compile(r"(?:Error: )?(?:PreToolUse:|Permission |<tool_use_error>(?!Cancelled))")
+# How it words one that ran and failed. Above 128 a signal or a timeout ended it.
+_FAILED = re.compile(r"(?:Error: )?Exit code (\d{1,3})\b")
+_NOTHING_AFTER = re.compile(r"[\s;)}]*\Z")  # after a commit that is a command's last
+_NEGATED = re.compile(r"(?:^|[\s;&|(])!\s")  # "! git commit": fails when the commit is made
 # A quiet flag among a commit's own arguments (-q, --quiet, -qam), quoted text blanked out.
 QUIET_FLAG = re.compile(r"(?:^|\s)(?:--quiet|-[a-zA-Z]*q[a-zA-Z]*)(?=[\s\"']|$)")
 
@@ -630,7 +627,7 @@ def scan(transcript_path):
                     for block in msg["content"]:
                         if isinstance(block, dict) and block.get("type") == "tool_result":
                             call = block.get("tool_use_id")
-                            if call in calls and _made_no_commit(calls[call], entry, block):
+                            if isinstance(call, str) and call in calls and _made_no_commit(calls[call], block):
                                 failed.add(call)
                 if kind == "user" and _typed_by_human(entry):
                     if is_correction(_typed_text(_user_text(msg)), strong_only=True):
@@ -645,7 +642,7 @@ def scan(transcript_path):
                             command = (block.get("input") or {}).get("command", "")
                             if is_fix_commit(command):
                                 happened.append((entry.get("uuid") or "commit", block.get("id")))
-                                if block.get("id"):
+                                if isinstance(block.get("id"), str):
                                     calls[block["id"]] = command
     except OSError:
         pass
@@ -654,7 +651,7 @@ def scan(transcript_path):
         if event is None:
             if pending:
                 resolved, pending = pending, None
-        elif event[1] not in failed:
+        elif not (isinstance(event[1], str) and event[1] in failed):
             pending = event[0]
     return {"pending": pending, "resolved": resolved, "headless": headless}
 
@@ -759,35 +756,39 @@ def _commit_succeeded(event):
     if COMMITTED.search(out):
         return True
     command = (event.get("tool_input") or {}).get("command", "")
-    printed = _REMOTE_FAILURE.sub("", out + "\n" + (resp.get("stderr") or ""))
-    return _quiet_commit(command) and not NOT_COMMITTED.search(printed)
+    if not _quiet_commit(command):
+        return False
+    printed = out + "\n" + (resp.get("stderr") or "")
+    plain, calls = _fix_commits(command)
+    if _REMOTE_COMMANDS.isdisjoint(plain[:calls[0][1]].split()):
+        printed = _REMOTE_FAILURE.sub("", printed)
+    return not NOT_COMMITTED.search(printed)
 
 
-def _made_no_commit(command, entry, block):
-    """Does a transcript's result (``block`` of ``entry``) prove that the fix commit in
-    ``command`` was not made?
+def _made_no_commit(command, block):
+    """Does a transcript's ``tool_result`` block prove that the fix commit in ``command`` was
+    not made?
 
     Stricter than :func:`_commit_succeeded`, which needs a sign of success before it speaks:
     this one disarms the Stop check, so whatever is not proof keeps it armed. Proof is a call
-    that never ran, or git's refusal when the commit is the only one and the last thing the
-    command does (after it, a ``git status`` prints "nothing to commit" because the commit was
-    made). Output that was cut or redirected, or a commit still in the background, is no proof.
+    that never ran, or one that failed when the commit is the last thing it does, so that the
+    exit status is the commit's own (or that of what stopped the command before it). What was
+    printed is no proof: a ``git status`` before or after says "nothing to commit" as well.
     """
-    result, text = entry.get("toolUseResult"), block.get("content")
-    if isinstance(result, dict):
-        if result.get("backgroundTaskId"):
-            return False
-        text = "\n".join(str(result.get(k) or "") for k in ("stdout", "stderr"))
-    elif isinstance(text, list):
+    if not block.get("is_error"):
+        return False
+    text = block.get("content")
+    if isinstance(text, list):
         text = "\n".join(str(b.get("text") or "") for b in text if isinstance(b, dict))
     if not isinstance(text, str):
         return False
-    if block.get("is_error") and _NEVER_RAN.match(text):
+    if _NEVER_RAN.match(text):
         return True
-    if COMMITTED.search(text) or not COMMIT_REFUSED.search(text):
+    failed = _FAILED.match(text)
+    if not failed or int(failed.group(1)) > 128 or COMMITTED.search(text):
         return False
     plain, calls = _fix_commits(command)
-    return len(calls) == 1 and bool(_NOTHING_AFTER.match(plain, calls[0][1]))
+    return bool(len(calls) == 1 and _NOTHING_AFTER.match(plain, calls[0][1]) and not _NEGATED.search(plain))
 
 
 def handle(event, *, settings=None, state_dir=STATE_DIR, log_file=None, settle_seconds=1.0):
