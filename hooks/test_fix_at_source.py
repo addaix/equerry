@@ -1542,18 +1542,29 @@ class LastReviewOf169(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(self.pending(_result("c1", text, error=True)), armed)
 
-    def test_the_last_result_of_a_call_counts(self):
+    def test_a_call_with_any_other_result_ran(self):
         refused = _result("c1", "PreToolUse:Bash hook error: x", error=True)
         made = _result("c1", "[main 1a2b3c4] fix: x")
         self.assertEqual(self.pending(refused, made), "a1")
-        self.assertIsNone(self.pending(made, refused))
+        self.assertEqual(self.pending(made, refused), "a1")
 
-    def test_an_entry_whose_message_is_no_object_is_passed_over(self):
-        for message in ("text", 7, ["x"]):
-            for extra in ({}, {"isMeta": True}, {"turnOrigin": "hook"}):
-                for kind in ("user", "assistant"):
-                    with self.subTest(message=message, extra=extra, kind=kind):
-                        self.assertEqual(self.pending({"type": kind, "uuid": "r", "message": message, **extra}), "a1")
+    def test_an_entry_of_no_known_shape_is_passed_over(self):
+        user, assistant = {"type": "user", "uuid": "r"}, {"type": "assistant", "uuid": "r"}
+        bash = {"type": "tool_use", "name": "Bash", "id": "c2"}
+        for entry in (
+            ["user"], "user", {**user, "message": "commit"}, {**user, "message": 7, "isMeta": True},
+            {**user, "message": ["x"], "turnOrigin": "hook"}, {**assistant, "message": "commit"},
+            {**assistant, "message": {"content": [{"type": "text", "text": None}, {"type": "text", "text": 5}, "user"]}},
+            {**assistant, "message": {"content": [{**bash, "input": "commit"}]}},
+            {**assistant, "message": {"content": [{**bash, "input": {"command": ["commit"]}}]}},
+            {**assistant, "message": {"content": [{**bash, "input": {"command": {"commit": 1}}}]}},
+        ):
+            with self.subTest(entry=entry):
+                self.assertEqual(self.pending(entry), "a1")
+        t = _transcript([_bash_call(FIX_COMMITS[0], "a1", "c1")])
+        with open(t, "a", encoding="utf-8") as f:
+            f.write('{"user": ' + "[" * 100_000 + "\n")
+        self.assertEqual(fas.pending_trigger(t), "a1")
 
     def test_a_subshell_in_a_substitution_is_no_arithmetic(self):
         commit = 'git commit -m "fix: x"'
@@ -1570,16 +1581,40 @@ class LastReviewOf169(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertTrue(fas.is_fix_commit(command))
 
+    def test_a_shift_after_a_bracket_of_its_own_hides_nothing(self):
+        for command in (
+            "x=$(( $(case a in a) echo 1;; esac) << n ))",
+            'x="$(( $(case a in a) echo 1;; esac) << n ))"',
+            "x=$(( `case a in a) echo 1;; esac` << n ))",
+            "x=$(( $(echo 1 # )\n) << n ))",
+            "x=$(( ${v%)*} << n ))",
+            'x="$(( ${v//)/} << n ))"',
+            "x=$(( 1 << n ) )",
+            "x=${ ((1<<n)); }",
+        ):
+            with self.subTest(command=command):
+                self.assertTrue(fas.is_fix_commit(command + '\ngit commit -m "fix: x"'))
+
+    def test_the_program_of_a_commit_is_the_word_that_ends_in_git(self):
+        for program, commit in (
+            ("git", True), ("/usr/bin/git", True), ("$(brew)/git", True), ("a/" * 80 + "git", True),
+            ("x" * 300 + "/git", True), ("X=1 ./git", True), ("lazygit", False), ("/bin/xgit", False), ("git/x", False),
+        ):
+            with self.subTest(program=program[:20]):
+                self.assertEqual(fas.is_fix_commit(program + ' commit -m "fix: x"'), commit)
+
     def test_a_command_in_braces_after_a_dollar_is_read(self):
         commit = 'git commit -m "fix: x"'
-        for command in ("x=${ true; " + commit + "; }", "x=${ " + commit + "; }", "x=${| " + commit + "; }"):
+        for command in ("x=${ true; " + commit + "; }", "x=${ " + commit + "; }", "x=${| " + commit + "; }",
+                        'git commit --author ${ echo a; } -m "fix: x"'):
             with self.subTest(command=command):
                 self.assertTrue(fas.is_fix_commit(command))
         self.assertFalse(fas.is_fix_commit("x=${y:-a; " + commit + "}"))
 
     def test_brackets_that_never_close_are_read_fast(self):
         start = time.monotonic()
-        for unit in ("(", "(((", "$((", "$((a) ", "$(( ", '"$((', "${ ", "${"):
+        for unit in ("(", "(((", "((a/", "$((", "$((a) ", "$(( ", '"$((', "${ ", "${", "$(git -c ",
+                     "$(" * 127 + "/"):
             fas.is_fix_commit(unit * (24000 // len(unit)) + " commit")
         self.assertLess(time.monotonic() - start, 3.0)
 

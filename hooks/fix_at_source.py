@@ -216,11 +216,14 @@ MESSAGE_START = re.compile(
 # Where MESSAGE_START can begin: searched only inside a call's own arguments.
 _MESSAGE_CANDIDATE = re.compile(r"\s-[a-zA-Z]*m|\s--message[=\s]|<<")
 _HEREDOC_NEXT = re.compile(r"\s*<<")  # -m "$(cat <<'EOF'": the subject is the heredoc's first line
-_ARITHMETIC_WASTE = 100_000  # characters read to find that a "$((" is no arithmetic, in all
 _SEG_LOOKAHEAD = 64  # ends scanned for a command start's own segment end
 FIX_SUBJECT = re.compile(r"""(?i)\s*["']?\s*(?:(?:bug|hot)?fix(?:es|ed)?\b(?!-))""")
-# A git commit, matched only where a command starts (so no search over the whole command).
-COMMIT_CALL = re.compile(r"(?:[^\s/]{0,255}/){0,64}git(?:\s+(?:-[cC]\s+\S+|--[\w-]+(?:=\S+)?))*\s+commit\b")
+# A git commit from its ``git`` on: read only where that ends the first word of a command, a path
+# or not (:func:`_calls_in`). The options are counted so that hostile input stays cheap.
+COMMIT_CALL = re.compile(r"git(?:\s+(?:-[cC]\s+\S+|--[\w-]+(?:=\S+)?)){0,100}\s+commit\b")
+_BLANK = re.compile(r"\s|\Z")
+# What :func:`_lex` can read in two ways.
+_TWO_READINGS = re.compile(r"\$\(\(|\$\{[\s|]")
 # What may stand between where a command starts and its program: assignments (X=1) and
 # wrappers or keywords (env, nice -n 10, time, command, sudo, then, do, else, {, !).
 _PREFIXES = re.compile(
@@ -295,7 +298,7 @@ _HEREDOC = re.compile(r"""<<(-?)\s*\\?(["']?)([A-Za-z_][\w.-]*)\2""")
 _CASE_WORD = re.compile(r"(?:(?:then|do|else|\{|!)[ \t]+)*(case|esac)(?![\w=-])")
 
 
-def _lex(command):
+def _lex(command, *, as_shell=False):
     """``(plain, starts, ends)`` of a shell command line, in one left-to-right pass.
 
     ``plain`` is ``command`` with every quoted character (the quotes too), comment and
@@ -306,7 +309,9 @@ def _lex(command):
     which end the arguments of a command at that depth or deeper. The depth counts the
     open ``(``, ``$(`` and ``"..."`` around a position, so a ``;`` inside a ``$( )`` in a
     commit's message does not end the commit's arguments. A ``case`` pattern's ``)`` closes
-    nothing and begins a command, and nothing in ``${...}`` is a comment or a separator (``${ command; }`` is plain shell). Not a
+    nothing and begins a command, and nothing in ``${...}`` is a comment or a separator.
+    ``$((`` opens arithmetic, but also ``$( (a) && b )`` written without blanks, and ``${`` and a
+    blank or ``|`` a command in bash 5.3: ``as_shell`` reads both as shell. Not a
     full shell grammar (backquotes, for one, are not modelled): enough to tell a command from
     a mention of one.
     """
@@ -334,27 +339,15 @@ def _lex(command):
             j += 2 if command[j] == "\\" and quote == '"' else 1
         return j + 1
 
-    wasted = 0  # characters read after a "$((" that turned out to be no arithmetic
-
-    def past_arithmetic(j):
-        """``j`` at ``$((``: the position after its ``))`` (its ``<<`` is a shift), or None for
-        a subshell in a ``$( )``, whose two last ``)`` are apart: ``$((a) && b)``."""
-        nonlocal wasted
-        if wasted > _ARITHMETIC_WASTE:
-            return None
-        begin, j, parens = j, j + 3, 2
-        while j < n:
+    def past_arithmetic(j):  # j at "$((": the position after its "))"; its << is a shift
+        j, parens = j + 3, 2
+        while j < n and parens:
             if command[j] in "'\"":
                 j = past_quote(j)
                 continue
             parens += {"(": 1, ")": -1}.get(command[j], 0)
-            if parens == 1 and command[j] == ")":
-                if command.startswith("))", j):
-                    return j + 2
-                break
             j += 2 if command[j] == "\\" else 1
-        wasted += j - begin
-        return None
+        return min(j, n)
 
     start_at(0)
     while i < n:
@@ -368,7 +361,8 @@ def _lex(command):
                 frames.pop()
                 depth -= 1
                 i += 1
-            elif command.startswith("$((", i) and (j := past_arithmetic(i)):
+            elif not as_shell and command.startswith("$((", i):
+                j = past_arithmetic(i)
                 out[i:j] = "\0" * (j - i)
                 i = j
             elif command.startswith("$(", i):
@@ -394,8 +388,8 @@ def _lex(command):
             frames.append(['"', 0, []])
             depth += 1
             i += 1
-        elif kind == "n" and command.startswith(("${ ", "${\t", "${\n", "${|"), i):
-            i += 2  # bash 5.3's ${ command; }: plain shell
+        elif as_shell and kind == "n" and _TWO_READINGS.match(command, i) and command[i + 1] == "{":
+            i += 2
             start_at(i)
         elif command.startswith("${", i):
             frames.append(["{", 0, []])
@@ -404,8 +398,8 @@ def _lex(command):
             if c == "}":
                 frames.pop()
                 i += 1
-            elif command.startswith("$((", i) and (j := past_arithmetic(i)):
-                i = j
+            elif not as_shell and command.startswith("$((", i):
+                i = past_arithmetic(i)
             elif command.startswith("$(", i):
                 frames.append(["n", 0, []])
                 depth += 1
@@ -418,8 +412,8 @@ def _lex(command):
             j = n if j < 0 else j
             out[i:j] = "\0" * (j - i)
             i = j
-        elif command.startswith("$((", i) and (j := past_arithmetic(i)):
-            i = j  # arithmetic: its << is a shift, its ( ) no command
+        elif not as_shell and command.startswith("$((", i):  # arithmetic: its << is a shift, its ( ) no command
+            i = past_arithmetic(i)
         elif command.startswith("<<<", i):
             i += 3  # a here-string, not a heredoc
         elif command.startswith("<<", i):
@@ -485,17 +479,24 @@ def _fix_commit_calls(command):
     reads them: ``echo "git commit -m 'fix: x'"``, ``rg 'git commit -q -m "fix' .`` and a
     heredoc that shows a commit mention one without making one. Its subject is its own first
     message (the heredoc's first line for ``-m "$(cat <<'EOF'"``); a later ``-m`` is a body
-    paragraph.
+    paragraph. What the shell can take in two ways is read both ways, and either counts: a wrong
+    reading of a ``<<`` or a quote there would hide the rest of the command.
     """
     command = command or ""
     if "commit" not in command:
         return []
-    plain, starts, ends = _lex(command)
+    return _calls_in(command) or (_calls_in(command, as_shell=True) if _TWO_READINGS.search(command) else [])
+
+
+def _calls_in(command, **reading):
+    """:func:`_fix_commit_calls` in one reading of ``command`` (:func:`_lex`)."""
+    plain, starts, ends = _lex(command, **reading)
+    word_from = word_end = -1  # the last blank looked for: many starts can share one long word
     end_positions = [pos for pos, _ in ends]
     calls = []  # (match, depth), in order
     for at, depth in starts:
-        if at >= len(command) or plain[at] in "\0(":
-            continue  # quoted, or a "(", after which the next start stands
+        if at >= len(command) or plain[at] == "\0":
+            continue
         k0 = bisect.bisect_right(end_positions, at)
         seg_end = len(command)  # never past its segment: the first end at its depth or shallower
         for k in range(k0, min(len(ends), k0 + _SEG_LOOKAHEAD)):
@@ -505,7 +506,11 @@ def _fix_commit_calls(command):
         else:
             if k0 + _SEG_LOOKAHEAD < len(ends):
                 seg_end = ends[k0][0]  # too deep a nest to follow: the next end
-        call = COMMIT_CALL.match(command, _PREFIXES.match(command, at, seg_end).end(), seg_end)
+        word = _PREFIXES.match(command, at, seg_end).end()
+        if not word_from <= word <= word_end:
+            word_from, word_end = word, _BLANK.search(command, word).start()
+        git = word_end - 3
+        call = (git == word or (git > word and command[git - 1] == "/")) and COMMIT_CALL.match(command, git, seg_end)
         if call:
             calls.append((call, depth))
     # Each call's arguments end at the first end, after it, at its own depth or shallower: one
@@ -601,7 +606,7 @@ def scan(transcript_path):
     fix, unless its result says the call never ran (:func:`_never_ran`).
     """
     happened = []  # in order: (uuid of a trigger, its tool call's id or None), or None for a marker
-    never_ran = set()  # ids of the tool calls that never ran
+    never_ran, ran = set(), set()  # ids of the tool calls whose result says so, or anything else
     headless = False
     try:
         with open(transcript_path, encoding="utf-8", errors="replace") as f:
@@ -615,30 +620,26 @@ def scan(transcript_path):
                     continue  # cheap prefilter before json parsing
                 try:
                     entry = json.loads(line)
-                except ValueError:
-                    continue
-                kind, msg = entry.get("type"), entry.get("message") or {}
-                if not isinstance(msg, dict):
-                    continue
-                if kind == "user" and isinstance(msg.get("content"), list):
-                    for block in msg["content"]:
-                        if isinstance(block, dict) and block.get("type") == "tool_result":
+                    kind, msg = entry.get("type"), entry.get("message") or {}
+                    blocks = msg.get("content")
+                    blocks = [b for b in blocks if isinstance(b, dict)] if isinstance(blocks, list) else []
+                    if kind == "user":
+                        for block in blocks:
                             call = block.get("tool_use_id")
-                            if isinstance(call, str):  # the last result of a call counts
-                                (never_ran.add if _never_ran(block) else never_ran.discard)(call)
-                if kind == "user" and _typed_by_human(entry):
-                    if is_correction(_typed_text(_user_text(msg)), strong_only=True):
-                        happened.append((entry.get("uuid") or "prompt", None))
-                elif kind == "assistant" and isinstance(msg.get("content"), list):
-                    for block in msg["content"]:
-                        if not isinstance(block, dict):
-                            continue
-                        if block.get("type") == "text" and has_marker(block.get("text", "")):
-                            happened.append(None)
-                        elif block.get("type") == "tool_use" and block.get("name") == "Bash":
-                            if is_fix_commit((block.get("input") or {}).get("command", "")):
-                                call = block.get("id") if isinstance(block.get("id"), str) else None
-                                happened.append((entry.get("uuid") or "commit", call))
+                            if block.get("type") == "tool_result" and isinstance(call, str):
+                                (never_ran if _never_ran(block) else ran).add(call)
+                        if _typed_by_human(entry) and is_correction(_typed_text(_user_text(msg)), strong_only=True):
+                            happened.append((entry.get("uuid") or "prompt", None))
+                    elif kind == "assistant":
+                        for block in blocks:
+                            if block.get("type") == "text" and has_marker(str(block.get("text") or "")):
+                                happened.append(None)
+                            elif block.get("type") == "tool_use" and block.get("name") == "Bash":
+                                if is_fix_commit((block.get("input") or {}).get("command", "")):
+                                    call = block.get("id") if isinstance(block.get("id"), str) else None
+                                    happened.append((entry.get("uuid") or "commit", call))
+                except (ValueError, TypeError, AttributeError, LookupError, RecursionError):
+                    continue  # one entry of a shape not known never turns the check off
     except OSError:
         pass
     pending = resolved = None
@@ -646,7 +647,7 @@ def scan(transcript_path):
         if event is None:
             if pending:
                 resolved, pending = pending, None
-        elif event[1] not in never_ran:
+        elif event[1] not in never_ran or event[1] in ran:
             pending = event[0]
     return {"pending": pending, "resolved": resolved, "headless": headless}
 
