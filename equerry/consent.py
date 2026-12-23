@@ -1177,7 +1177,11 @@ def _folded(path: str) -> str:
     folder (unless its volume is case-sensitive), and so do ``é`` as one character or as two, while
     ``realpath`` keeps what was typed (#138). Each name is folded by the rule of the volume that holds
     it; one that cannot be asked is taken for macOS's usual, which ignores case (two desks that share a
-    note hold each other: stricter, never looser). Elsewhere a name is its bytes: ``path`` unchanged."""
+    note hold each other: stricter, never looser). Elsewhere a name is its bytes: ``path`` unchanged.
+
+    Two limits: a folder first read under another case is not held when its path was last read by a
+    version without folded notes, or when a link in the path was moved in between to a volume with the
+    other rule."""
     if sys.platform != "darwin":
         return path
     here, out = Path(path).anchor, []
@@ -1804,7 +1808,10 @@ def _note(root: Path, mine: Path) -> None:
     """Name ``mine`` in the note of each spelling of ``root``'s path. A note written where none was is
     marked (:data:`_FRESH`); a rewritten one keeps its mark or its lack of one, so a key that an
     earlier version may have written (for a spelling with ``..``, under its collapsed path) never
-    becomes one :func:`_latch_sources` skips."""
+    becomes one :func:`_latch_sources` skips. A folded key (:func:`_folded`) can be a spelling with
+    ``..`` that was never read here: its new note gets the marker of :func:`_take_over`, so that
+    spelling's own first read still judges its collapsed key."""
+    typed = _spellings(root)[0]
     with _notes_lock(mine.parent):
         for spelling in _keys(root):
             note = _note_of(spelling, mine)
@@ -1813,6 +1820,8 @@ def _note(root: Path, mine: Path) -> None:
                 continue  # names this latch under this spelling already
             # lexists, not exists: anything at the key (a link that dangles by now) may be an earlier version's
             fresh = not os.path.lexists(note) or (lines is not None and _fresh(note, lines))
+            if spelling != typed and os.pardir in Path(spelling).parts and not os.path.lexists(note):
+                _pending_of(note).touch()
             _replace(note, f"{mine.name}\n{spelling}{_FRESH if fresh else ''}\n")
 
 

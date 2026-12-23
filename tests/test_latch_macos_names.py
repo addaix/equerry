@@ -94,3 +94,47 @@ def test_elsewhere_a_name_is_its_bytes(monkeypatch, tmp_path):
     path = os.path.realpath(tmp_path / "Desk")
     assert consent._folded(path) == path
     assert consent._keys(Path(path)) == [path]
+
+
+@pytest.fixture
+def plain(names_ignore_case, tmp_path):
+    """``tmp_path`` typed as it is folded, so that a folded key can be a spelling typed later."""
+    path = Path(consent._folded(str(tmp_path)))
+    assert path.samefile(tmp_path)
+    return path
+
+
+def test_a_spelling_noted_only_by_its_fold_still_judges_its_collapsed_path(plain):
+    """``A/x/../desk`` notes ``a/x/../desk`` as well, which nobody has read: once ``a`` is swapped,
+    its first read must still find the latch of ``a/desk``."""
+    (plain / "r1").mkdir()
+    _desk(plain / "r1" / "desk", "off")
+    (plain / "r3" / "sub").mkdir(parents=True)
+    _desk(plain / "r3" / "desk")
+    (plain / "r1" / "x").symlink_to(plain / "r3" / "sub", target_is_directory=True)
+    (plain / "r2" / "x").mkdir(parents=True)
+    _desk(plain / "r2" / "desk")
+    link = plain / "a"
+    link.symlink_to(plain / "r1", target_is_directory=True)
+    desk_gate(f"{plain}/a/desk")
+    desk_gate(f"{plain}/A/x/../desk")
+    link.unlink()
+    link.symlink_to(plain / "r2", target_is_directory=True)
+    with pytest.raises(GateError, match="looser"):
+        desk_gate(f"{plain}/a/x/../desk")
+
+
+def test_a_comparison_that_fails_holds_the_folded_spelling_too(plain, monkeypatch):
+    _desk(plain / "desk", "off")
+    (plain / "q" / "sub").mkdir(parents=True)
+    _desk(plain / "q" / "desk")
+    (plain / "link").symlink_to(plain / "q" / "sub", target_is_directory=True)
+    desk_gate(plain / "desk")
+
+    def refused(a, b):
+        raise PermissionError(a)
+
+    monkeypatch.setattr(consent.os.path, "samefile", refused)
+    for typed in ("Link", "link", "link"):
+        with pytest.raises(GateError, match="looser"):
+            desk_gate(f"{plain}/{typed}/../desk")
