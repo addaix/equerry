@@ -1440,20 +1440,16 @@ def _result(call, content="", *, error=False, **result):
 
 
 class StopReadsResults(unittest.TestCase):
-    """my_skills#352 row 1: a fix commit that was not made does not arm the Stop check."""
+    """my_skills#352 row 1: a fix commit whose call never ran does not arm the Stop check."""
 
     def pending(self, command, *args, **kw):
         return fas.pending_trigger(_transcript([_bash_call(command, "a1", "c1"), _result("c1", *args, **kw)]))
 
-    def test_a_commit_that_was_not_made_does_not_arm(self):
+    def test_a_commit_that_never_ran_does_not_arm(self):
         for command, content, error in (
             (FIX_COMMITS[0], "PreToolUse:Bash hook error: this commit is held", True),
             (FIX_COMMITS[0], "Permission to use Bash has been denied", True),
             (FIX_COMMITS[0] + " && git push", "<tool_use_error>Blocked</tool_use_error>", True),
-            (FIX_COMMITS[0], "Exit code 1\nOn branch main\nnothing to commit, working tree clean", True),
-            ("git add -A && " + FIX_COMMITS[0] + " 2>&1", "Exit code 128\nfatal: not a git repository", True),
-            ("git pull && (" + FIX_COMMITS[0] + ");", "Exit code 1\nfatal: unable to access 'x'", True),
-            (FIX_COMMITS[0], "Exit code 1\nruff.....................Failed\n- hook id: ruff", True),
         ):
             with self.subTest(command=command, content=content):
                 self.assertIsNone(self.pending(command, content, error=error))
@@ -1477,10 +1473,12 @@ class StopReadsResults(unittest.TestCase):
             ("git status | head; " + FIX_COMMITS[0] + " >/dev/null", "nothing to commit, working tree clean", {}),
             ('git commit -q -m "chore: y"; git add -A && ' + quiet, "no changes added to commit", {}),
             ("./check; git add -A && " + quiet, "ruff.....................Failed", {}),
-            # The exit status is another's, a signal's, or turned round.
+            # A failed call may have made it: the status is a trap's, a pipe's, or a second try's.
+            (quiet, "Exit code 1\nnothing to commit, working tree clean", {"error": True}),
+            ("if " + quiet + "; then echo ok; fi; git add -A; " + quiet, "Exit code 1", {"error": True}),
+            ("set -e; trap 'git stash pop' EXIT; " + quiet, "Exit code 1", {"error": True}),
             (quiet + " | grep x", "Exit code 1", {"error": True}),
             (quiet, "Exit code 143\nCommand timed out", {"error": True}),
-            ("! " + quiet, "Exit code 1", {"error": True}),
             (quiet + " && pytest", "<tool_use_error>Cancelled: parallel tool call</tool_use_error>", {"error": True}),
         ):
             with self.subTest(command=command, content=content):
@@ -1528,7 +1526,7 @@ class StopReadsResults(unittest.TestCase):
 
 
 class ShellForms(unittest.TestCase):
-    """my_skills#352 rows 2 to 4."""
+    """my_skills#352 rows 2 and 3."""
 
     def test_a_commit_after_case_parameter_and_arithmetic_forms_is_seen(self):
         for before in ("x=$(case $a in a) echo 1;; b) echo 2;; esac); ",
@@ -1557,26 +1555,6 @@ class ShellForms(unittest.TestCase):
             start = time.monotonic()
             fas.is_fix_commit(command + " commit")
             self.assertLess(time.monotonic() - start, 2.0)
-
-    def test_a_push_refused_after_a_quiet_commit_does_not_hide_it(self):
-        def made(stderr, command='git commit -q -m "fix: x"; git push'):
-            return fas._commit_succeeded({"tool_input": {"command": command},
-                                          "tool_response": {"stdout": "", "stderr": stderr}})
-
-        for stderr in ("remote: error: GH006: Protected branch update failed\n"
-                       "error: failed to push some refs to 'https://example.com/a/b.git'",
-                       "fatal: unable to access 'https://example.com/a/b.git/': Could not resolve host",
-                       "fatal: The current branch x has no upstream branch.",
-                       "ERROR: Repository not found.\nfatal: Could not read from remote repository.",
-                       "ERROR: Permission to a/b.git denied to c.", "error: RPC failed; HTTP 408 curl 22"):
-            with self.subTest(stderr=stderr):
-                self.assertTrue(made(stderr))
-        self.assertFalse(made("fatal: not a git repository (or any of the parent directories): .git\n"
-                              "fatal: unable to access 'https://example.com/a/b.git/': x"))
-        self.assertFalse(made("fatal: cannot lock ref 'HEAD'"))
-        for before in ("git pull --rebase && ", "git fetch origin && "):  # the remote stopped the commit
-            self.assertFalse(made("fatal: unable to access 'https://example.com/a/b.git/': x",
-                                  before + 'git commit -q -am "fix: x" && git push'))
 
 
 if __name__ == "__main__":
