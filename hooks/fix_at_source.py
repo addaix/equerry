@@ -216,10 +216,11 @@ MESSAGE_START = re.compile(
 # Where MESSAGE_START can begin: searched only inside a call's own arguments.
 _MESSAGE_CANDIDATE = re.compile(r"\s-[a-zA-Z]*m|\s--message[=\s]|<<")
 _HEREDOC_NEXT = re.compile(r"\s*<<")  # -m "$(cat <<'EOF'": the subject is the heredoc's first line
+_ARITHMETIC_WASTE = 100_000  # characters read to find that a "$((" is no arithmetic, in all
 _SEG_LOOKAHEAD = 64  # ends scanned for a command start's own segment end
 FIX_SUBJECT = re.compile(r"""(?i)\s*["']?\s*(?:(?:bug|hot)?fix(?:es|ed)?\b(?!-))""")
 # A git commit, matched only where a command starts (so no search over the whole command).
-COMMIT_CALL = re.compile(r"(?:[^\s/]*/)*git(?:\s+(?:-[cC]\s+\S+|--[\w-]+(?:=\S+)?))*\s+commit\b")
+COMMIT_CALL = re.compile(r"(?:[^\s/]{0,255}/){0,64}git(?:\s+(?:-[cC]\s+\S+|--[\w-]+(?:=\S+)?))*\s+commit\b")
 # What may stand between where a command starts and its program: assignments (X=1) and
 # wrappers or keywords (env, nice -n 10, time, command, sudo, then, do, else, {, !).
 _PREFIXES = re.compile(
@@ -233,8 +234,11 @@ NOT_COMMITTED = re.compile(
     r"fatal:|error:|aborting commit)|(?<!\.)\.{3,}\s*Failed\s*$"  # the last: a pre-commit hook's verdict
 )
 # How the transcript words a Bash call that never ran: refused by a hook, by the permission
-# system or by the tool itself (one that was cancelled may have been running).
-_NEVER_RAN = re.compile(r"(?:Error: )?(?:PreToolUse:|Permission |<tool_use_error>(?!Cancelled))")
+# system or by the tool itself. Only wordings known to mean that: a call that was cancelled, or
+# ended in an error not listed here, may have been running.
+_NEVER_RAN = re.compile(
+    r"(?:Error: )?(?:PreToolUse:|Permission |<tool_use_error>\s*(?:Blocked|InputValidationError)\b)"
+)
 # A quiet flag among a commit's own arguments (-q, --quiet, -qam), quoted text blanked out.
 QUIET_FLAG = re.compile(r"(?:^|\s)(?:--quiet|-[a-zA-Z]*q[a-zA-Z]*)(?=[\s\"']|$)")
 
@@ -302,7 +306,7 @@ def _lex(command):
     which end the arguments of a command at that depth or deeper. The depth counts the
     open ``(``, ``$(`` and ``"..."`` around a position, so a ``;`` inside a ``$( )`` in a
     commit's message does not end the commit's arguments. A ``case`` pattern's ``)`` closes
-    nothing and begins a command, and nothing in ``${...}`` is a comment or a separator. Not a
+    nothing and begins a command, and nothing in ``${...}`` is a comment or a separator (``${ command; }`` is plain shell). Not a
     full shell grammar (backquotes, for one, are not modelled): enough to tell a command from
     a mention of one.
     """
@@ -330,15 +334,27 @@ def _lex(command):
             j += 2 if command[j] == "\\" and quote == '"' else 1
         return j + 1
 
-    def past_arithmetic(j):  # j at "$((": the position after its "))"; its << is a shift
-        j, parens = j + 3, 2
-        while j < n and parens:
+    wasted = 0  # characters read after a "$((" that turned out to be no arithmetic
+
+    def past_arithmetic(j):
+        """``j`` at ``$((``: the position after its ``))`` (its ``<<`` is a shift), or None for
+        a subshell in a ``$( )``, whose two last ``)`` are apart: ``$((a) && b)``."""
+        nonlocal wasted
+        if wasted > _ARITHMETIC_WASTE:
+            return None
+        begin, j, parens = j, j + 3, 2
+        while j < n:
             if command[j] in "'\"":
                 j = past_quote(j)
                 continue
             parens += {"(": 1, ")": -1}.get(command[j], 0)
+            if parens == 1 and command[j] == ")":
+                if command.startswith("))", j):
+                    return j + 2
+                break
             j += 2 if command[j] == "\\" else 1
-        return min(j, n)
+        wasted += j - begin
+        return None
 
     start_at(0)
     while i < n:
@@ -352,8 +368,7 @@ def _lex(command):
                 frames.pop()
                 depth -= 1
                 i += 1
-            elif command.startswith("$((", i):
-                j = past_arithmetic(i)
+            elif command.startswith("$((", i) and (j := past_arithmetic(i)):
                 out[i:j] = "\0" * (j - i)
                 i = j
             elif command.startswith("$(", i):
@@ -379,6 +394,9 @@ def _lex(command):
             frames.append(['"', 0, []])
             depth += 1
             i += 1
+        elif kind == "n" and command.startswith(("${ ", "${\t", "${\n", "${|"), i):
+            i += 2  # bash 5.3's ${ command; }: plain shell
+            start_at(i)
         elif command.startswith("${", i):
             frames.append(["{", 0, []])
             i += 2
@@ -386,8 +404,8 @@ def _lex(command):
             if c == "}":
                 frames.pop()
                 i += 1
-            elif command.startswith("$((", i):
-                i = past_arithmetic(i)
+            elif command.startswith("$((", i) and (j := past_arithmetic(i)):
+                i = j
             elif command.startswith("$(", i):
                 frames.append(["n", 0, []])
                 depth += 1
@@ -400,8 +418,8 @@ def _lex(command):
             j = n if j < 0 else j
             out[i:j] = "\0" * (j - i)
             i = j
-        elif command.startswith("$((", i):  # arithmetic: its << is a shift, its ( ) no command
-            i = past_arithmetic(i)
+        elif command.startswith("$((", i) and (j := past_arithmetic(i)):
+            i = j  # arithmetic: its << is a shift, its ( ) no command
         elif command.startswith("<<<", i):
             i += 3  # a here-string, not a heredoc
         elif command.startswith("<<", i):
@@ -476,8 +494,8 @@ def _fix_commit_calls(command):
     end_positions = [pos for pos, _ in ends]
     calls = []  # (match, depth), in order
     for at, depth in starts:
-        if at >= len(command) or plain[at] == "\0":
-            continue
+        if at >= len(command) or plain[at] in "\0(":
+            continue  # quoted, or a "(", after which the next start stands
         k0 = bisect.bisect_right(end_positions, at)
         seg_end = len(command)  # never past its segment: the first end at its depth or shallower
         for k in range(k0, min(len(ends), k0 + _SEG_LOOKAHEAD)):
@@ -600,12 +618,14 @@ def scan(transcript_path):
                 except ValueError:
                     continue
                 kind, msg = entry.get("type"), entry.get("message") or {}
+                if not isinstance(msg, dict):
+                    continue
                 if kind == "user" and isinstance(msg.get("content"), list):
                     for block in msg["content"]:
                         if isinstance(block, dict) and block.get("type") == "tool_result":
                             call = block.get("tool_use_id")
-                            if isinstance(call, str) and _never_ran(block):
-                                never_ran.add(call)
+                            if isinstance(call, str):  # the last result of a call counts
+                                (never_ran.add if _never_ran(block) else never_ran.discard)(call)
                 if kind == "user" and _typed_by_human(entry):
                     if is_correction(_typed_text(_user_text(msg)), strong_only=True):
                         happened.append((entry.get("uuid") or "prompt", None))

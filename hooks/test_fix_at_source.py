@@ -1525,6 +1525,65 @@ class StopReadsResults(unittest.TestCase):
         self.assertIsNone(fas.pending_trigger(_transcript([_bash_call(FIX_COMMITS[0], "a1", "c1"), result])))
 
 
+class LastReviewOf169(unittest.TestCase):
+    """equerry#171: an unknown wording, an odd entry or a rare shell form keeps the check armed."""
+
+    def pending(self, *results):
+        return fas.pending_trigger(_transcript([_bash_call(FIX_COMMITS[0], "a1", "c1"), *results]))
+
+    def test_only_a_known_refusal_says_that_a_call_never_ran(self):
+        for text, armed in (
+            ("<tool_use_error>Blocked: sleep 60</tool_use_error>", None),
+            ("<tool_use_error>InputValidationError: Bash failed due to x</tool_use_error>", None),
+            ("<tool_use_error>Sibling tool call errored</tool_use_error>", "a1"),
+            ("<tool_use_error>Error calling tool (Bash): x</tool_use_error>", "a1"),
+            ("<tool_use_error></tool_use_error>", "a1"),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(self.pending(_result("c1", text, error=True)), armed)
+
+    def test_the_last_result_of_a_call_counts(self):
+        refused = _result("c1", "PreToolUse:Bash hook error: x", error=True)
+        made = _result("c1", "[main 1a2b3c4] fix: x")
+        self.assertEqual(self.pending(refused, made), "a1")
+        self.assertIsNone(self.pending(made, refused))
+
+    def test_an_entry_whose_message_is_no_object_is_passed_over(self):
+        for message in ("text", 7, ["x"]):
+            for extra in ({}, {"isMeta": True}, {"turnOrigin": "hook"}):
+                for kind in ("user", "assistant"):
+                    with self.subTest(message=message, extra=extra, kind=kind):
+                        self.assertEqual(self.pending({"type": kind, "uuid": "r", "message": message, **extra}), "a1")
+
+    def test_a_subshell_in_a_substitution_is_no_arithmetic(self):
+        commit = 'git commit -m "fix: x"'
+        for command in (
+            "x=$((echo 1) # it's\n); " + commit,
+            "x=$((echo 1) # it's\n); " + 'git commit -m "fix: it\'s"',
+            'echo "$((echo 1) | cat)"; ' + commit,
+            "x=$((" + commit + ") 2>&1)",
+            "x=$((1 + 2; " + commit,
+        ):
+            with self.subTest(command=command):
+                self.assertTrue(fas.is_fix_commit(command))
+        for command in ("x=$((1<<3)); " + commit, 'echo "$(( (1<<3) ))"; ' + commit, "x=$((a[(1)]<<(2))); " + commit):
+            with self.subTest(command=command):
+                self.assertTrue(fas.is_fix_commit(command))
+
+    def test_a_command_in_braces_after_a_dollar_is_read(self):
+        commit = 'git commit -m "fix: x"'
+        for command in ("x=${ true; " + commit + "; }", "x=${ " + commit + "; }", "x=${| " + commit + "; }"):
+            with self.subTest(command=command):
+                self.assertTrue(fas.is_fix_commit(command))
+        self.assertFalse(fas.is_fix_commit("x=${y:-a; " + commit + "}"))
+
+    def test_brackets_that_never_close_are_read_fast(self):
+        start = time.monotonic()
+        for unit in ("(", "(((", "$((", "$((a) ", "$(( ", '"$((', "${ ", "${"):
+            fas.is_fix_commit(unit * (24000 // len(unit)) + " commit")
+        self.assertLess(time.monotonic() - start, 3.0)
+
+
 class ShellForms(unittest.TestCase):
     """my_skills#352 rows 2 and 3."""
 
