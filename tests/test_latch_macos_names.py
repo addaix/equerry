@@ -140,6 +140,29 @@ def test_a_comparison_that_fails_holds_the_folded_spelling_too(plain, monkeypatc
             desk_gate(f"{plain}/{typed}/../desk")
 
 
+@pytest.mark.parametrize("first, by_an_earlier_version", [("Desk", False), ("desk", True)])
+def test_while_a_comparison_fails_every_read_holds(plain, monkeypatch, first, by_an_earlier_version):
+    """The first read notes ``link/../desk`` under both its keys, typed and folded; each key stays
+    unjudged, so a marker stands beside both, whichever of the two leads to the latch."""
+    _desk(plain / "desk", "off")
+    (plain / "q" / "sub").mkdir(parents=True)
+    _desk(plain / "q" / "desk")
+    (plain / "link").symlink_to(plain / "q" / "sub", target_is_directory=True)
+    desk_gate(plain / first)
+    if by_an_earlier_version:  # it kept no folded note
+        latch = gate_latch_path(plain / first)
+        for key in consent._fold_keys(str(plain / first)):
+            consent._note_of(key, latch).unlink()
+
+    def refused(a, b):
+        raise PermissionError(a)
+
+    monkeypatch.setattr(consent.os.path, "samefile", refused)
+    for _ in range(3):
+        with pytest.raises(GateError, match="looser"):
+            desk_gate(f"{plain}/link/../desk")
+
+
 def test_the_real_path_is_folded_too(names_ignore_case, tmp_path):
     """Read through a link only; the folder is made again, and read by its own path in another case."""
     root = _desk(tmp_path / "Real", "off")

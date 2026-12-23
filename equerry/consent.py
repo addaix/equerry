@@ -1190,8 +1190,8 @@ def _folded(path: str) -> str:
     note hold each other: stricter, never looser). Elsewhere a name is its bytes: ``path`` unchanged.
 
     Three limits. A folder first read under another case is not held when its path was last read by a
-    version without folded notes (which, run after this one, can also ask for one more reset), or when a link in the path was moved in between to a volume with the
-    other rule. And two spellings are one here as well: once ``Desk`` has been read as another folder (a
+    version without folded notes (which, run after this one, can also ask for one more reset), or when
+    a link in the path was moved in between to a volume with the other rule. And two spellings are one here as well: once ``Desk`` has been read as another folder (a
     link moved), ``desk`` follows it there, as a path typed one way always did, and no longer meets what
     the first folder latched after that."""
     if sys.platform != "darwin":
