@@ -253,3 +253,100 @@ def test_the_command_gives_the_draft_or_the_reason(tmp_path):
 
 def out_reason():
     return "no resolved fact names the target (repo, recipient, target), so a rule would cover all of publish"
+
+
+def _per_class():
+    """An action of each class a rule can be drafted for, with a table that asks about it."""
+    for cls in sorted(set(consent.action_classes()) - set(NOT_DRAFTED)):
+        action = next(r["action"] for r in consent.default_table().classify if r["class"] == cls)
+        yield action, consent.table_from({"version": 1, "classes": {cls: "ask_first"},
+                                          "classify": [{"id": "x", "action": action, "class": cls}]}, base=consent.default_table())
+
+
+@pytest.mark.parametrize("egress", ["hold", "HOLD", " hold ", "unsure", ["pass"], [], 1, 0, True, False])
+def test_a_rule_is_drafted_only_from_a_passed_publication_check(egress):
+    with pytest.raises(consent.ConsentError, match="publication check"):
+        draft_rule("send_message", facts={"recipient": "alice", "egress": egress})
+    for action, table in _per_class():
+        with pytest.raises(consent.ConsentError, match="publication check") as caught:
+            draft_rule(action, facts={**FACTS, "egress": egress}, table=table)
+        assert "unsure" not in str(caught.value)
+
+
+@pytest.mark.parametrize("passed", ["pass", "Pass", " pass "])
+def test_a_rule_from_a_passed_check_asks_for_one(tmp_path, passed):
+    for action, table in _per_class():
+        assert "egress == " in draft_rule(action, facts={**FACTS, "egress": passed}, table=table)["rule"]["match"]
+    draft = draft_rule("release", facts={**FACTS, "egress": passed})
+    assert draft["rule"]["note"].endswith("that the publication check passes")
+    (said,) = draft["leaves_open"]
+    assert "allows nothing where the gate does not resolve egress" in said
+    later = '- {id: mine, class: publish, match: "egress == \'hold\'", setting: "off"}\n'
+    for table in (_file(tmp_path, draft["yaml"]), _file(tmp_path, draft["yaml"], later)):
+        assert consent.decide("release", facts={**FACTS, "egress": "pass"}, table=table).setting == "allowed"
+        assert consent.decide("release", facts={**FACTS, "egress": "hold"}, table=table).setting != "allowed"
+        assert consent.decide("release", facts=FACTS, table=table).setting != "allowed"
+
+
+@pytest.mark.parametrize("egress", [{}, {"egress": " "}, {"egress": None}])
+def test_a_draft_without_that_fact_says_that_it_allows_what_the_check_stops(egress):
+    for action, table in _per_class():
+        draft = draft_rule(action, facts={**FACTS, **egress}, table=table)
+        (said,) = draft["leaves_open"]
+        assert "does not ask for the publication check (egress)" in said and "by itself it also allows an action the check stops" in said
+        assert yaml.safe_load(draft["yaml"])[0]["note"].endswith("also one the publication check stops")  # the file says it too
+
+
+def test_a_wider_rule_of_the_table_is_named(tmp_path):
+    asked = {**FACTS, "egress": "pass"}
+    table = _file(tmp_path, '- {id: wide, class: publish, match: "repo == \'acme/docs\'", setting: allowed}\n')
+    draft = draft_rule("release", facts=asked, table=table, layers=[("away", {"publish": "ask_first"})])
+    assert ["wide" in said for said in draft["leaves_open"]] == [False, True]
+    for egress in ("pass", "hold"):
+        with pytest.raises(consent.ConsentError, match="allowed already .*the rule .*#wide allows this action without"):
+            draft_rule("release", facts={**FACTS, "egress": egress}, table=table)
+    with pytest.raises(consent.ConsentError, match=r"allowed already \([^)]*\)$"):
+        draft_rule("release", facts=FACTS, table=table)
+    both = _file(tmp_path, '- {id: wide, class: publish, match: "repo == \'acme/docs\'", setting: allowed}\n', draft["yaml"])
+    with pytest.raises(consent.ConsentError, match=r"allowed already \(.*#publish-.*\); the rule .*#wide allows"):
+        draft_rule("release", facts=asked, table=both)
+    checked = _file(tmp_path, draft_rule("release", facts=asked)["yaml"])
+    with pytest.raises(consent.ConsentError, match=r"allowed already \([^)]*\)$"):
+        draft_rule("release", facts=asked, table=checked)
+
+
+def test_a_rule_revoked_by_that_day_is_not_named(tmp_path):
+    table = _file(tmp_path, '- {id: wide, class: publish, match: "repo == \'acme/docs\'", setting: allowed, revoked: 2030-01-02}\n')
+    layers = [("away", {"publish": "ask_first"})]
+    for day, named in ((date(2030, 1, 1), True), (date(2030, 1, 3), False)):
+        draft = draft_rule("release", facts={**FACTS, "egress": "pass"}, table=table, layers=layers, today=day)
+        assert any("wide" in said for said in draft["leaves_open"]) is named
+
+
+def test_the_setting_of_a_class_is_named_as_that():
+    asked = {**FACTS, "egress": "pass"}
+    with pytest.raises(consent.ConsentError, match=r"the setting of reversible \(default\) allows this action without"):
+        draft_rule("open_pr", facts=asked)
+    said = draft_rule("open_pr", facts=asked, layers=[("away", {"reversible": "ask_first"})])["leaves_open"]
+    assert said[1].startswith("the setting of reversible (default) allows")
+
+
+def test_a_deeply_nested_fact_is_refused_like_any_other():
+    deep = "x"
+    for _ in range(900):
+        deep = [deep]
+    with pytest.raises(consent.ConsentError, match="publication check"):
+        draft_rule("release", facts={**FACTS, "egress": deep})
+
+
+@pytest.mark.parametrize("name", [" egress", "Egress", "EGRESS", "egress ", "args.egress", "args. egress",
+                                  "\uff45gress", "e\u200bgress"])
+def test_a_fact_named_almost_like_that_one_is_refused(name):
+    with pytest.raises(consent.ConsentError, match="almost like egress.* name it egress"):
+        draft_rule("release", facts={**FACTS, name: "hold"})
+
+
+def test_the_command_says_the_same(tmp_path):
+    held = tools.consent_rule("release", table="default", facts={**FACTS, "egress": "hold"})
+    assert not held["ok"] and "publication check" in held["error"]
+    assert tools.consent_rule("release", table="default", facts=FACTS)["leaves_open"]
