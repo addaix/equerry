@@ -69,6 +69,8 @@ def test_with_no_ref_adopt_and_update_follow_main(tmp_path):
         ({"channel": "stable", "source_url": "https://example.org/kit"}, "stable"),  # another repository may have one
         ({"channel": "next", "source_url": KIT_URL}, "next"),
         ({"channel": "stable", "source_url": KIT_URL, "schema": 2}, "stable"),  # chosen since, with --ref
+        ({"channel": "stable", "source_url": KIT_URL, "schema": 3}, "stable"),  # and from a later kit
+        ({"channel": "stable", "source_url": KIT_URL, "schema": None}, "main"),
     ],
 )
 def test_the_default_earlier_installs_saved_is_followed_as_main(tmp_path, monkeypatch, saved, followed):
@@ -83,3 +85,11 @@ def test_the_default_earlier_installs_saved_is_followed_as_main(tmp_path, monkey
     assert fetched == [followed]
     st.edit_state(st.layout(home), lambda state: None)
     assert json.loads(state_file.read_text())["channel"] == followed, "it is saved, for whichever updater runs next"
+    assert json.loads(state_file.read_text())["schema"] == max(saved.get("schema") or 1, 2)
+
+
+def test_a_stable_ref_given_to_adopt_is_followed(tmp_path):
+    repo = make_source(tmp_path / "v1")
+    home = make_home(tmp_path)
+    run_adopt(home=home, source=repo, ref="stable")
+    assert st.load_state(st.layout(home))["channel"] == "stable"

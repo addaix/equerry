@@ -148,13 +148,14 @@ def default_state() -> dict:
 def load_state(lay: Layout) -> dict:
     """Read ``state.json`` (the defaults when it does not exist)."""
     try:
-        state = {**default_state(), **json.loads(lay.state_file.read_text())}
+        saved = json.loads(lay.state_file.read_text())
     except FileNotFoundError:
         return default_state()
+    state, schema = {**default_state(), **saved}, saved.get("schema") or 1
     from_default = str(state["source_url"] or DEFAULT_URL).rstrip("/").removesuffix(".git") == DEFAULT_URL
-    if not state["channel"] or (state["schema"] == 1 and state["channel"] == SCHEMA_1_REF and from_default):
+    if not state["channel"] or (schema == 1 and state["channel"] == SCHEMA_1_REF and from_default):
         state["channel"] = DEFAULT_REF
-    state["schema"] = STATE_SCHEMA
+    state["schema"] = max(schema, STATE_SCHEMA)
     return state
 
 
