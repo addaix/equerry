@@ -1270,9 +1270,40 @@ def _fresh(note: Path, lines: Sequence[str]) -> bool:
 _LATCH_NAME = re.compile(r"\d+-\d+\.json")
 
 
+#: How long a path other than the desk's own is given to answer: one on a network volume whose server is
+#: gone can block for minutes, or for ever.
+PATH_ANSWER_S = 2.0
+
+
+def _in_time(look: Callable[..., Any], *args: Any) -> Any:
+    """``look(*args)``, or :class:`TimeoutError` (an ``OSError``) when it has not answered within
+    :data:`PATH_ANSWER_S`; an ``OSError`` too when this process may start no more threads. A system call cannot be interrupted, so it is made in a daemon thread that is left
+    behind when it hangs: it ends with its call, or with the process."""
+    answer: list[tuple[bool, Any]] = []
+
+    def run() -> None:
+        try:
+            answer.append((True, look(*args)))
+        except Exception as error:  # raised again below, in the caller's thread
+            answer.append((False, error))
+
+    thread = threading.Thread(target=run, daemon=True, name="equerry-path-look")
+    try:
+        thread.start()
+    except RuntimeError as error:
+        raise OSError(f"no thread to look in: {error}") from None
+    thread.join(PATH_ANSWER_S)
+    if not answer:
+        raise TimeoutError(f"no answer within {PATH_ANSWER_S} s")
+    done, value = answer[0]
+    if not done:
+        raise value
+    return value
+
+
 def _reach(path: str, rootdir: str | Path) -> bool | None:
     """Whether ``path`` is the folder at ``rootdir`` now, or ``None`` when it cannot be told (an error
-    other than "it does not exist": a symlink loop, a permission refused, a stale network mount). A
+    other than "it does not exist": a symlink loop, a permission refused, a network volume that does not answer). A
     ``path`` that does not exist is not it (the folder at ``rootdir`` does, so it is somewhere else:
     #120's case). ``rootdir`` is looked at first, on its own, so its own disappearance is never read as
     ``path``'s (#138)."""
@@ -1282,7 +1313,7 @@ def _reach(path: str, rootdir: str | Path) -> bool | None:
     except (OSError, ValueError):
         return None
     try:
-        return os.path.samefile(path, root)
+        return _in_time(os.path.samefile, path, root)
     except (FileNotFoundError, NotADirectoryError):
         return False if os.path.isdir(root) else None  # rootdir gone in between: not path's doing
     except (OSError, ValueError):
@@ -1868,7 +1899,7 @@ def _redirect(root: Path, mine: Path, taken: set[str]) -> None:
                         pass  # pruning is housekeeping: it never stops a take-over
                 continue
             try:
-                same = spelling is not None and os.path.samefile(spelling.removeprefix(_FOLD), root)
+                same = spelling is not None and _in_time(os.path.samefile, spelling.removeprefix(_FOLD), root)
             except OSError:
                 same = False
             if same:
@@ -1878,13 +1909,19 @@ def _redirect(root: Path, mine: Path, taken: set[str]) -> None:
 def _inert(note: Path, lines: Sequence[str], spelling: str | None) -> bool:
     """Whether a note can never hold anything again: every latch it names (its own, and the one
     it held before a redirect) is gone, and nothing is at its path. A note that is damage, or
-    that does not say its spelling, is kept: :func:`_latch_sources` reads either as a hold."""
-    if spelling is None or os.path.lexists(spelling.removeprefix(_FOLD)):
+    that does not say its spelling, is kept: :func:`_latch_sources` reads either as a hold; and so is
+    one whose path does not answer."""
+    if spelling is None:
         return False
     names = [lines[0].strip()] + ([lines[2].strip()] if len(lines) > 2 and lines[2].strip() else [])
     if not all(_LATCH_NAME.fullmatch(n) for n in names):
         return False
-    return not any(note.with_name(n).exists() or note.with_name(n).is_symlink() for n in names)
+    if any(note.with_name(n).exists() or note.with_name(n).is_symlink() for n in names):
+        return False
+    try:  # last: the only look that leaves this folder
+        return not _in_time(os.path.lexists, spelling.removeprefix(_FOLD))
+    except OSError:  # no answer: something may be there
+        return False
 
 
 def _latch(root: Path, settings: Mapping[str, str], entry: Mapping[str, Any] | None,

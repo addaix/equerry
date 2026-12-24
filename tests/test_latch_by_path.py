@@ -873,3 +873,142 @@ def test_a_dotdot_spellings_first_read_is_its_own_when_the_collapsed_desk_has_mo
     reached = _desk(tmp_path / "b" / "desk")  # where link/../desk really is: an unrelated, looser desk
     assert desk_gate(tmp_path / "a" / "link" / ".." / "desk") is not None  # its own first read (#120)
     assert json.loads(gate_latch_path(reached).read_text())["loosest"]["publish"] != "off"
+
+
+# --- a path that does not answer (#138) ------------------------------------------------------------
+
+@pytest.fixture
+def silent(monkeypatch):
+    """``silent(module, name, only)``: the calls of ``module.name`` on a path holding ``only`` never answer
+    until the test ends; returns how to make them answer again."""
+    import threading
+
+    from equerry import consent
+
+    monkeypatch.setattr(consent, "PATH_ANSWER_S", 0.1)
+    over = threading.Event()
+
+    def hang(module, name, only=""):
+        real, on = getattr(module, name), [True]
+
+        def call(*args, **kw):
+            if on[0] and only in str(args[0]):
+                over.wait(8)
+            return real(*args, **kw)
+        monkeypatch.setattr(module, name, call)
+        return lambda: on.__setitem__(0, False)
+    yield hang
+    over.set()
+
+
+def _within(seconds, call):
+    import time
+
+    start = time.monotonic()
+    try:
+        return call()
+    finally:
+        assert time.monotonic() - start < seconds
+
+
+def test_a_comparison_that_never_answers_holds_that_read_only(tmp_path, silent):
+    from equerry import consent
+
+    spelled = _link_swapped_desk(tmp_path)
+    answer = silent(consent.os.path, "samefile")
+    assert _within(5, lambda: consent._reach(str(tmp_path), tmp_path)) is None  # cannot be told
+
+    def read():
+        with pytest.raises(GateError, match="looser"):
+            desk_gate(spelled)
+    _within(5, read)
+    answer()
+    read()  # #133: the collapsed path is this desk
+
+
+def test_a_comparison_that_never_answers_leaves_no_lasting_latch(tmp_path, silent):
+    from equerry import consent
+
+    spelled, strict = _desk_where_a_moved_desk_was(tmp_path, loop_at_collapsed=False)
+    moved = _desk(tmp_path / "a" / "desk", "off")  # what is kept under the collapsed path is stricter now
+    desk_gate(moved)
+    moved.rename(tmp_path / "moved too")
+    _desk(strict)  # and the desk itself is looser: never read yet
+    answer = silent(consent.os.path, "samefile")
+
+    def read():
+        with pytest.raises(GateError, match="looser"):
+            desk_gate(spelled)
+    _within(5, read)
+    answer()
+    assert desk_gate(spelled) is not None  # nothing of the read that could not tell was kept
+
+
+def test_a_note_whose_path_never_answers_does_not_hold_up_another_desk(tmp_path, silent):
+    """Taking over a latch looks at the path of every note here; one on a volume that is gone is left alone."""
+    from equerry import consent
+
+    (tmp_path / "away").mkdir()
+    away = _desk(tmp_path / "away" / "desk")
+    desk_gate(away)
+    gate_latch_path(away).unlink()  # its note names a latch that is gone
+    again = tmp_path / "again"
+    desk_gate(_desk(again, "off"))
+    (tmp_path / "away" / "link").symlink_to(again)
+    desk_gate(tmp_path / "away" / "link")  # another spelling of it, on the volume that will not answer
+    notes = {n: n.read_bytes() for n in gate_latch_path(away).parent.glob("path-*.at")
+             if b"away" in n.read_bytes()}
+    again.rename(tmp_path / "old")
+    _desk(again, "off")  # made again: takes over what the old folder latched
+    silent(consent.os.path, "samefile", only="away")
+    silent(consent.os.path, "lexists", only="away")
+    assert _within(5, lambda: desk_gate(again)) is not None
+    assert len(notes) == 2 and all(n.read_bytes() == text for n, text in notes.items())
+
+
+def test_a_take_over_looks_at_no_path_of_a_desk_that_is_latched(tmp_path, silent, monkeypatch):
+    """Only local files say whether a note can still hold something; its path is looked at last."""
+    from equerry import consent
+
+    for n in range(3):
+        (tmp_path / f"away{n}").mkdir()
+        desk_gate(_desk(tmp_path / f"away{n}" / "desk"))  # in use, each held by its own latch
+    again = tmp_path / "again"
+    desk_gate(_desk(again, "off"))
+    again.rename(tmp_path / "old")
+    _desk(again, "off")
+    looked, real = [], consent._in_time
+    monkeypatch.setattr(consent, "_in_time", lambda look, *args: looked.append(str(args[0])) or real(look, *args))
+    assert desk_gate(again) is not None
+    assert not [p for p in looked if "away" in p]
+
+
+def test_without_a_thread_to_look_in_it_cannot_be_told(tmp_path, monkeypatch):
+    from equerry import consent
+
+    spelled = _link_swapped_desk(tmp_path)
+
+    def refused(self):
+        raise RuntimeError("can't start new thread")
+    monkeypatch.setattr(consent.threading.Thread, "start", refused)
+    assert consent._reach(str(tmp_path), tmp_path) is None
+    with pytest.raises(GateError, match="looser"):
+        desk_gate(spelled)
+
+
+def test_a_process_ends_while_a_look_hangs():
+    import subprocess
+    import sys
+
+    code = ("import time; from equerry import consent; assert consent.PATH_ANSWER_S <= 5; consent.PATH_ANSWER_S = 0.1\n"
+            "try: consent._in_time(time.sleep, 60)\nexcept TimeoutError: print('told')")
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=30)
+    assert (done.stdout, done.returncode) == ("told\n", 0), done.stderr
+
+
+def test_an_answer_or_an_error_in_time_is_passed_on(tmp_path):
+    from equerry.consent import _in_time
+
+    assert _in_time(os.path.basename, "/a/b") == "b"
+    with pytest.raises(FileNotFoundError):
+        _in_time(os.stat, tmp_path / "gone")
