@@ -33,6 +33,11 @@ TIMEOUT_RC = -1
 PYTHON = "python3"
 KIT_CODE = "kit_code"
 NOTICE_LIMIT = 400
+#: What the updater relies on in the state, by type; a state that has another there is damaged.
+STATE_TYPES = {"paused": bool, "uninstalled": bool, "kit_code_verified": list, "accepted_widenings": list, "held": list,
+               "declined": list, "regions": dict, "entries": dict}
+DAMAGED = ("equerry kit: ~/%s/state.json is damaged, so updates are paused. Put a good copy back, or move the file "
+           "away and run `equerry kit adopt`." % DATA_REL)
 RUN_UPDATER = ("import sys; sys.path.insert(0, sys.argv[1]); "
                "from equerry_kit.cli import main; sys.exit(main(sys.argv[2:]))")
 
@@ -48,15 +53,25 @@ def _paths(home):
 
 def _ledger(paths, action, **detail):
     line = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "action": action, "by": "bootstrap", **detail}
-    with open(paths["ledger"], "a", encoding="utf-8") as handle:
-        handle.write(json.dumps(line, sort_keys=True) + "\n")
+    text = json.dumps(line, sort_keys=True) + "\n"
+    with open(paths["ledger"], "ab+") as handle:
+        if handle.seek(0, os.SEEK_END):  # a line that was cut short takes no other with it
+            handle.seek(-1, os.SEEK_END)
+            text = text if handle.read(1) == b"\n" else "\n" + text
+        handle.write(text.encode("utf-8"))
 
 
 def _state(paths):
+    """The kit's state, ``{}`` when there is none yet, ``None`` when its file is damaged."""
     try:
-        return json.loads(paths["state"].read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        state = json.loads(paths["state"].read_bytes())
+    except FileNotFoundError:
         return {}
+    except (OSError, ValueError, RecursionError):
+        return None
+    if not isinstance(state, dict) or not all(isinstance(state.get(k, t()), t) for k, t in STATE_TYPES.items()):
+        return None
+    return state
 
 
 @contextlib.contextmanager
@@ -128,7 +143,7 @@ def roll_back(home, *, why, locked=False):
 
 def _candidates(paths):
     """Generations whose updater to try, newest verified first; last-good if none is recorded."""
-    verified = [n for n in _state(paths).get("kit_code_verified", []) if code_dir(paths, n).is_dir()]
+    verified = [n for n in (_state(paths) or {}).get("kit_code_verified", []) if code_dir(paths, n).is_dir()]
     found = sorted(verified, reverse=True)
     good = _generation(paths["last_good"])
     if good is not None and good not in found and code_dir(paths, good).is_dir():
@@ -139,21 +154,24 @@ def _candidates(paths):
 def worker(home, *, python=PYTHON, runner=subprocess.run, timeout=UPDATER_TIMEOUT_S):
     """The detached part. Under the worker lock: run the updater of the newest verified generation (the
     previous one if it fails); if none works, roll back by ourselves. Then, if the live generation has
-    not yet been verified, run its own self-check once; a failure rolls it back."""
+    not yet been verified, run its own self-check once; a failure rolls it back. While the state is
+    damaged no updater can run, which says nothing of the generations: nothing is run or rolled back."""
     paths = _paths(home)
     with _flock(paths["lock"]) as got:
-        if not got:
+        if not got or _state(paths) is None:
             return 0
         rc = 1
         for number in _candidates(paths):
             rc = run_updater(home, number, python=python, runner=runner, timeout=timeout)
             if rc == 0:
                 break
+        if _state(paths) is None:
+            return rc
         if rc != 0:
             roll_back(home, why="the updater of the last good generation failed (exit %s)" % rc, locked=True)
             return rc
         live = _generation(paths["current"])
-        if live is not None and live not in _state(paths).get("kit_code_verified", []):
+        if live is not None and live not in (_state(paths) or {}).get("kit_code_verified", []):
             rc = run_updater(home, live, "selfcheck", python=python, runner=runner, timeout=timeout)
             if rc != 0:
                 roll_back(home, why="the new generation's updater failed its first run (exit %s)" % rc, locked=True)
@@ -167,17 +185,16 @@ def spawn_detached(home):
                      start_new_session=True)
 
 
-def _is_paused(paths):
-    return bool(_state(paths).get("paused"))
-
-
-def _show_notice(paths):
-    """Show a pending notice to the person only: SessionStart JSON with a ``systemMessage`` and nothing
-    that reaches the model's context."""
-    if paths["notice"].is_file():
-        text = "".join(c if " " <= c <= "~" or c == "\n" else "?"
-                       for c in paths["notice"].read_text(encoding="utf-8", errors="replace"))
+def _show_notice(paths, first=""):
+    """Show ``first`` and a pending notice to the person only: SessionStart JSON with a ``systemMessage``
+    and nothing that reaches the model's context."""
+    text, pending = first, paths["notice"].is_file()
+    if pending:
+        text += "\n" + "".join(c if " " <= c <= "~" or c == "\n" else "?"
+                               for c in paths["notice"].read_text(encoding="utf-8", errors="replace"))
+    if text or pending:
         print(json.dumps({"systemMessage": text.strip()[:NOTICE_LIMIT]}))
+    if pending:
         os.replace(paths["notice"], paths["shown"])
 
 
@@ -219,8 +236,12 @@ def main(argv=None, *, home=None, spawn=spawn_detached, now=time.time, python=PY
         return 0 if worker(home, python=python) == 0 else 1
     if not paths["current"].is_symlink():
         return 0
+    state = _state(paths)
+    if state is None:  # read as paused; said once a day
+        _show_notice(paths, DAMAGED if _claim_run(paths, now) else "")
+        return 0
     _show_notice(paths)
-    if _is_paused(paths) or not _claim_run(paths, now):
+    if state.get("paused") or not _claim_run(paths, now):
         return 0
     spawn(home)
     return 0

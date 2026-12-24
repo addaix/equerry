@@ -500,11 +500,7 @@ def rollback(*, home: str | Path | None = None) -> Outcome:
     now = st.link_generation(lay.current)
     if now is None:
         return Outcome("not-installed", "nothing is adopted yet")
-    try:
-        uninstalled = st.load_state(lay)["uninstalled"]
-    except UNREADABLE:  # not a state: what is live can still go back
-        uninstalled = False
-    if uninstalled:
+    if st.load_state(lay)["uninstalled"]:  # a damaged state stops it here, before anything is switched
         return Outcome("error", "uninstalled: run `adopt` to install again")
     left = release_label(load_release(lay.current))
     if not rollback_to_last_good(lay, why="requested"):

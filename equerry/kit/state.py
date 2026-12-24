@@ -145,11 +145,40 @@ def default_state() -> dict:
             "block_mode": "import", "kit_code_verified": []}
 
 
-def load_state(lay: Layout) -> dict:
-    """Read ``state.json`` (the defaults when it does not exist)."""
+class DamagedState(Exception):
+    """``state.json`` cannot be read as the kit's state; the message names the file and what to do."""
+
+    def __init__(self, lay: Layout, what: str):
+        super().__init__(f"{home_relative(lay, lay.state_file)} is damaged ({what}), so updates are paused. Put a good copy back, "
+                         "or move the file away and run `equerry kit adopt`.")
+
+
+def _saved_state(lay: Layout) -> dict | None:
+    """What ``state.json`` holds, ``None`` when there is no such file. One that is not the kit's state (cut
+    short, not an object, a list or a flag of another type) raises :class:`DamagedState`."""
     try:
-        saved = json.loads(lay.state_file.read_text())
+        saved = json.loads(lay.state_file.read_bytes())
     except FileNotFoundError:
+        return None
+    except (ValueError, RecursionError):
+        what = "it is not JSON"
+    except OSError:
+        what = "it cannot be read"
+    else:
+        if not isinstance(saved, dict):
+            what = "it is not an object"
+        else:
+            wrong = [k for k, v in default_state().items() if isinstance(v, (bool, list, dict)) and not isinstance(saved.get(k, v), type(v))]
+            if not wrong:
+                return saved
+            what = f"`{wrong[0]}` is of another type"
+    raise DamagedState(lay, what)
+
+
+def load_state(lay: Layout) -> dict:
+    """Read ``state.json`` (the defaults when it does not exist); a damaged one raises :class:`DamagedState`."""
+    saved = _saved_state(lay)
+    if saved is None:
         return default_state()
     state = {**default_state(), **saved}
     try:
@@ -189,8 +218,7 @@ def log(lay: Layout, action: str, **detail) -> dict:
     line = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "action": action, **clean}
     lay.data_dir.mkdir(parents=True, exist_ok=True)
     with file_lock(lay.ledger_file) as held:
-        with open(lay.ledger_file, "a", encoding="utf-8") as handle:
-            handle.write(json.dumps(line, sort_keys=True) + "\n")
+        _append_line(lay.ledger_file, json.dumps(line, sort_keys=True))
         if not held:  # where nothing can be locked, a rewrite could lose another writer's line
             return line
         with contextlib.suppress(OSError):  # the line is written; the next one trims
@@ -199,6 +227,15 @@ def log(lay: Layout, action: str, **detail) -> dict:
             if len(kept) < len(rows):
                 atomic_write(lay.ledger_file, "".join(kept).encode())
     return line
+
+
+def _append_line(path: Path, line: str) -> None:
+    """Append ``line``, on a line of its own when the last one was cut short."""
+    with open(path, "ab+") as handle:
+        if handle.seek(0, os.SEEK_END):
+            handle.seek(-1, os.SEEK_END)
+            line = line if handle.read(1) == b"\n" else "\n" + line
+        handle.write((line + "\n").encode())
 
 
 def _written_at(row: str) -> float | None:
@@ -213,18 +250,36 @@ def _within_cap(rows: list[str], *, now: float) -> list[str]:
     """The last lines of the ledger that are within its cap: from the first one of the last days
     on, whatever a wrong clock wrote after it. The newest always stays."""
     rows = rows[-LEDGER_ENTRIES:]
-    since = now - LEDGER_DAYS * ONE_DAY_S
-    recent = (i for i, row in enumerate(rows) if (at := _written_at(row)) is not None and at >= since)
+    times = [_written_at(row) for row in rows]
+    since = _counted_from([at for at in times if at is not None], now=now) - LEDGER_DAYS * ONE_DAY_S
+    recent = (i for i, at in enumerate(times) if at is not None and at >= since)
     return rows[next(recent, len(rows) - 1):]
 
 
+def _counted_from(times: list[float], *, now: float) -> float:
+    """The time the ledger's last days are counted back from: ``now``, or the last line before a jump of
+    all those days, which is a clock that is ahead (or a long pause): a jump ages no line before it."""
+    after = now
+    for at in reversed(times):
+        if after - at >= LEDGER_DAYS * ONE_DAY_S:
+            return at
+        if at < now - LEDGER_DAYS * ONE_DAY_S:
+            break
+        after = at
+    return now
+
+
 def read_ledger(lay: Layout) -> list[dict]:
-    """Every ledger line, oldest first."""
+    """Every ledger line that reads as one, oldest first (a line cut short does not)."""
     try:
-        text = lay.ledger_file.read_text(encoding="utf-8")
+        text = lay.ledger_file.read_text(encoding="utf-8", errors="replace")
     except FileNotFoundError:
         return []
-    return [json.loads(row) for row in text.splitlines() if row.strip()]
+    lines = []
+    for row in text.splitlines():
+        with contextlib.suppress(ValueError, RecursionError):
+            lines.append(json.loads(row))
+    return [line for line in lines if isinstance(line, dict) and {"ts", "action"} <= line.keys()]
 
 
 def safe_text(value, *, limit: int = SAFE_TEXT_LIMIT) -> str:

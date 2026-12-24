@@ -89,6 +89,14 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv=None) -> int:
     """Run one command; the exit status is nonzero when it failed, refused or rolled back (see :func:`_exit_code`)."""
     args = build_parser().parse_args(argv)
+    try:
+        return _run(args)
+    except st.DamagedState as damaged:
+        print(f"error: {damaged}")
+        return 1
+
+
+def _run(args: argparse.Namespace) -> int:
     home = args.home
     if args.command == "status":
         report = status_report(home)
