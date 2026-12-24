@@ -104,7 +104,7 @@ Two ideas worth taking from existing tools: Terraform shows the *kind* of change
 6. Count the looks over the items shown, and warn when a strong one is common. Answer by reviewing the rules, never by holding an item's look down.
 7. Judge a design by decisions on seeded bad items (canaries, [decision-saturation.md](decision-saturation.md)), not by whether people say it is clearer.
 
-A first implementation is openloops' run-plan page: its [ADR-029](https://github.com/addaix/openloops/blob/main/docs/adr/029-what-is-at-stake-sets-the-look-of-an-approval.md) records the choices, and its `stake_cues` module is separate from the page so that other approval surfaces can use it.
+A first implementation is openloops' run-plan page: its [ADR-030](https://github.com/addaix/openloops/blob/main/docs/adr/030-what-is-at-stake-sets-the-look-of-an-approval.md) records the choices, and its `stake_cues` module is separate from the page so that other approval surfaces can use it.
 
 ## REFERENCES
 
