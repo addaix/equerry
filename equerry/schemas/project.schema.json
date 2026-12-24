@@ -58,15 +58,39 @@
         "channels": {"type": "array", "items": {"type": "string", "minLength": 1}, "description": "correspond references; an address itself may live in the repo's private tier"},
         "schedules": {"type": "array", "items": {"$ref": "#/$defs/Schedule"}},
         "privacy": {"$ref": "#/$defs/Privacy"},
+        "followed": {"type": "array", "items": {"$ref": "#/$defs/Followed"}, "description": "the pages the delivery manager follows, one line per thing raised"},
+        "shared": {"type": "array", "items": {"$ref": "#/$defs/Shared"}, "description": "repositories the client reads or may read one day"},
         "acquaint_project": {"$ref": "#/$defs/Slug"}
+      }
+    },
+    "Followed": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["page", "holds"],
+      "properties": {
+        "page": {"type": "string", "pattern": "^(?!/)(?!.*\\.\\.)[^\\s]+$", "description": "relative to the repo's root"},
+        "holds": {"type": "string", "minLength": 1, "maxLength": 200}
+      }
+    },
+    "Shared": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["repo", "never"],
+      "properties": {
+        "repo": {"$ref": "#/$defs/Repo"},
+        "never": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}, "description": "regular expressions that no file, file name or commit message there may match"}
       }
     },
     "RegistryEntry": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["schema", "name", "repo", "status"],
+      "required": ["schema", "name", "status"],
+      "if": {"required": ["confidential"]},
+      "then": {"properties": {"aliases": false, "summary": false, "repo": false, "plugin": false, "path": false, "acquaint_project": false}},
+      "else": {"required": ["repo"]},
       "properties": {
         "schema": {"const": "equerry/project-entry/v1"},
+        "confidential": {"const": true, "description": "the entry gives a code name and a status, nothing else; the checkout is found by its own card, whose name is that code"},
         "name": {"$ref": "#/$defs/Slug"},
         "aliases": {"type": "array", "items": {"$ref": "#/$defs/Alias"}},
         "summary": {"type": "string", "minLength": 1, "maxLength": 400},

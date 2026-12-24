@@ -25,6 +25,8 @@ python -m equerry projects show projects/ <name-or-alias>
 python -m equerry projects check projects/          # every entry, or one project.yaml card
 ```
 
+An entry with `confidential: true` holds a code name and a status and nothing else; `resolve` finds its checkout by the name on the project's own card. See [client teams](client-teams.md).
+
 ## Opening a project
 
 The strong form, the default: a session whose working folder is the project. Everything loads natively there: CLAUDE.md, agents, skills, settings, hooks and MCP servers. If the folder is missing, `gh repo clone <repo> <path>`, then open a new session in it (in the desktop app, the Code tab and that folder); an agent starts one with `crowsnest spawn` and that working directory.

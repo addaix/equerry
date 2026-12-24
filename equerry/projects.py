@@ -17,6 +17,7 @@ string, and a path is ``$PP``-relative. See ``docs/projects.md``.
 from __future__ import annotations
 
 import json
+import os
 import re
 from collections.abc import Iterable, Mapping
 from functools import cache
@@ -137,9 +138,37 @@ def resolve(name_or_alias: str, registry: Iterable[Mapping]) -> dict:
     raise ProjectError(f"{name_or_alias!r} is ambiguous: {', '.join(sorted(e['name'] for e in hits))}")
 
 
+def find_confidential(code: str, folders: Iterable[str | Path]) -> str | None:
+    """The checkout whose own card has the name ``code``, looked for directly under ``folders``.
+
+    A confidential entry says nothing about where the project is, so only the project's own
+    card links the code name to a folder.
+    """
+    for folder in folders:
+        for card in sorted(Path(folder).expanduser().glob("*/project.yaml")):
+            try:
+                if load_card(card)["name"] == code:
+                    return str(card.parent)
+            except (ProjectError, OSError):
+                continue
+    return None
+
+
 def entry_path(entry: Mapping) -> str:
     """Where the checkout is: the entry's ``path`` ($PP-relative), else ``$PP/<repo name>``."""
+    if entry.get("confidential"):
+        raise ProjectError(f"{entry['name']} is confidential: its entry does not say where it is")
     return entry.get("path") or f"{PATH_ROOT}/{entry['repo'].split('/', 1)[1]}"
+
+
+def _locate(entry: Mapping, roots: list[str], registry: str) -> str:
+    if not entry.get("confidential"):
+        return entry_path(entry)
+    pp = os.environ.get("PP") or Path(registry).resolve().parents[1]
+    found = find_confidential(entry["name"], roots or [Path(pp) / "projects"])
+    if found is None:
+        raise ProjectError(f"{entry['name']} is confidential and no checkout on this machine carries that name")
+    return found
 
 
 def main(argv: list[str]) -> int:
@@ -150,6 +179,9 @@ def main(argv: list[str]) -> int:
     ap.add_argument("command", choices=["list", "show", "resolve", "check"])
     ap.add_argument("directory", help="a registry folder (projects/); for `check`, also a project.yaml card")
     ap.add_argument("name", nargs="?", help="a project name or alias (show, resolve)")
+    ap.add_argument("--projects-root", action="append", default=[],
+                    help="where to look for a confidential project's checkout (resolve); default: $PP/projects, "
+                         "with $PP the folder that holds the registry's repository when it is not set")
     args = ap.parse_args(argv)
     try:
         if args.command == "check" and Path(args.directory).is_file():
@@ -164,7 +196,9 @@ def main(argv: list[str]) -> int:
                 if not args.name:
                     ap.error(f"`{args.command}` needs a project name")
                 e = resolve(args.name, reg)
-                out = {**e, "path": entry_path(e)} if args.command == "resolve" else e
+                if args.command == "resolve":
+                    e = {**e, "path": _locate(e, args.projects_root, args.directory)}
+                out = e
     except (ProjectError, OSError) as exc:
         print(json.dumps({"ok": False, "error": str(exc)}))
         return 1

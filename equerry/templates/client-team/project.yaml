@@ -1,0 +1,13 @@
+schema: equerry/project/v1
+name: {{code}}
+principal: {{principal}}
+repo: {{repo}}
+status: active
+summary: "A client team, known outside this repository by its code name only."
+agents: [team-lead, delivery-manager]
+privacy: {class: special}
+followed:   # the pages the delivery manager follows; add one when a new list starts
+  - {page: PLAN.md, holds: "decisions, proposals, open questions, next steps"}
+  - {page: LATER.md, holds: "ideas for later work with the client"}
+# shared:   # a repository the client reads or may read one day, and what must never be in it
+#   - {repo: owner/name, never: ['LATER\.md', 'claude\.ai']}
