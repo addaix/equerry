@@ -54,11 +54,10 @@ NOT_DRAFTED = {
     "grant_permission": "a permission is a standing consent already; each widening is asked",
     "secret_or_account_change": "a rule would cover secrets, billing, membership and authentication together",
 }
-NO_CHECK = ("this rule does not ask for the publication check (egress): it also allows an action the check stops. Where "
+NO_CHECK = ("this rule does not ask for the publication check (egress): by itself it also allows an action the check stops. Where "
             "the gate resolves egress for this action, draft with egress: pass to ask for a passed check")
 NEEDS_CHECK = "this rule allows nothing where the gate does not resolve egress for the action"
-WIDER = "a rule that does not ask for the publication check allows this action too, also when the check stops it: {}"
-REVOKE_FIRST = "by a rule that does not ask for the publication check; revoke it first to draft one that does"
+WIDER = "{} allows this action without asking for the publication check, also when the check stops it"
 #: The ``review_by`` date a draft carries, in days from today. It is a note to the principal: no code
 #: ends a rule on that day.
 REVIEW_DAYS = 90
@@ -81,8 +80,8 @@ def draft_rule(action: str, *, facts: Mapping[str, Any] | None = None, table: Ta
     ``egress_targets`` resolve these facts and when it has none; one that resolves some of them falls between the two),
     ``desk_refuses`` (whether a desk that has read this table before
     refuses the file with the rule in it, as looser, until the principal removes its latch),
-    ``judged_against`` (the table's name), ``leaves_open`` (what the rule does not ask for and the
-    principal should know, in words), ``not_ascii`` (the facts with letters beyond ASCII, escaped:
+    ``judged_against`` (the table's name), ``leaves_open`` (what the principal should know about the
+    rule and the publication check, in words: whether the rule asks for it, and what else allows the action without it), ``not_ascii`` (the facts with letters beyond ASCII, escaped:
     some look like others, or like nothing) and ``by_hand``.
 
     Raises :class:`~equerry.consent.ConsentError` when there is no rule to draft.
@@ -97,7 +96,8 @@ def draft_rule(action: str, *, facts: Mapping[str, Any] | None = None, table: Ta
     cls = now.action_class
     held = {**facts, "egress": "hold"}
     if now.setting == "allowed":
-        why = f", {REVOKE_FIRST}" if "egress" in facts and verdict(table, held).setting == "allowed" else ""
+        anyway = verdict(table, held)
+        why = "; " + WIDER.format(_names(anyway, table)) if "egress" in facts and anyway.setting == "allowed" else ""
         raise ConsentError(f"the action is allowed already ({now.source}){why}")
     if now.setting == "off":
         raise ConsentError(f"{cls} is off for this action: the principal does it by hand")
@@ -107,7 +107,7 @@ def draft_rule(action: str, *, facts: Mapping[str, Any] | None = None, table: Ta
     if any(k != "egress" and _spelled_like_egress(k) for k in facts):
         raise ConsentError("a fact is named almost like egress, so the rule would not read as what it matches: name it egress")
     unchecked = "egress" not in facts
-    if not unchecked and consent._norm(facts["egress"]) != "pass":
+    if not unchecked and not (isinstance(facts["egress"], str) and consent._norm(facts["egress"]) == "pass"):
         raise ConsentError("egress, what the publication check said of this action, is not pass, so no rule is drafted from it")
     if cls in NOT_DRAFTED:
         raise ConsentError(f"no draft for {cls}: {NOT_DRAFTED[cls]}")
@@ -141,7 +141,7 @@ def draft_rule(action: str, *, facts: Mapping[str, Any] | None = None, table: Ta
     leaves_open = [NO_CHECK if unchecked else NEEDS_CHECK]
     if not unchecked:  # without the layers, which may go
         beside = decide(action, table=wider, facts=held, today=today)
-        leaves_open += [WIDER.format(beside.source)] if beside.setting == "allowed" else []
+        leaves_open += [WIDER.format(_names(beside, table))] if beside.setting == "allowed" else []
     return {
         "rule": {k: v.isoformat() if isinstance(v, date) else v for k, v in rule.items()},
         "yaml": text,
@@ -160,6 +160,13 @@ def draft_rule(action: str, *, facts: Mapping[str, Any] | None = None, table: Ta
 
 def _spelled_like_egress(name: Any) -> bool:
     return str(consent._norm(str(name))).removeprefix("args.").strip() == "egress"
+
+
+def _names(verdict: Verdict, table: Table) -> str:
+    """What gave ``verdict``, in words: a rule of ``table``, or the setting of the class."""
+    if any(verdict.source == f"{table.source}#{r['id']}" for r in table.rules):
+        return f"the rule {verdict.source}"
+    return f"the setting of {verdict.action_class} ({verdict.source})"
 
 
 def _blank(value: Any) -> bool:

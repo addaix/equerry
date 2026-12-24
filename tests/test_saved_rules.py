@@ -293,7 +293,7 @@ def test_a_draft_without_that_fact_says_that_it_allows_what_the_check_stops(egre
     for action, table in _per_class():
         draft = draft_rule(action, facts={**FACTS, **egress}, table=table)
         (said,) = draft["leaves_open"]
-        assert "does not ask for the publication check (egress)" in said and "also allows an action the check stops" in said
+        assert "does not ask for the publication check (egress)" in said and "by itself it also allows an action the check stops" in said
         assert yaml.safe_load(draft["yaml"])[0]["note"].endswith("also one the publication check stops")  # the file says it too
 
 
@@ -303,13 +303,40 @@ def test_a_wider_rule_of_the_table_is_named(tmp_path):
     draft = draft_rule("release", facts=asked, table=table, layers=[("away", {"publish": "ask_first"})])
     assert ["wide" in said for said in draft["leaves_open"]] == [False, True]
     for egress in ("pass", "hold"):
-        with pytest.raises(consent.ConsentError, match="allowed already .*wide.* revoke it first"):
+        with pytest.raises(consent.ConsentError, match="allowed already .*the rule .*#wide allows this action without"):
             draft_rule("release", facts={**FACTS, "egress": egress}, table=table)
     with pytest.raises(consent.ConsentError, match=r"allowed already \([^)]*\)$"):
         draft_rule("release", facts=FACTS, table=table)
+    both = _file(tmp_path, '- {id: wide, class: publish, match: "repo == \'acme/docs\'", setting: allowed}\n', draft["yaml"])
+    with pytest.raises(consent.ConsentError, match=r"allowed already \(.*#publish-.*\); the rule .*#wide allows"):
+        draft_rule("release", facts=asked, table=both)
     checked = _file(tmp_path, draft_rule("release", facts=asked)["yaml"])
     with pytest.raises(consent.ConsentError, match=r"allowed already \([^)]*\)$"):
         draft_rule("release", facts=asked, table=checked)
+
+
+def test_a_rule_revoked_by_that_day_is_not_named(tmp_path):
+    table = _file(tmp_path, '- {id: wide, class: publish, match: "repo == \'acme/docs\'", setting: allowed, revoked: 2030-01-02}\n')
+    layers = [("away", {"publish": "ask_first"})]
+    for day, named in ((date(2030, 1, 1), True), (date(2030, 1, 3), False)):
+        draft = draft_rule("release", facts={**FACTS, "egress": "pass"}, table=table, layers=layers, today=day)
+        assert any("wide" in said for said in draft["leaves_open"]) is named
+
+
+def test_the_setting_of_a_class_is_named_as_that():
+    asked = {**FACTS, "egress": "pass"}
+    with pytest.raises(consent.ConsentError, match=r"the setting of reversible \(default\) allows this action without"):
+        draft_rule("open_pr", facts=asked)
+    said = draft_rule("open_pr", facts=asked, layers=[("away", {"reversible": "ask_first"})])["leaves_open"]
+    assert said[1].startswith("the setting of reversible (default) allows")
+
+
+def test_a_deeply_nested_fact_is_refused_like_any_other():
+    deep = "x"
+    for _ in range(900):
+        deep = [deep]
+    with pytest.raises(consent.ConsentError, match="publication check"):
+        draft_rule("release", facts={**FACTS, "egress": deep})
 
 
 @pytest.mark.parametrize("name", [" egress", "Egress", "EGRESS", "egress ", "args.egress", "args. egress",
