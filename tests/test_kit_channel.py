@@ -74,7 +74,10 @@ MISSING = object()
         ({"channel": "stable", "source_url": KIT_URL, "schema": 2}, "stable"),  # chosen since, with --ref
         ({"channel": "stable", "source_url": KIT_URL, "schema": 3}, "stable"),  # and from a later kit
         ({"channel": "stable", "source_url": KIT_URL, "schema": None}, "main"),
-        ({"channel": "stable", "source_url": KIT_URL, "schema": "2"}, "main"),  # damaged by hand
+        ({"channel": "stable", "source_url": KIT_URL, "schema": "2"}, "stable"),  # damaged by hand
+        ({"channel": "stable", "source_url": KIT_URL, "schema": 2.0}, "stable"),
+        ({"channel": "stable", "source_url": KIT_URL, "schema": "two"}, "main"),
+        ({"channel": "stable", "source_url": KIT_URL, "schema": -1}, "main"),
         ({"channel": "stable", "source_url": KIT_URL, "schema": MISSING}, "main"),
     ],
 )
