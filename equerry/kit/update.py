@@ -34,7 +34,7 @@ from .checks import run_checks
 from .hashing import sha256_bytes
 from .place import (hook_entries, is_ours, move_to_trash, place_links, place_regions, prune_generations,
                     switch_generation)
-from .release import (BOOTSTRAP_REL, KIT_CODE_DIR, LIST_CAPABILITIES, RELEASE_FILE, build_release,
+from .release import (BOOTSTRAP_REL, KIT_CODE_DIR, LIST_CAPABILITIES, RELEASE_FILE, UNREADABLE, build_release,
                       component, load_release, source_files, target_prefix)
 from .state import DEFAULT_REF, DEFAULT_URL
 from .verify import SIGNED, VerificationError, check_release, verify_signature
@@ -215,7 +215,7 @@ def sync_regions(lay: st.Layout, release: dict, *, block_mode: str) -> None:
     refresh_bootstrap(lay, state)
 
 
-def _copy_pending(lay: st.Layout, comp: dict, number: int) -> Path:
+def copy_pending(lay: st.Layout, comp: dict, number: int) -> Path:
     """The shipped version of ``comp`` under generation ``number``'s ``pending/``; written if it is not there yet."""
     pending = lay.generation(number) / "pending" / target_prefix(comp)
     src = lay.generation(number) / target_prefix(comp)
@@ -227,23 +227,26 @@ def _copy_pending(lay: st.Layout, comp: dict, number: int) -> Path:
 
 def _restage_held(lay: st.Layout, release: dict) -> None:
     """Point each held item at the live generation, so that ``accept`` installs what is live; the person's
-    version is not touched. An item the live release does not ship has nothing to accept: its hold ends."""
+    version is not touched. An item the live release does not ship has nothing to accept: its hold ends.
+    Only what is still held when the state is written is changed (a ``decline`` in between stands)."""
     number = st.link_generation(lay.current)
     shipped = {c["id"]: c for c in release["components"]}
-    for held in st.load_state(lay)["held"]:
-        item = held["item"]
-        if held.get("generation", number) == number:  # a held release, or the bootstrap's entry, has none
-            continue
-        if item in shipped:
-            pending = st.home_relative(lay, _copy_pending(lay, shipped[item], number))
-            hold(lay, item, held["reason"], generation=number, pending=pending)
-        else:
-            st.edit_state(lay, lambda s, i=item: s.update(held=[h for h in s["held"] if h["item"] != i]))
+    stale = [h["item"] for h in st.load_state(lay)["held"]
+             if h.get("generation", number) != number]  # a held release, or the bootstrap's entry, has none
+    if not stale:
+        return
+    pending = {i: st.home_relative(lay, copy_pending(lay, shipped[i], number)) for i in stale if i in shipped}
+
+    def change(state):
+        state["held"] = [{**h, "generation": number, "pending": pending[h["item"]]} if h["item"] in pending else h
+                         for h in state["held"] if h["item"] in pending or h["item"] not in stale]
+    st.edit_state(lay, change)
+    for item in stale:
         st.log(lay, "restaged" if item in shipped else "no-longer-shipped", item=item, generation=number)
 
 
 def _stage_pending(lay: st.Layout, release: dict, item: str, number: int) -> None:
-    pending = _copy_pending(lay, next(c for c in release["components"] if c["id"] == item), number)
+    pending = copy_pending(lay, next(c for c in release["components"] if c["id"] == item), number)
     if not any(h["item"] == item for h in st.load_state(lay)["held"]):
         hold(lay, item, "edited by the person; the shipped version is staged", generation=number,
              pending=st.home_relative(lay, pending))
@@ -372,7 +375,7 @@ def _apply(lay: st.Layout, src: Path, state: dict, *, yes: bool, block_mode: str
         release = build_release(src) if built_locally else load_release(src)
         caps = check_release(src, release, built_locally=built_locally)
         signature = "unsigned" if built_locally else verify_signature(src, signers)
-    except (VerificationError, OSError, KeyError, ValueError) as exc:
+    except (VerificationError, *UNREADABLE) as exc:
         reason = str(exc) if isinstance(exc, VerificationError) else "the release could not be read"
         st.log(lay, "refused", why=reason)
         st.notify(lay, f"equerry kit: refused a release: {st.safe_text(reason, limit=120)}.")
@@ -411,9 +414,10 @@ def _stage_and_switch(lay: st.Layout, src: Path, release: dict, caps: dict, labe
     previous = st.link_generation(lay.current)
     with file_lock(lay.lock_file):
         switch_generation(lay, lay.current, number)
-        _, created = place_links(lay, release, base=lay.current, skip=optional_components(st.load_state(lay)))
-        problems = health(home=lay.home, base=lay.current, release=release, settled=False,
-                          optional=optional_components(st.load_state(lay)))
+        optional = optional_components(st.load_state(lay))
+        links, created = place_links(lay, release, base=lay.current, skip=optional)
+        theirs = {item for item, (status, _) in links.items() if status == "held"}  # settle records the hold
+        problems = health(home=lay.home, base=lay.current, release=release, settled=False, optional=optional | theirs)
         if problems:
             switch_generation(lay, lay.current, previous)
             for live in created:  # links this release added would dangle in the old generation
@@ -488,8 +492,6 @@ def _trash_text(lay: st.Layout, name: str, text: str) -> None:
 def _promote_pending(lay: st.Layout, held: dict, *, block_mode: str) -> None:
     """Take the person's yes for a held skill, hook, block or settings item: their version goes to the
     trash, the shipped one (staged under ``pending/``) is put in place."""
-    if st.link_generation(lay.current) != held["generation"]:
-        raise RuntimeError("the staged version belongs to an older generation; run `update` first")
     gen = lay.generation(held["generation"])
     release = load_release(gen)
     comp = next(c for c in release["components"] if c["id"] == held["item"])
@@ -516,11 +518,12 @@ def _promote_pending(lay: st.Layout, held: dict, *, block_mode: str) -> None:
         gone = regions.remove_commands(path, known | odd)
         if gone:
             _trash_text(lay, comp["id"], json.dumps(gone, indent=2, ensure_ascii=False) + "\n")
-    pending = gen / "pending" / placement["target"]
-    dest = gen / placement["target"]
-    if pending.exists() and not dest.exists():  # only adopt stages an item the generation itself does not hold
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(pending), str(dest))
+    for number in st.generation_numbers(lay):  # any of them may be live again, and the link goes through `current`
+        pending = lay.generation(number) / "pending" / placement["target"]
+        dest = lay.generation(number) / placement["target"]
+        if pending.exists() and not dest.exists():  # only adopt stages an item the generation itself does not hold
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(pending), str(dest))
     others = frozenset(c["id"] for c in release["components"] if c["id"] != comp["id"])
     place_links(lay, release, base=lay.current, skip=others)
     written = place_regions(lay, release, base=lay.current, recorded={}, block_mode=block_mode, skip=others,
@@ -543,11 +546,17 @@ def accept(item: str, *, home: str | Path | None = None, block_mode: str | None 
     held = find_held(state, item)
     if held is None:
         return Outcome("error", f"nothing held matches {item!r}")
-    try:
-        if "generation" in held:
+    if "generation" in held:
+        if state["uninstalled"]:
+            return Outcome("error", "uninstalled: run `adopt` to install again")
+        try:
+            _restage_held(lay, load_release(lay.current))  # after a rollback, what is live is another version
+            held = next((h for h in st.load_state(lay)["held"] if h["item"] == held["item"]), None)
+            if held is None:
+                return Outcome("error", f"the live release does not ship {item!r}; there is nothing to accept")
             _promote_pending(lay, held, block_mode=block_mode or state["block_mode"])
-    except (RuntimeError, OSError) as exc:
-        return Outcome("error", str(exc))
+        except (RuntimeError, VerificationError, OSError) as exc:
+            return Outcome("error", str(exc))
 
     def change(s):
         s["held"] = [h for h in s["held"] if h["item"] != held["item"]]

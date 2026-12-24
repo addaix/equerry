@@ -35,12 +35,15 @@ def status_report(home=None) -> dict:
             "declined": state["declined"], "last_change": ledger[-1] if ledger else None}
 
 
-def _exit_code(command: str, status: str) -> int:
+def _exit_code(command: str, status: str, home=None) -> int:
     """Nonzero when ``command`` failed, refused or rolled back. One exception: the ``update`` that a generation's
-    own code runs. Only the bootstrap starts that one, and it reads a nonzero exit as an updater that does not
-    work, and goes back to ``last-good``. An updater that reached any outcome works (no network, a release it
-    refused or undid itself), so it exits 0 and leaves what is live to the self-check."""
-    if command == "update" and running_generation() is not None:
+    own code runs while ``current`` is not ``last-good`` yet. Only the bootstrap starts that one, and it reads a
+    nonzero exit as "try the updater before, then go back to ``last-good``". An updater that reached any outcome
+    works (no network, a release it refused or undid itself), so it exits 0 and leaves what is live to the
+    self-check. Once the two agree there is nothing to go back to, and a failure lets the updater before try."""
+    lay = st.layout(home)
+    unproven = st.link_generation(lay.current) != st.link_generation(lay.last_good)
+    if command == "update" and running_generation() is not None and unproven:
         return 0
     return 1 if status in BAD_STATUSES else 0
 
@@ -108,7 +111,7 @@ def main(argv=None) -> int:
         "update": lambda: run_update(home=home, source=args.source, url=args.url, ref=args.ref, yes=args.yes,
                                      block_mode=args.block_mode),
         "adopt": lambda: run_adopt(home=home, source=args.source, url=args.url, ref=args.ref,
-                                   block_mode=args.block_mode or "import", allowed_signers=args.allowed_signers),
+                                   block_mode=args.block_mode, allowed_signers=args.allowed_signers),
         "selfcheck": lambda: run_selfcheck(home=home),
         "rollback": lambda: rollback(home=home),
         "accept": lambda: accept(args.item, home=home),
@@ -118,7 +121,7 @@ def main(argv=None) -> int:
         "uninstall": lambda: run_uninstall(home=home),
     }[args.command]()
     print(f"{outcome.status}: {outcome.message}")
-    return _exit_code(args.command, outcome.status)
+    return _exit_code(args.command, outcome.status, home)
 
 
 def _status_text(report: dict) -> str:

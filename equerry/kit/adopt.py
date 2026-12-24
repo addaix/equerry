@@ -28,9 +28,9 @@ from . import regions, state as st
 from .hashing import text_hash, tree_hash
 from .place import (BOOTSTRAP_ID, bootstrap_entry, hook_entries, is_ours, live_path, move_to_trash,
                     place_release, switch_generation)
-from .release import (BOOTSTRAP_REL, RELEASE_FILE, _kit_root, build_release, component, load_release,
+from .release import (BOOTSTRAP_REL, RELEASE_FILE, UNREADABLE, _kit_root, build_release, component, load_release,
                       target_prefix)
-from .update import (DEFAULT_REF, DEFAULT_URL, Outcome, copy_component, fetch_source, install_bootstrap,
+from .update import (DEFAULT_REF, DEFAULT_URL, Outcome, copy_component, copy_pending, fetch_source, install_bootstrap,
                      write_release_file)
 from .verify import VerificationError, check_release
 
@@ -87,13 +87,14 @@ def _settings_conflict(lay: st.Layout, release: dict, gen: Path) -> str | None:
 
 
 def run_adopt(*, home: str | Path | None = None, source: str | Path | None = None, url: str | None = None,
-              ref: str | None = None, block_mode: str = "import", allowed_signers: str | Path | None = None) -> Outcome:
+              ref: str | None = None, block_mode: str | None = None, allowed_signers: str | Path | None = None) -> Outcome:
     """Take over an existing install (or install) from the release in ``source``; resumes an interrupted adopt.
 
-    The repository and channel it was given (``url``, ``ref``; default: the saved ones, which an uninstall
-    keeps) are saved, so later updates follow them."""
+    The repository, channel and way to write the block it was given (``url``, ``ref``, ``block_mode``; default:
+    the saved ones, which an uninstall keeps) are saved, so later updates follow them."""
     saved = st.load_state(st.layout(home))
     url, ref = url or saved["source_url"] or DEFAULT_URL, ref or saved["channel"] or DEFAULT_REF
+    block_mode = block_mode or saved["block_mode"]
     outcome = _adopt_release(home=home, source=source, url=url, ref=ref, block_mode=block_mode, allowed_signers=allowed_signers)
     if outcome.status == "applied":
         st.edit_state(st.layout(home), lambda state: state.update(channel=ref, source_url=url))
@@ -105,14 +106,15 @@ def _adopt_release(*, home, source, url: str, ref: str, block_mode: str, allowed
     lay = st.layout(home)
     state = st.load_state(lay)
     if st.link_generation(lay.current) is not None and state["accepted"] is not None and not state["uninstalled"]:
-        return Outcome("up-to-date", "already adopted")
+        hint = " (uninstalled by an earlier version? run `uninstall` once more, then `adopt`)" if state["paused"] else ""
+        return Outcome("up-to-date", "already adopted" + hint)
     with tempfile.TemporaryDirectory(prefix="equerry-kit-source-") as tmp:
         try:
             src = Path(source) if source else fetch_source(url, ref, Path(tmp) / "src")
             built_locally = not (src / RELEASE_FILE).is_file()
             release = build_release(src) if built_locally else load_release(src)
             caps = check_release(src, release, built_locally=built_locally)
-        except (RuntimeError, VerificationError, OSError, KeyError, ValueError) as exc:
+        except (RuntimeError, VerificationError, *UNREADABLE) as exc:
             return Outcome("error", str(exc))
         if state["uninstalled"]:
             _retire(lay)
@@ -121,12 +123,12 @@ def _adopt_release(*, home, source, url: str, ref: str, block_mode: str, allowed
 
 def _retire(lay: st.Layout) -> None:
     """Put an uninstalled install aside, so that adopt starts afresh: its generations go to the trash folder,
-    and of its state only the repository and the channel stay. A crash in between is taken up by the next adopt."""
+    and of its state only the repository, the channel and the block's mode stay. A crash in between is taken up by the next adopt."""
     if lay.source_dir.exists():
         move_to_trash(lay, lay.source_dir, reason="uninstalled")
 
     def change(state):
-        kept = {key: state[key] for key in ("source_url", "channel")}
+        kept = {key: state[key] for key in ("source_url", "channel", "block_mode")}
         state.clear()
         state.update(st.default_state(), **kept)
     st.edit_state(lay, change)
@@ -162,6 +164,15 @@ def _build_gen0(lay: st.Layout, src: Path, release: dict) -> None:
     gen.rename(lay.generation(0))
 
 
+def _written_since(lay: st.Layout, comp: dict, ours: Path) -> bool:
+    """Whether a skill's or hook's live path holds something other than generation 0's copy ``ours``: the person
+    wrote it after an adopt that was interrupted had built that generation."""
+    live = live_path(lay.home, comp)
+    if is_ours(lay, live) or not (live.exists() or live.is_symlink()):
+        return False
+    return live.is_symlink() or tree_hash(live) != tree_hash(ours)
+
+
 def _adopt(lay: st.Layout, src: Path, release: dict, caps: dict, *, block_mode: str, allowed_signers) -> Outcome:
     if not lay.generation(0).is_dir():
         _build_gen0(lay, src, release)
@@ -181,7 +192,11 @@ def _adopt(lay: st.Layout, src: Path, release: dict, caps: dict, *, block_mode: 
               and regions.find_region(_read_claude_md(lay) or "", comp["placement"]["region"])):
             recorded[comp["id"]] = text_hash((gen0 / prefix).read_text(encoding="utf-8"))
         if comp["kind"] in ("skill", "hook") and comp["id"] not in held and (gen0 / prefix).exists():
-            adopted.append(comp["id"])
+            if _written_since(lay, comp, gen0 / prefix):
+                copy_pending(lay, comp, 0)
+                held[comp["id"]] = "edited by the person; the shipped version is staged"
+            else:
+                adopted.append(comp["id"])
     for link in (lay.current, lay.last_good):
         switch_generation(lay, link, 0)
     statuses = place_release(lay, release, base=lay.current, recorded=recorded, block_mode=block_mode,
@@ -244,8 +259,13 @@ def run_uninstall(*, home: str | Path | None = None) -> Outcome:
         live = live_path(lay.home, comp)
         origin = next((g / comp["placement"]["target"] for g in sources
                        if (g / comp["placement"]["target"]).exists()), None)
-        if is_ours(lay, live) and origin is not None:
-            tmp = live.with_name(f".{live.name}.restoring")
+        tmp = live.with_name(f".{live.name}.restoring")
+        if tmp.exists() and not (live.exists() or live.is_symlink()):  # an uninstall stopped after its copy, the link gone
+            tmp.rename(live)
+            restored.append(comp["id"])
+        elif is_ours(lay, live) and origin is not None:
+            if tmp.exists():  # or while it was copying
+                move_to_trash(lay, tmp, reason="unfinished")
             shutil.copytree(origin, tmp) if origin.is_dir() else shutil.copy2(origin, tmp)
             live.unlink()
             tmp.rename(live)

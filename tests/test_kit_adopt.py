@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 from pathlib import Path
 
 import pytest
@@ -282,3 +283,63 @@ def test_adopt_after_uninstall_follows_the_repository_that_was_saved(world, monk
     run_uninstall(home=home)
     assert run_adopt(home=home).status == "applied"
     assert {k: st.load_state(st.layout(home))[k] for k in ("source_url", "channel")} == saved
+
+
+@pytest.mark.parametrize("before", ["edited", "absent"])
+def test_what_was_written_while_an_adopt_was_interrupted_is_held(world, monkeypatch, before):
+    """Generation 0 is built, nothing is placed yet; the person writes; the adopt is run again."""
+    repo, v1, home = world
+    if before == "edited":
+        copy_install(home, v1)
+
+    def crash(*args, **kw):
+        raise KeyboardInterrupt
+    with monkeypatch.context() as patch:
+        patch.setattr("equerry.kit.adopt.place_release", crash)
+        with pytest.raises(KeyboardInterrupt):
+            run_adopt(home=home, source=repo)
+    mine = {_skill(home) / "SKILL.md": "---\nname: fix-at-source\ndescription: mine\n---\nMine.\n",
+            home / ".claude/hooks/fix_at_source.py": "import sys\nsys.exit(0)  # mine\n"}
+    for path, text in mine.items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    assert run_adopt(home=home, source=repo).status == "applied"
+    assert {p: p.read_text() for p in mine} == mine
+    held = {h["item"] for h in st.load_state(st.layout(home))["held"]}
+    assert held == {"skill:fix-at-source", "hook:fix_at_source.py"}
+    for item in held:
+        assert accept(item, home=home).status == "applied"
+    assert _skill(home).is_symlink()
+
+
+@pytest.mark.parametrize("at", ["while copying", "after the link went"])
+def test_an_uninstall_that_was_interrupted_is_finished_by_the_next(world, at):
+    repo, _, home = world
+    run_adopt(home=home, source=repo)
+    half = _skill(home).with_name(".fix-at-source.restoring")
+    if at == "while copying":
+        half.mkdir()
+    else:
+        shutil.copytree(_skill(home), half)
+        _skill(home).unlink()
+    assert run_uninstall(home=home).status == "applied"
+    assert not _skill(home).is_symlink() and (_skill(home) / "SKILL.md").is_file() and not half.exists()
+
+
+def test_adopt_after_uninstall_keeps_the_way_the_block_was_written(world):
+    repo, _, home = world
+    run_adopt(home=home, source=repo, block_mode="inline")
+    run_uninstall(home=home)
+    run_adopt(home=home, source=repo)
+    assert st.load_state(st.layout(home))["block_mode"] == "inline"
+    assert "@~/" not in (home / ".claude/CLAUDE.md").read_text()
+
+
+def test_an_install_uninstalled_by_an_earlier_version_is_told_what_to_do(world):
+    repo, _, home = world
+    run_adopt(home=home, source=repo)
+    run_uninstall(home=home)
+    st.edit_state(st.layout(home), lambda s: s.update(uninstalled=False))  # what it left
+    assert "uninstall" in run_adopt(home=home, source=repo).message
+    run_uninstall(home=home)
+    assert run_adopt(home=home, source=repo).status == "applied"

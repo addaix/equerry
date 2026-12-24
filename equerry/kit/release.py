@@ -54,6 +54,11 @@ TOOL_LIMIT = 80
 class VerificationError(Exception):
     """A release that must not be applied: a malformed manifest, a file that does not match it,
     capabilities its files do not support, or a signature that fails."""
+
+
+#: What reading a malformed release raises besides :class:`VerificationError` (absent, not JSON, nested too deep,
+#: a value of another type): it is refused like one that fails its checks, and never ends the updater.
+UNREADABLE = (OSError, KeyError, ValueError, TypeError, AttributeError, RecursionError)
 _MARKER_ID = re.compile(r"^<!-- equerry: (.+?)(?:\.| -->)")
 
 

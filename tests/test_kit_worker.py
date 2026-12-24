@@ -99,3 +99,26 @@ def test_a_fetch_that_cannot_run_or_never_ends_is_one_message(monkeypatch, tmp_p
     monkeypatch.setattr(up.subprocess, "run", run)
     with pytest.raises(RuntimeError, match="^could not fetch the release source$"):
         up.fetch_source("url", "main", tmp_path / "src")
+
+
+@pytest.mark.parametrize("content", ['["x"]', "[" * 200_000, '{"hooks": 3}'], ids=["a list", "too deep", "another type"])
+def test_a_release_that_cannot_be_read_is_refused(updated, content):
+    home, tmp = updated
+    source = make_source(tmp / "v3", tag="3", version="1.0.2")
+    (source / "hooks/registrations.json").write_text(content)
+    assert run_update(home=home, source=source, yes=True).status == "refused"
+    (source / "release.json").write_text(content)
+    assert run_update(home=home, source=source, yes=True).status == "refused"
+    assert run_adopt(home=make_home(tmp / "other"), source=source).status == "error"
+    assert _links(home) == (1, 0)
+
+
+def test_an_updater_that_can_apply_nothing_gives_way_to_the_one_before(updated):
+    """Once a generation is last-good, a nonzero exit undoes nothing: the bootstrap tries the updater before it."""
+    home, tmp = updated
+    bootstrap.worker(home, runner=_runner("--url", str(tmp / "nothing")))
+    assert _links(home) == (1, 1)
+    ran = []
+    bootstrap.worker(home, runner=_runner("--source", str(_refused_release(tmp)), ran=ran))
+    assert ran == [("update", 1), ("update", 1)]  # generation 1's, then generation 0's
+    assert _links(home) == (1, 1)
