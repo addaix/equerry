@@ -224,10 +224,16 @@ COMMIT_CALL = re.compile(r"git(?:\s+(?:-[cC]\s+\S+|--[\w-]+(?:=\S+)?)){0,100}\s+
 _BLANK = re.compile(r"\s|\Z")
 # What :func:`_lex` can read in two ways.
 _TWO_READINGS = re.compile(r"\$\(\(|\$\{[\s|]")
+_COMMAND_BRACE = re.compile(r"\$\{[\s|]")  # the second of them: ${ command; }
+# What stands before the ``}`` that closes a ``{`` or a ``${ ``: anywhere else a ``}`` is an argument.
+_BEFORE_CLOSE = re.compile(r"(?:[;&\n(){}]|(?<![\w-])(?:fi|done|esac))[ \t]*\Z")
+# What stands before a ``{`` that opens a group, besides the start of a command: ``f() {``, ``if {``.
+_BEFORE_OPEN = re.compile(r"(?:\)|(?<![\w-])(?:if|while|until|elif|coproc|function[ \t]+[\w-]+))[ \t]*\Z")
+_BLANKS_BEFORE_BRACE = 200  # how far back either is looked for
 # What may stand between where a command starts and its program: assignments (X=1) and
 # wrappers or keywords (env, nice -n 10, time, command, sudo, then, do, else, {, !).
 _PREFIXES = re.compile(
-    r"(?:(?:\w+=(?:\$\([^()\n]*\)|[^\s;&|()<>])*|env|nice(?:\s+-n\s*-?\d+)?|time|command|sudo|then|do|else|\{|!)\s+)*"
+    r"(?:(?:\w+=(?:\$\([^()\n]*\)|[^\s;&|()<>])*|env|nice(?:\s+-n\s*-?\d+)?|time|command|sudo|then|do|else|\{|!)\s+){0,100}"
 )
 COMMITTED = re.compile(r"(?m)^\[[^\]\n]+ [0-9a-f]{7,}\]")  # git's "[branch abc1234] subject"
 # What git prints when a commit did not happen. ``git commit -q`` prints nothing at all when it
@@ -298,7 +304,7 @@ _HEREDOC = re.compile(r"""<<(-?)\s*\\?(["']?)([A-Za-z_][\w.-]*)\2""")
 _CASE_WORD = re.compile(r"(?:(?:then|do|else|\{|!)[ \t]+)*(case|esac)(?![\w=-])")
 
 
-def _lex(command, *, as_shell=False):
+def _lex(command, *, as_shell=False, in_quotes=False):
     """``(plain, starts, ends)`` of a shell command line, in one left-to-right pass.
 
     ``plain`` is ``command`` with every quoted character (the quotes too), comment and
@@ -311,13 +317,15 @@ def _lex(command, *, as_shell=False):
     commit's message does not end the commit's arguments. A ``case`` pattern's ``)`` closes
     nothing and begins a command, and nothing in ``${...}`` is a comment or a separator.
     ``$((`` opens arithmetic, but also ``$( (a) && b )`` written without blanks, and ``${`` and a
-    blank or ``|`` a command in bash 5.3: ``as_shell`` reads both as shell. Not a
+    blank or ``|`` a command in bash 5.3: ``as_shell`` reads both as shell, and ``in_quotes``
+    reads ``"${ command; }"`` as a command, up to its ``}``. Not a
     full shell grammar (backquotes, for one, are not modelled): enough to tell a command from
     a mention of one.
     """
     n, out, starts, ends = len(command), list(command), [], []
-    # Each frame: its kind ("n" plain shell, '"' a double-quoted string, "{" a ${...}), its open
-    # parens, and the open parens at each ``case`` still open in it.
+    # Each frame: its kind ("n" plain shell, '"' a double-quoted string, "{" a ${...}, "b" the shell in
+    # a quoted ${ command; }), its open parens, and the open parens at each ``case`` still open in it.
+    # A "b" has a fourth: its open { groups.
     frames = [["n", 0, []]]
     pending = []  # heredoc delimiters seen on this line: (delimiter, strip leading tabs)
     depth = 0
@@ -370,6 +378,11 @@ def _lex(command, *, as_shell=False):
                 depth += 1
                 start_at(i + 2)
                 i += 2
+            elif in_quotes and _COMMAND_BRACE.match(command, i):
+                frames.append(["b", 0, [], 0])
+                depth += 1
+                i += 2  # a "|" there starts the command itself
+                start_at(i)
             else:
                 if c != "\n":
                     out[i] = "\0"
@@ -388,9 +401,24 @@ def _lex(command, *, as_shell=False):
             frames.append(['"', 0, []])
             depth += 1
             i += 1
-        elif as_shell and kind == "n" and _TWO_READINGS.match(command, i) and command[i + 1] == "{":
+        elif as_shell and kind in "nb" and _COMMAND_BRACE.match(command, i):
+            if kind == "b":
+                frames[-1][3] += 1  # its } does not close the quoted one
             i += 2
             start_at(i)
+        elif kind == "b" and c == "{" and (starts[-1][0] == i or _BEFORE_OPEN.search(
+                command[max(0, i - _BLANKS_BEFORE_BRACE):i])):
+            frames[-1][3] += 1
+            i += 1
+        elif kind == "b" and c == "}" and _BEFORE_CLOSE.search(
+                command[max(0, i - _BLANKS_BEFORE_BRACE):i]):
+            if frames[-1][3]:
+                frames[-1][3] -= 1
+            else:
+                ends.append((i, depth))
+                frames.pop()
+                depth -= 1
+            i += 1
         elif command.startswith("${", i):
             frames.append(["{", 0, []])
             i += 2
@@ -461,7 +489,7 @@ def _lex(command, *, as_shell=False):
                 depth -= 1
                 if cases and frames[-1][1] == cases[-1]:
                     start_at(i + 1)  # the same, for a pattern written "(a)"
-            elif len(frames) > 1:
+            elif len(frames) > 1 and kind != "b":
                 frames.pop()  # the end of a $( ) inside a double-quoted string
                 depth -= 1
             i += 1
@@ -479,13 +507,20 @@ def _fix_commit_calls(command):
     reads them: ``echo "git commit -m 'fix: x'"``, ``rg 'git commit -q -m "fix' .`` and a
     heredoc that shows a commit mention one without making one. Its subject is its own first
     message (the heredoc's first line for ``-m "$(cat <<'EOF'"``); a later ``-m`` is a body
-    paragraph. What the shell can take in two ways is read both ways, and either counts: a wrong
-    reading of a ``<<`` or a quote there would hide the rest of the command.
+    paragraph. What the shell can take in several ways is read each way, and any of them counts: a
+    wrong reading of a ``<<`` or a quote there would hide the rest of the command.
     """
     command = command or ""
     if "commit" not in command:
         return []
-    return _calls_in(command) or (_calls_in(command, as_shell=True) if _TWO_READINGS.search(command) else [])
+    readings = [{}]
+    if _TWO_READINGS.search(command):
+        readings.append({"as_shell": True})
+    if _COMMAND_BRACE.search(command):
+        readings.append({"as_shell": True, "in_quotes": True})
+        if "$((" in command:
+            readings.append({"in_quotes": True})
+    return next(filter(None, (_calls_in(command, **reading) for reading in readings)), [])
 
 
 def _calls_in(command, **reading):
@@ -513,6 +548,8 @@ def _calls_in(command, **reading):
         call = (git == word or (git > word and command[git - 1] == "/")) and COMMIT_CALL.match(command, git, seg_end)
         if call:
             calls.append((call, depth))
+    if not calls:
+        return []
     # Each call's arguments end at the first end, after it, at its own depth or shallower: one
     # sweep, with the calls still open on a stack.
     span_ends, stack, ci = [len(command)] * len(calls), [], 0
@@ -529,7 +566,7 @@ def _calls_in(command, **reading):
                            for c in _MESSAGE_CANDIDATE.finditer(command)
                            if plain[c.end() - 1] != "\0") if ms]
     found_at = [ms.start() for ms in found]
-    out = []
+    out = {}  # by where its git is: of two starts that reach it (x="${ git ...), the later and nearer one counts
     for (call, _), span_end in zip(calls, span_ends):
         k = bisect.bisect_left(found_at, call.end())
         messages = [ms for ms in found[k:k + 2] if ms.start() < span_end]
@@ -538,8 +575,11 @@ def _calls_in(command, **reading):
         heredoc_subject = len(messages) > 1 and _HEREDOC_NEXT.match(command, messages[0].end())
         if not FIX_SUBJECT.match(command, messages[1 if heredoc_subject else 0].end()):
             continue
-        out.append(plain[call.end():span_end].replace("\0", " "))
-    return out
+        options = plain[call.end():span_end].replace("\0", " ")
+        if call.start() in out and options.count("`") % 2:
+            continue  # the nearer one ends inside a `...`, which is not read: the arguments go on
+        out[call.start()] = options
+    return list(out.values())
 
 
 def is_fix_commit(command):
@@ -561,7 +601,7 @@ def _user_text(message):
         if any(isinstance(b, dict) and b.get("type") == "tool_result" for b in content):
             return ""
         return "\n".join(
-            b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text"
+            str(b.get("text") or "") for b in content if isinstance(b, dict) and b.get("type") == "text"
         )
     return ""
 
@@ -596,6 +636,10 @@ def _typed_by_human(entry):
     return entry.get("turnOrigin") in (None, "human")
 
 
+# What reading a transcript entry, or a block, of a shape not known raises.
+_ODD_SHAPE = (ValueError, TypeError, AttributeError, LookupError, RecursionError)
+
+
 def scan(transcript_path):
     """Read the transcript since its last compaction.
 
@@ -608,6 +652,20 @@ def scan(transcript_path):
     happened = []  # in order: (uuid of a trigger, its tool call's id or None), or None for a marker
     never_ran, ran = set(), set()  # ids of the tool calls whose result says so, or anything else
     headless = False
+
+    def read_block(kind, block, uuid):
+        if kind == "user" and block.get("type") == "tool_result":
+            call = block.get("tool_use_id")
+            if isinstance(call, str):
+                (never_ran if _never_ran(block) else ran).add(call)
+        elif kind == "assistant" and block.get("type") == "text":
+            if has_marker(str(block.get("text") or "")):
+                happened.append(None)
+        elif kind == "assistant" and block.get("type") == "tool_use" and block.get("name") == "Bash":
+            if is_fix_commit((block.get("input") or {}).get("command", "")):
+                call = block.get("id") if isinstance(block.get("id"), str) else None
+                happened.append((str(uuid or "commit"), call))
+
     try:
         with open(transcript_path, encoding="utf-8", errors="replace") as f:
             for line in f:
@@ -620,25 +678,17 @@ def scan(transcript_path):
                     continue  # cheap prefilter before json parsing
                 try:
                     entry = json.loads(line)
-                    kind, msg = entry.get("type"), entry.get("message") or {}
+                    kind, msg, uuid = entry.get("type"), entry.get("message") or {}, entry.get("uuid")
                     blocks = msg.get("content")
-                    blocks = [b for b in blocks if isinstance(b, dict)] if isinstance(blocks, list) else []
-                    if kind == "user":
-                        for block in blocks:
-                            call = block.get("tool_use_id")
-                            if block.get("type") == "tool_result" and isinstance(call, str):
-                                (never_ran if _never_ran(block) else ran).add(call)
-                        if _typed_by_human(entry) and is_correction(_typed_text(_user_text(msg)), strong_only=True):
-                            happened.append((entry.get("uuid") or "prompt", None))
-                    elif kind == "assistant":
-                        for block in blocks:
-                            if block.get("type") == "text" and has_marker(str(block.get("text") or "")):
-                                happened.append(None)
-                            elif block.get("type") == "tool_use" and block.get("name") == "Bash":
-                                if is_fix_commit((block.get("input") or {}).get("command", "")):
-                                    call = block.get("id") if isinstance(block.get("id"), str) else None
-                                    happened.append((entry.get("uuid") or "commit", call))
-                except (ValueError, TypeError, AttributeError, LookupError, RecursionError):
+                    for block in blocks if isinstance(blocks, list) else []:
+                        try:
+                            read_block(kind, block, uuid)
+                        except _ODD_SHAPE:
+                            continue  # nor one block the blocks beside it
+                    if kind == "user" and _typed_by_human(entry) and is_correction(
+                            _typed_text(_user_text(msg)), strong_only=True):
+                        happened.append((str(uuid or "prompt"), None))
+                except _ODD_SHAPE:
                     continue  # one entry of a shape not known never turns the check off
     except OSError:
         pass
@@ -693,6 +743,9 @@ def _temp_roots():
     return [tempfile.gettempdir(), "/tmp", os.environ.get("TMPDIR") or tempfile.gettempdir()]
 
 
+_KEY_LIMIT = 200  # characters of a key kept in its file's name: a file system takes 255 bytes
+
+
 def _claim(event, key, *, state_dir):
     """Atomically mark ``key`` as done for this session; False if it already was."""
     sid = event.get("session_id")
@@ -701,7 +754,7 @@ def _claim(event, key, *, state_dir):
     d = Path(state_dir) / re.sub(r"[^\w-]", "_", str(sid))
     d.mkdir(parents=True, exist_ok=True)
     try:
-        os.close(os.open(str(d / re.sub(r"[^\w-]", "_", key)), os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+        os.close(os.open(str(d / re.sub(r"[^\w-]", "_", key)[:_KEY_LIMIT]), os.O_CREAT | os.O_EXCL | os.O_WRONLY))
         return True
     except FileExistsError:
         return False
@@ -730,16 +783,17 @@ def log(event, name, *, log_file, fields=None):
         pass
 
 
-def _quiet_commit(command):
+def _quiet_commit(command, *, calls=None):
     """Is a fix commit in ``command`` quiet (``-q``, ``--quiet`` or ``-qam`` among its own
     arguments, outside its message) and not a dry run? The same call must be both: a quiet
-    ``chore:`` commit beside a mention of a fix commit is not a quiet fix commit."""
+    ``chore:`` commit beside a mention of a fix commit is not a quiet fix commit. ``calls``: the
+    command's fix commits, when they are known."""
     return any(QUIET_FLAG.search(options) and "--dry-run" not in options
-               for options in _fix_commit_calls(command))
+               for options in (_fix_commit_calls(command) if calls is None else calls))
 
 
-def _commit_succeeded(event):
-    """Does the tool response show the commit was made?
+def _commit_succeeded(event, *, calls=None):
+    """Does the tool response show the commit was made? ``calls``: the command's fix commits, when they are known.
 
     git's ``[branch abc1234]`` line proves it. ``git commit -q`` prints nothing when it
     succeeds, so a quiet commit counts as made unless the output shows a failure; any other
@@ -752,7 +806,7 @@ def _commit_succeeded(event):
     if COMMITTED.search(out):
         return True
     command = (event.get("tool_input") or {}).get("command", "")
-    return _quiet_commit(command) and not NOT_COMMITTED.search(out + "\n" + (resp.get("stderr") or ""))
+    return _quiet_commit(command, calls=calls) and not NOT_COMMITTED.search(out + "\n" + (resp.get("stderr") or ""))
 
 
 def _never_ran(block):
@@ -784,8 +838,8 @@ def handle(event, *, settings=None, state_dir=STATE_DIR, log_file=None, settle_s
                 fields={"strength": strength, "armed": strength == ARMING_STRENGTH})
             return {"hookSpecificOutput": {"hookEventName": name, "additionalContext": lines["prompt"]}}
     elif name == "PostToolUse" and event.get("tool_name") == "Bash":
-        command = (event.get("tool_input") or {}).get("command", "")
-        if is_fix_commit(command) and _commit_succeeded(event):
+        calls = _fix_commit_calls((event.get("tool_input") or {}).get("command", ""))  # read once per event
+        if calls and _commit_succeeded(event, calls=calls):
             log(event, "trigger-fix-commit", log_file=log_file)
             if _claim(event, "commit-line", state_dir=state_dir):
                 return {

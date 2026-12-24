@@ -1651,5 +1651,121 @@ class ShellForms(unittest.TestCase):
             self.assertLess(time.monotonic() - start, 2.0)
 
 
+class LeftByTheReviewOf172(unittest.TestCase):
+    """equerry#173: a command in quoted braces, one reading per event, and odd transcript entries."""
+
+    COMMIT = 'git commit -m "fix: x"'
+
+    def test_a_command_in_braces_inside_double_quotes_is_read(self):
+        """Each of these commits in bash 5.3."""
+        for inside in ("${ %s; }", "${|%s; }", "${\n%s\n}", "${ (%s) }", "${ if true; then %s; fi }",
+                       "a ${ { %s; } } b", "${ { echo a; }; %s; }", '${ echo "}"; %s; }', "${ echo a }; %s; }",
+                       "${ case a in a) %s;; esac }", "${ echo ${HOME#*/}; %s; }", "${ echo $(date); %s; }",
+                       "$(echo ${ %s; })", "${ f() { :; }; %s; }", "${ if { :; }; then %s; fi; }", "${ coproc { :; }; %s; }",
+                       "${ y=${ a; }; %s; }", "${ a=$((1<<n))\n%s; }", "${ echo {; %s; }"):
+            command = 'x="' + inside % self.COMMIT + '"'
+            with self.subTest(command=command):
+                self.assertTrue(fas.is_fix_commit(command))
+        self.assertTrue(fas.is_fix_commit('n=$((1<<k))\nx="${ %s; }"' % self.COMMIT))
+
+    def test_what_comes_after_such_a_string_is_still_read(self):
+        for before in ('x="${ echo hi; }"', 'x="${ echo { ; }"', 'x="${ echo a }"', 'x="${ { a; }; }" y="b"',
+                       'x="${ for i in 1; do echo; done }"', 'echo "${ a; } it\'s"', 'x="${ a"', 'x="${ (a) } ${ b; }"'):
+            with self.subTest(before=before):
+                command = before + "; " + self.COMMIT
+                self.assertTrue(fas.is_fix_commit(command))
+                if not before.endswith(('${ a"', 'a }"')):  # never closed: what follows is a part of it, in this reading
+                    self.assertTrue(fas._calls_in(command, as_shell=True, in_quotes=True))
+        for closed in ("${ if true; then a; fi }", "${ case x in x) a;; esac }", "${ (a) }", "${ a;   }", "${ a; x}; }"):
+            with self.subTest(closed=closed):  # the end is found, so a quoted commit after it is text
+                command = 'x="%s git commit -m fix: "' % closed
+                self.assertEqual(fas._calls_in(command, as_shell=True, in_quotes=True), [])
+
+    def test_a_call_reached_from_two_starts_is_the_one_that_has_the_message(self):
+        """Each commits in bash 5.3: the slash of a path reaches the same git from the "(" and from inside."""
+        for command, quiet in (('(/usr/bin/git commit --date=`echo a | cat` -m "fix: x")', False),
+                               ('$(/usr/bin/git commit --date=`echo a | cat` -m "fix: x")', False),
+                               ('(/usr/bin/git commit --date=`echo a; echo b` -qm "fix: x")', True),
+                               ('(/usr/bin/git commit -m "fix: x" --date=`echo now; true` -q -a)', True),
+                               ('$(/usr/bin/git commit -m "fix: x" --date=`echo now | cat` -q -a)', True)):
+            with self.subTest(command=command):
+                self.assertTrue(fas.is_fix_commit(command))
+                self.assertEqual(fas._quiet_commit(command), quiet)
+
+    def test_a_quoted_mention_beside_such_a_command_is_no_commit(self):
+        for command in ("""x="${ echo hi; } git commit -m 'fix: x'" """, """x="${ echo 'git commit -m fix'; }" """,
+                        """x="${y:-a; git commit -m 'fix: x'; }" """, """echo "a { git commit -m 'fix: x'; }" """):
+            with self.subTest(command=command):
+                self.assertFalse(fas.is_fix_commit(command))
+
+    def test_a_quiet_commit_there_keeps_its_own_flags(self):
+        self.assertTrue(fas._quiet_commit('x="${ git commit -qm "fix: x"; }"'))
+        self.assertFalse(fas._quiet_commit('x="${ git commit -m "fix: x"; }" -q'))
+
+    def test_one_event_reads_its_command_once(self):
+        read, lex = [], fas._lex
+
+        def counted(command, **reading):
+            read.append(reading)
+            return lex(command, **reading)
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(fas, "_lex", counted):
+            for stdout, spoke in (("", True), ("[main 1a2b3c4] fix: x", True)):
+                read.clear()
+                out = fas.handle({"hook_event_name": "PostToolUse", "tool_name": "Bash", "session_id": "s" + stdout[1:5],
+                                  "tool_input": {"command": 'git commit -q -m "fix: x"'},
+                                  "tool_response": {"stdout": stdout, "stderr": ""}},
+                                 settings=fas.load_settings(), state_dir=d, log_file=os.path.join(d, "log"))
+                self.assertEqual(bool(out), spoke)
+                self.assertEqual(read, [{}])
+
+    def test_a_long_crafted_command_is_passed_over_fast(self):
+        for opener in ("$((", "${ ", '"${ '):
+            command = opener + "--message <<a " * (60_000 // 14) + " commit"
+            start = time.monotonic()
+            self.assertFalse(fas.is_fix_commit(command))
+            self.assertLess(time.monotonic() - start, 1.0)
+        for command in ('"${ ' + "x=${ " * 12_000 + " commit", "x=${ " * 12_000 + " commit", "x=1 " * 15_000 + " commit"):
+            start = time.monotonic()
+            self.assertFalse(fas.is_fix_commit(command))
+            self.assertLess(time.monotonic() - start, 3.0)
+
+    def test_a_trigger_whose_uuid_is_no_string_still_blocks_once(self):
+        for odd in (7, ["a"], {"a": 1}, True, "a" * 5000):
+            for entry in (_bash_call(FIX_COMMITS[0], odd, "c1"), _user("From now on, fix it at the source.", odd)):
+                with self.subTest(odd=odd, kind=entry["type"]), tempfile.TemporaryDirectory() as d:
+                    event = {"hook_event_name": "Stop", "session_id": "s", "transcript_path": _transcript([entry]),
+                             "last_assistant_message": "Done."}
+                    said = [fas.handle(event, settings=fas.load_settings(), state_dir=d, log_file=os.path.join(d, "log"))
+                            for _ in range(2)]
+                    self.assertEqual([bool(s) for s in said], [True, False])
+
+    def test_two_long_uuids_are_two_triggers(self):
+        with tempfile.TemporaryDirectory() as d:
+            for uuid in ("0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0", "0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f1"):
+                self.assertTrue(fas._claim({"session_id": "s"}, "stop-" + uuid, state_dir=d))
+                self.assertFalse(fas._claim({"session_id": "s"}, "stop-" + uuid, state_dir=d))
+
+    def test_a_commit_behind_many_assignments_is_seen(self):
+        self.assertTrue(fas.is_fix_commit("X=1 " * 90 + self.COMMIT))
+
+    def test_a_malformed_block_hides_no_block_beside_it(self):
+        commit = {"type": "tool_use", "name": "Bash", "id": "c1", "input": {"command": FIX_COMMITS[0]}}
+        marker = {"type": "text", "text": "Write-back: none: local"}
+        odd = ({"type": "tool_use", "name": "Bash", "input": "commit"}, {"type": "tool_use", "name": "Bash", "input": {"command": 5}},
+               {"type": "tool_use", "name": "Bash", "input": ["commit"]}, {"type": "text", "text": {"a": 1}}, 5, None)
+
+        def entry(kind, *blocks):
+            return {"type": kind, "uuid": "a1", "message": {"role": kind, "content": list(blocks)}}
+        for bad in odd:
+            with self.subTest(bad=bad):
+                self.assertEqual(fas.pending_trigger(_transcript([entry("assistant", bad, commit)])), "a1")
+                self.assertEqual(fas.pending_trigger(_transcript([entry("assistant", commit, bad, marker)])), None)
+        typed = {"type": "text", "text": "From now on, fix it at the source."}
+        self.assertEqual(fas.pending_trigger(_transcript([entry("user", {"type": "text", "text": 5}, typed)])), "a1")
+        refused = {"type": "tool_result", "tool_use_id": "c1", "is_error": True, "content": "PreToolUse:Bash hook error: x"}
+        self.assertEqual(fas.pending_trigger(_transcript(
+            [entry("assistant", commit), entry("user", {"type": "tool_result", "tool_use_id": ["c1"], "content": 5}, refused)])), None)
+
+
 if __name__ == "__main__":
     unittest.main()
