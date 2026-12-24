@@ -9,7 +9,7 @@ equerry kit status | check | rollback | accept <item> | decline <item> | pause |
 python -m equerry kit build-release --source .   # write release.json (CI does this; it is not committed)
 ```
 
-`--home PATH` points any command at another home folder; `--source PATH` gives `update` and `adopt` a checkout or an unpacked tag (the default is a clone of `https://github.com/addaix/equerry` at the channel `stable`, with its history, so earlier shipped versions are recognised; `--url` and `--ref` given to `adopt` are saved, and later updates follow them).
+`--home PATH` points any command at another home folder; `--source PATH` gives `update` and `adopt` a checkout or an unpacked tag (the default is a clone of `https://github.com/addaix/equerry` at `main`, with its history, so earlier shipped versions are recognised; `--url` and `--ref` given to `adopt` are saved, and later updates follow them). There is no signed release yet, so an update is announced and `update --yes` applies it. A machine that adopted the kit when its default was `stable`, a ref the repository does not have, needs `equerry kit update --ref main --yes` once.
 
 ## What is whose
 

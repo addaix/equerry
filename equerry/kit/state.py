@@ -33,6 +33,11 @@ SOURCE = "equerry"
 CLAUDE_REL = ".claude"
 DATA_REL = ".local/share/equerry-kit"
 STATE_SCHEMA = 1
+DEFAULT_URL = "https://github.com/addaix/equerry"
+#: The branch or tag an install follows unless told otherwise. ``main``, until there are signed releases for a ref to name.
+DEFAULT_REF = "main"
+#: The default that earlier installs saved. DEFAULT_URL has no such ref, so a state that holds it follows DEFAULT_REF.
+UNPUBLISHED_REF = "stable"
 KEEP_GENERATIONS = 3
 ONE_DAY_S = 24 * 3600
 #: What the ledger keeps: a line goes when it is beyond either.
@@ -136,16 +141,19 @@ def home_relative(lay: Layout, path: str | Path) -> str:
 def default_state() -> dict:
     """A fresh state: nothing accepted, nothing held, not paused."""
     return {"schema": STATE_SCHEMA, "paused": False, "accepted": None, "accepted_widenings": [],
-            "regions": {}, "entries": {}, "held": [], "declined": [], "channel": "stable", "source_url": None, "signer": None,
+            "regions": {}, "entries": {}, "held": [], "declined": [], "channel": DEFAULT_REF, "source_url": None, "signer": None,
             "block_mode": "import", "kit_code_verified": []}
 
 
 def load_state(lay: Layout) -> dict:
     """Read ``state.json`` (the defaults when it does not exist)."""
     try:
-        return {**default_state(), **json.loads(lay.state_file.read_text())}
+        state = {**default_state(), **json.loads(lay.state_file.read_text())}
     except FileNotFoundError:
         return default_state()
+    if state["channel"] == UNPUBLISHED_REF and state["source_url"] in (None, DEFAULT_URL):
+        state["channel"] = DEFAULT_REF
+    return state
 
 
 def save_state(lay: Layout, state: dict) -> None:

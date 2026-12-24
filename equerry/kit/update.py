@@ -36,10 +36,9 @@ from .place import (hook_entries, is_ours, move_to_trash, place_links, place_reg
                     switch_generation)
 from .release import (BOOTSTRAP_REL, KIT_CODE_DIR, LIST_CAPABILITIES, RELEASE_FILE, build_release,
                       component, load_release, source_files, target_prefix)
+from .state import DEFAULT_REF, DEFAULT_URL
 from .verify import SIGNED, VerificationError, check_release, verify_signature
 
-DEFAULT_URL = "https://github.com/addaix/equerry"
-DEFAULT_REF = "stable"
 CLONE_TIMEOUT_S = 120
 SYNC_ATTEMPTS = 3
 SYNC_BACKOFF_S = 0.05
