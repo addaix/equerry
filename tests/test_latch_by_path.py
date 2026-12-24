@@ -966,6 +966,46 @@ def test_a_note_whose_path_never_answers_does_not_hold_up_another_desk(tmp_path,
     assert len(notes) == 2 and all(n.read_bytes() == text for n, text in notes.items())
 
 
+def test_a_take_over_looks_at_no_path_of_a_desk_that_is_latched(tmp_path, silent, monkeypatch):
+    """Only local files say whether a note can still hold something; its path is looked at last."""
+    from equerry import consent
+
+    for n in range(3):
+        (tmp_path / f"away{n}").mkdir()
+        desk_gate(_desk(tmp_path / f"away{n}" / "desk"))  # in use, each held by its own latch
+    again = tmp_path / "again"
+    desk_gate(_desk(again, "off"))
+    again.rename(tmp_path / "old")
+    _desk(again, "off")
+    looked, real = [], consent._in_time
+    monkeypatch.setattr(consent, "_in_time", lambda look, *args: looked.append(str(args[0])) or real(look, *args))
+    assert desk_gate(again) is not None
+    assert not [p for p in looked if "away" in p]
+
+
+def test_without_a_thread_to_look_in_it_cannot_be_told(tmp_path, monkeypatch):
+    from equerry import consent
+
+    spelled = _link_swapped_desk(tmp_path)
+
+    def refused(self):
+        raise RuntimeError("can't start new thread")
+    monkeypatch.setattr(consent.threading.Thread, "start", refused)
+    assert consent._reach(str(tmp_path), tmp_path) is None
+    with pytest.raises(GateError, match="looser"):
+        desk_gate(spelled)
+
+
+def test_a_process_ends_while_a_look_hangs():
+    import subprocess
+    import sys
+
+    code = ("import time; from equerry import consent; assert consent.PATH_ANSWER_S <= 5; consent.PATH_ANSWER_S = 0.1\n"
+            "try: consent._in_time(time.sleep, 60)\nexcept TimeoutError: print('told')")
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=30)
+    assert (done.stdout, done.returncode) == ("told\n", 0), done.stderr
+
+
 def test_an_answer_or_an_error_in_time_is_passed_on(tmp_path):
     from equerry.consent import _in_time
 

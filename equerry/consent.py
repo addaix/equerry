@@ -1277,7 +1277,7 @@ PATH_ANSWER_S = 2.0
 
 def _in_time(look: Callable[..., Any], *args: Any) -> Any:
     """``look(*args)``, or :class:`TimeoutError` (an ``OSError``) when it has not answered within
-    :data:`PATH_ANSWER_S`. A system call cannot be interrupted, so it is made in a daemon thread that is left
+    :data:`PATH_ANSWER_S`; an ``OSError`` too when this process may start no more threads. A system call cannot be interrupted, so it is made in a daemon thread that is left
     behind when it hangs: it ends with its call, or with the process."""
     answer: list[tuple[bool, Any]] = []
 
@@ -1288,7 +1288,10 @@ def _in_time(look: Callable[..., Any], *args: Any) -> Any:
             answer.append((False, error))
 
     thread = threading.Thread(target=run, daemon=True, name="equerry-path-look")
-    thread.start()
+    try:
+        thread.start()
+    except RuntimeError as error:
+        raise OSError(f"no thread to look in: {error}") from None
     thread.join(PATH_ANSWER_S)
     if not answer:
         raise TimeoutError(f"no answer within {PATH_ANSWER_S} s")
@@ -1908,15 +1911,17 @@ def _inert(note: Path, lines: Sequence[str], spelling: str | None) -> bool:
     it held before a redirect) is gone, and nothing is at its path. A note that is damage, or
     that does not say its spelling, is kept: :func:`_latch_sources` reads either as a hold; and so is
     one whose path does not answer."""
-    try:
-        if spelling is None or _in_time(os.path.lexists, spelling.removeprefix(_FOLD)):
-            return False
-    except OSError:  # no answer: something may be there
+    if spelling is None:
         return False
     names = [lines[0].strip()] + ([lines[2].strip()] if len(lines) > 2 and lines[2].strip() else [])
     if not all(_LATCH_NAME.fullmatch(n) for n in names):
         return False
-    return not any(note.with_name(n).exists() or note.with_name(n).is_symlink() for n in names)
+    if any(note.with_name(n).exists() or note.with_name(n).is_symlink() for n in names):
+        return False
+    try:  # last: the only look that leaves this folder
+        return not _in_time(os.path.lexists, spelling.removeprefix(_FOLD))
+    except OSError:  # no answer: something may be there
+        return False
 
 
 def _latch(root: Path, settings: Mapping[str, str], entry: Mapping[str, Any] | None,
