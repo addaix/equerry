@@ -1,0 +1,75 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/addaix/equerry/equerry/schemas/catalogue.schema.json",
+  "title": "equerry tool catalogue",
+  "description": "Vetted tools a host can install on demand (schema equerry/catalogue/v1). The document is data: nothing that reads it runs one of its commands. A person sees them before a session runs any.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "tools"],
+  "properties": {
+    "schema": {"const": "equerry/catalogue/v1"},
+    "tools": {"type": "array", "maxItems": 200, "items": {"$ref": "#/$defs/Tool"}}
+  },
+  "$defs": {
+    "Name": {"type": "string", "pattern": "^[a-z0-9][a-z0-9._-]*$(?!\\n)", "maxLength": 64},
+    "Line": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 300,
+      "not": {"pattern": "[\\u0000-\\u001f\\u007f-\\u009f\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\ufeff\\ud800-\\udfff]"},
+      "description": "one line of text for a person, with no control, zero-width or direction-changing character"
+    },
+    "Command": {
+      "type": "string",
+      "maxLength": 300,
+      "pattern": "^[!-~]+( [!-~]+)*$(?!\\n)",
+      "description": "one line in plain ASCII, with single spaces: nothing in it is invisible, looks like something else or is pushed out of sight"
+    },
+    "Commands": {"type": "array", "minItems": 1, "maxItems": 40, "items": {"$ref": "#/$defs/Command"}},
+    "Lines": {"type": "array", "maxItems": 40, "items": {"$ref": "#/$defs/Line"}},
+    "SomeLines": {"type": "array", "minItems": 1, "maxItems": 40, "items": {"$ref": "#/$defs/Line"}},
+    "Names": {"type": "array", "maxItems": 100, "items": {"$ref": "#/$defs/Name"}},
+    "Tool": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "repo", "use", "answers", "install", "uninstall", "installed_check", "changes", "vetted"],
+      "properties": {
+        "name": {"$ref": "#/$defs/Name", "description": "the id a project card's tools list names"},
+        "repo": {"allOf": [{"$ref": "#/$defs/Command"}, {"pattern": "^https://[A-Za-z0-9.-]+(/[^ ]*)?$"}]},
+        "use": {"$ref": "#/$defs/Line", "description": "what it is for"},
+        "answers": {"$ref": "#/$defs/SomeLines", "description": "the needs it covers, in the words of someone who has them; the navigator matches on these"},
+        "install": {"$ref": "#/$defs/Commands", "description": "shell commands, in order"},
+        "uninstall": {"$ref": "#/$defs/Commands", "description": "shell commands, in order"},
+        "installed_check": {"$ref": "#/$defs/Command", "description": "a shell command that exits 0 when the tool is installed and in place"},
+        "changes": {"$ref": "#/$defs/Changes"},
+        "vetted": {"$ref": "#/$defs/Vetted"},
+        "consent": {"enum": ["ask_first", "off"], "default": "ask_first", "description": "ask_first: a person says yes each time; off: not offered on this host. An entry never says allowed: only the principal's consent table loosens an action"},
+        "note": {"$ref": "#/$defs/Line", "description": "what a person should know before saying yes"}
+      }
+    },
+    "Changes": {
+      "type": "object",
+      "description": "Everything installing it changes. Each kind is stated, an empty list for none, so that a kind nobody looked at is an error and not a silent none.",
+      "additionalProperties": false,
+      "required": ["skills", "agents", "hooks", "settings", "system_packages", "data"],
+      "properties": {
+        "skills": {"$ref": "#/$defs/Names"},
+        "agents": {"$ref": "#/$defs/Names"},
+        "hooks": {"$ref": "#/$defs/Lines", "description": "the event of each hook, with its matcher"},
+        "settings": {"$ref": "#/$defs/Lines", "description": "entries written to a settings file"},
+        "system_packages": {"$ref": "#/$defs/Lines"},
+        "data": {"$ref": "#/$defs/Lines", "description": "folders it keeps its files in"}
+      }
+    },
+    "Vetted": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "date", "by"],
+      "properties": {
+        "version": {"$ref": "#/$defs/Line", "description": "the version looked at; a later one was not"},
+        "date": {"type": "string", "format": "date"},
+        "by": {"$ref": "#/$defs/Line", "description": "who looked: a role, not a person's name"}
+      }
+    }
+  }
+}

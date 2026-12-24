@@ -66,6 +66,11 @@ def main(argv=None) -> int:
 
         return walls_main(argv[1:])
 
+    if argv[:1] == ["catalogue"]:  # the same
+        from equerry.catalogue import main as catalogue_main
+
+        return catalogue_main(argv[1:])
+
     import dataclasses
 
     import cw

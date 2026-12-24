@@ -8,7 +8,7 @@ The schema is one file, [equerry/schemas/project.schema.json](../equerry/schemas
 
 `project.yaml` at the project repo's root, schema `equerry/project/v1`. Fields: `name` (a slug), `aliases`, `principal` (an acquaint id), `repo` (`owner/name`), `plugin` (`plugin@marketplace`, or null), `status` (`active`, `paused`, `done`), `summary`, `agents`, `skills` (names, for the navigator; the files are the truth), `tools`, `channels` (correspond references; an address itself may live in the repo's private tier), `schedules` (`{what, when, how}`), `privacy` (`{class: public|internal|personal|special, local_only}`) and an optional `acquaint_project` (the people-side record, pointed at, never copied).
 
-A card in a cloned repo is untrusted input. It has no free shell `install:` string. A `tools` entry is `{id, why}`, where `id` is an id in the tool catalogue (addaix/equerry#108). Installing goes through the `install_tool` action, which is `ask_first` in the consent table, so a card can ask for a tool but never run a command. The loader refuses unknown keys, duplicate keys, anchors and aliases.
+A card in a cloned repo is untrusted input. It has no free shell `install:` string. A `tools` entry is `{id, why}`, where `id` is a name in the [tool catalogue](catalogue.md). Installing goes through the `install_tool` action, which is `ask_first` in the consent table (no rule names it, so it falls to `unknown`), so a card can ask for a tool but never run a command. The loader refuses unknown keys, duplicate keys, anchors and aliases.
 
 ## The registry
 
