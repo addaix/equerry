@@ -42,9 +42,11 @@ def _refusals(desk):
 
 BROKEN = {"cut short": b'{"id": "itm', "not text": b"\xff\xfe\x00", "not an object": b"[1, 2]", "null": b"null", "too deep": b"[" * 200_000,
           **{name: json.dumps({"id": "itm-x", "state": "input-required", "revision": 1, **bad}).encode() for name, bad in {
-              "no id": {"id": None}, "state of another type": {"state": ["input-required"]}, "no revision": {"revision": None},
-              "last_response of another type": {"last_response": "accept"}, "no answers": {"allowed_responses": None},
-              "expectation of another type": {"expectation": "soon"}}.items()}}
+              "state of another type": {"state": ["input-required"]}, "revision of another type": {"revision": None},
+              "half a revision": {"revision": 1.5}, "last_response of another type": {"last_response": "accept"},
+              "no answers": {"allowed_responses": None}, "owner of another type": {"owner": ["x"]},
+              "half a character": {"title": "\ud83d"}}.items()},
+          "empty": b"{}", "no state": b'{"id": "itm-x", "revision": 1}', "no revision": b'{"id": "itm-x", "state": "input-required"}'}
 
 
 def _break(desk, item, content, *, age=0):
@@ -76,6 +78,20 @@ def test_its_answer_waits_and_applies_once_the_file_reads_again(desk, content):
     path.write_bytes(whole)
     assert len(apply(desk, machine="m1", now=NOW)["applied"]) == 1
     assert get_item(desk, item["id"])["state"] == "completed"
+
+
+@pytest.mark.parametrize("odd", [{"revision": 1.0}, {"last_response": None}, {"last_response": []}, {"owner": None}, {"id": None},
+                                 {"expectation": None}, {"expectation": "soon"}], ids=str)
+def test_an_odd_item_that_can_still_be_answered_is(desk, odd):
+    """What a hand edit or another program may write, and an answer never needed otherwise."""
+    item = _raise(desk)
+    path = desk.items.rootdir / file_name(item["id"])
+    path.write_text(json.dumps({**json.loads(path.read_text()), **odd}))
+    out = respond(desk, _answer(item, expect={"text": "It builds.", "check_at": "2026-12-08T06:00:00Z"}), machine="m1", now=NOW)
+    assert (out["waiting"], out["refused"]) == (False, None)
+    after = json.loads(path.read_text())
+    assert after["state"] == "completed"
+    assert apply(desk, machine="m1", now=NOW)["waiting"] == []
 
 
 def test_an_item_file_that_cannot_be_opened_waits_too(desk):

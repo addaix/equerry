@@ -48,7 +48,7 @@ import hashlib
 import json
 import os
 import time
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from datetime import datetime, timezone
 
 from dol.atomic import file_lock
@@ -61,7 +61,7 @@ from equerry.consent import actions as consent_actions
 from equerry.consent import MAX_OPTION_ACTIONS, handed_action, option_actions, option_id, options_bound, options_named
 from equerry.contract import ValidationError, errors, validate
 from equerry.events import EventLog, cloudevent, machine_id, utc_now
-from equerry.store import CreateOnceFiles, Desk, KeyConflict, WriteConflict, file_name
+from equerry.store import CreateOnceFiles, Desk, KeyConflict, WriteConflict, canonical, file_name
 
 PRINCIPAL_SURFACES = frozenset({"tap", "push_action", "voice", "terminal"})
 TERMINAL = frozenset({"completed", "failed", "canceled", "rejected"})
@@ -685,19 +685,27 @@ def _response_events(inv: Mapping[str, Any], item_id: str, before: str, after: M
     return events
 
 
-#: What applying an answer reads of an item, and the types it must have; the first three are always there.
-_ITEM_SHAPE = {"id": str, "state": str, "revision": int, "last_response": dict, "allowed_responses": list, "expectation": dict}
+#: What applying an answer cannot do without, per field of the item, given its value (``None`` when absent). No more
+#: than that: an answer waits for as long as its item fails this, so an odd item that can be answered passes.
+_ANSWERABLE: dict[str, Callable[[Any], bool]] = {
+    "state": lambda v: isinstance(v, str),
+    "revision": lambda v: isinstance(v, int) or (isinstance(v, float) and v.is_integer()),  # as JSON Schema's integer
+    "last_response": lambda v: not v or isinstance(v, dict),
+    "owner": lambda v: v is None or isinstance(v, str),
+}
 
 
 def _stored_item(desk: Desk, item_id: str) -> tuple[dict[str, Any], str]:
     """The item and its version; ``KeyError`` when there is none, ``ValueError`` or ``OSError`` when its file does
-    not read as an item (cut short by a sync, not an object, a field of :data:`_ITEM_SHAPE` of another type)."""
+    not read as an item (cut short by a sync, not an object, a field that fails :data:`_ANSWERABLE`) or could not
+    be written back (half a surrogate pair)."""
     try:
         item, version = desk.items.get_versioned(item_id)
+        canonical(item)  # a UnicodeEncodeError is a ValueError
     except RecursionError:
         raise ValueError(f"the item {item_id!r} is nested too deep") from None
-    if not isinstance(item, dict) or any(not isinstance(item.get(k), t) for k, t in _ITEM_SHAPE.items()
-                                         if k in item or k in ("id", "state", "revision")):
+    if (not isinstance(item, dict) or not all(ok(item.get(k)) for k, ok in _ANSWERABLE.items())
+            or not isinstance(item.get("allowed_responses", []), list)):
         raise ValueError(f"the item {item_id!r} is not an item")
     return item, version
 
@@ -866,8 +874,8 @@ def _attach_expectations(desk: Desk, log: EventLog, now: str) -> list[dict[str, 
                 settle(key, "refused")  # its response was refused: it never reaches an item
             continue  # else its item is not readable yet, or is gone
         last = item.get("last_response") or {}
-        current = item.get("expectation") or {}
-        if current.get("key") == key:
+        current = item.get("expectation")
+        if isinstance(current, dict) and current.get("key") == key:
             settle(key, "attached")
             continue
         if last.get("key") != key:
@@ -881,13 +889,13 @@ def _attach_expectations(desk: Desk, log: EventLog, now: str) -> list[dict[str, 
                        "revision": last["revision"], "by": last["by"], "at": last["at"]}
         new = {**item, "expectation": expectation, "updated": now}
         if problems := errors(new, "Item"):
-            events += _refuse_expectation(desk, key, item, last, problems[0], log, now)
+            events += _refuse_expectation(desk, key, expect["item"], last, problems[0], log, now)
             continue
         event = cloudevent("equerry.item.annotated", {"field": "expectation", "value": expectation, "by": last["by"]},
-                           source=log.source, subject=item["id"], id=f"expect-{key}", time=now)
+                           source=log.source, subject=expect["item"], id=f"expect-{key}", time=now)
         log.append(event)  # first: a retry after a crash appends the same event again, which readers dedupe
         try:
-            desk.items.put(item["id"], new, if_match=version)
+            desk.items.put(expect["item"], new, if_match=version)
         except WriteConflict:
             continue  # retried on the next apply
         settle(key, "attached")
@@ -931,7 +939,7 @@ def _superseded(desk: Desk, key: str, last: Mapping[str, Any], *, marks: dict | 
     return ""
 
 
-def _refuse_expectation(desk: Desk, key: str, item: Mapping[str, Any], last: Mapping[str, Any], problem: str,
+def _refuse_expectation(desk: Desk, key: str, item_id: str, last: Mapping[str, Any], problem: str,
                         log: EventLog, now: str) -> list[dict[str, Any]]:
     """Log, once per key, that an expectation cannot be attached because its item fails the ``Item`` schema.
     The event goes first: a crash before the mark logs it again on the next ``apply``, which readers dedupe."""
@@ -940,7 +948,7 @@ def _refuse_expectation(desk: Desk, key: str, item: Mapping[str, Any], last: Map
         return []
     data = {"reason": "not_allowed", "idempotency_key": key, "by": str(last.get("by") or "unknown"),
             "detail": f"expectation not attached: the item fails the Item schema ({problem})"}
-    event = cloudevent("equerry.item.refused", data, source=log.source, subject=item["id"],
+    event = cloudevent("equerry.item.refused", data, source=log.source, subject=item_id,
                        id=f"refused-expectation-{key}", time=now)
     log.append(event)
     try:
