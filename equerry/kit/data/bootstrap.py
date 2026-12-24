@@ -78,6 +78,12 @@ def _object_of(ok):
     return lambda value: isinstance(value, dict) and all(map(ok, value.values()))
 
 
+def _is_accepted(value):
+    """Whether ``value`` is a set of accepted capabilities: lists of text, and a few hashes."""
+    return value is None or isinstance(value, dict) and all(
+        _is_text_or_none(v) if k.endswith("_sha256") else _list_of(_is_text)(v) for k, v in value.items())
+
+
 #: What the updater relies on in the state, by key (``schema`` reads as the first when it is none).
 STATE_RULES = {
     "paused": lambda v: isinstance(v, bool), "uninstalled": lambda v: isinstance(v, bool),
@@ -87,7 +93,7 @@ STATE_RULES = {
     "declined": _list_of(_is_text), "regions": _object_of(_is_text_or_none),
     "entries": _object_of(_list_of(lambda v: isinstance(v, dict) and _is_text(v.get("event"))
                                    and isinstance(v.get("hook"), dict) and _is_text(v["hook"].get("command")))),
-    "accepted": _is_object_or_none, "release": _is_object_or_none, "channel": _is_text_or_none,
+    "accepted": _is_accepted, "release": _is_object_or_none, "channel": _is_text_or_none,
     "source_url": _is_text_or_none, "block_mode": _is_text, "signer": _is_text_or_none,
 }
 

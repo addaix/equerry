@@ -9,10 +9,11 @@ from pathlib import Path
 import pytest
 
 from equerry.kit import state as st
+from equerry.kit import adopt as adopt_module
 from equerry.kit.adopt import run_adopt, run_uninstall
 from equerry.kit.cli import main as kit
 from equerry.kit.data import bootstrap
-from equerry.kit.update import accept, run_update, set_paused
+from equerry.kit.update import accept, rollback, run_update, set_paused
 from equerry.store import mk_desk
 from equerry.verbs import apply, record, respond, submit
 from kit_support import copy_install, make_home, make_source
@@ -27,7 +28,8 @@ DAMAGED = {
     "a held number": b'{"held": [1]}', "a held item without a name": b'{"held": [{}]}', "a declined object": b'{"declined": [{}]}',
     "a verified text": b'{"kit_code_verified": ["1"]}', "entries of text": b'{"entries": {"settings:hooks": "x"}}',
     "a region that is a list": b'{"regions": {"x": []}}', "a release that is text": b'{"release": "x"}',
-    "accepted is text": b'{"accepted": "x"}', "a source that is a number": b'{"source_url": 7}',
+    "accepted is text": b'{"accepted": "x"}', "an accepted number": b'{"accepted": {"skills": 3}}',
+    "accepted events are null": b'{"accepted": {"hook_events": null}}', "a source that is a number": b'{"source_url": 7}',
     "a channel that is a list": b'{"channel": [1]}', "a mode that is a number": b'{"block_mode": 3}',
 }
 
@@ -124,6 +126,139 @@ def test_an_event_the_person_removed_stays_removed_when_the_state_is_written_aga
     assert run_adopt(home=home, source=v2).status == "applied"
     assert [h["item"] for h in st.load_state(lay)["held"]] == ["settings:hooks"]
     assert "SubagentStop" not in json.loads(path.read_text())["hooks"]
+
+
+def _settings(home, change):
+    path = home / ".claude/settings.json"
+    settings = json.loads(path.read_text())
+    change(settings["hooks"])
+    path.write_text(json.dumps(settings))
+
+
+@pytest.mark.parametrize("what", ["timeout", "a key beside it", "removed", "not json", "home moved", "home behind a link"])
+def test_an_install_with_another_bootstrap_entry_was_not_uninstalled(updated, tmp_path, what):
+    home, _ = updated
+    _lose(st.layout(home))
+    if what == "timeout":
+        _settings(home, lambda hooks: hooks["SessionStart"][0]["hooks"][0].update(timeout=20))
+    elif what == "a key beside it":
+        _settings(home, lambda hooks: hooks["SessionStart"][0].update(note="mine"))
+    elif what == "removed":
+        _settings(home, lambda hooks: hooks.pop("SessionStart"))
+    elif what == "not json":
+        (home / ".claude/settings.json").write_text("{")
+    elif what == "home moved":
+        home = home.rename(tmp_path / "moved")
+    else:
+        (tmp_path / "way").symlink_to(home)
+        home = tmp_path / "way"
+    before = (home / ".claude/settings.json").read_bytes()
+    lay = st.layout(home)
+    assert run_adopt(home=home, source=make_source(tmp_path / "v4", tag="4", version="1.0.4")).status == "applied"
+    state = st.load_state(lay)
+    assert st.link_generation(lay.current) == 2 and state["paused"] and not state["uninstalled"]
+    assert "settings:bootstrap" in {h["item"] for h in state["held"]}
+    if what not in ("home moved", "home behind a link"):  # hooks named by another path are entries of another kind
+        assert (home / ".claude/settings.json").read_bytes() == before
+    assert "Body 3" in (home / ".claude/skills/fix-at-source/SKILL.md").read_text()
+
+
+def test_the_state_written_again_has_what_adopt_was_given(updated, tmp_path):
+    home, source = updated
+    lay = st.layout(home)
+    _lose(lay)
+    signers = tmp_path / "signers"
+    signers.write_text("x")
+    kit(["--home", str(home), "adopt", "--source", str(source), "--url", "https://example.org/fork", "--ref", "v1",
+         "--block-mode", "inline", "--allowed-signers", str(signers)])
+    state = st.load_state(lay)
+    assert (state["source_url"], state["channel"], state["block_mode"]) == ("https://example.org/fork", "v1", "inline")
+    assert lay.signers_file.read_text() == "x"
+
+
+@pytest.mark.parametrize("at", ["install_bootstrap", "regions.write_settings", "drop_unshipped", "component", "st.log"])
+def test_an_adopt_stopped_at_its_end_is_no_lost_state(tmp_path, monkeypatch, at):
+    home, lay = make_home(tmp_path), st.layout(tmp_path / "home")
+    v1 = make_source(tmp_path / "v1", tag="1")
+    given = dict(home=home, source=v1, url="https://example.org/fork", ref="v1")
+    real = adopt_module.install_bootstrap
+    stopped = []
+
+    def stop(*_, **__):
+        stopped.append(at)
+        raise KeyboardInterrupt
+
+    def then_stop(*args, **kw):
+        real(*args, **kw)
+        if at != "install_bootstrap":
+            m.setattr(f"equerry.kit.adopt.{at}", stop)
+        else:
+            stop()
+    with monkeypatch.context() as m, pytest.raises(KeyboardInterrupt):
+        m.setattr(adopt_module, "install_bootstrap", then_stop)
+        run_adopt(**given)
+    assert stopped and lay.bootstrap.is_file() and not st.lost_state(lay)
+    run_adopt(**given)
+    state = st.load_state(lay)
+    if at != "st.log":  # the last one: the state was whole
+        assert (state["source_url"], state["channel"]) == ("https://example.org/fork", "v1")
+    assert not state["paused"] and state["accepted"] and state["held"] == []
+
+
+def test_a_signers_file_that_is_not_there_stops_adopt_until_it_is(tmp_path):
+    home, v1 = make_home(tmp_path), make_source(tmp_path / "v1", tag="1")
+    signers = tmp_path / "signers"
+    with pytest.raises(FileNotFoundError):
+        run_adopt(home=home, source=v1, url="https://example.org/fork", allowed_signers=signers)
+    signers.write_text("x")
+    assert run_adopt(home=home, source=v1, url="https://example.org/fork", allowed_signers=signers).status == "applied"
+    lay = st.layout(home)
+    assert lay.signers_file.read_text() == "x" and not st.load_state(lay)["paused"]
+
+
+@pytest.mark.parametrize("mode", ["import", "inline"])
+def test_a_later_release_s_block_is_the_kit_s_after_a_rollback(tmp_path, mode):
+    home, lay = make_home(tmp_path), st.layout(tmp_path / "home")
+    run_adopt(home=home, source=make_source(tmp_path / "v1", tag="1"), block_mode=mode)
+    v2 = make_source(tmp_path / "v2", tag="2", version="1.0.2")
+    run_update(home=home, source=v2, yes=True)
+    rollback(home=home)
+    _lose(lay)
+    run_adopt(home=home, source=v2)
+    state = st.load_state(lay)
+    assert state["held"] == [] and state["block_mode"] == mode and st.link_generation(lay.current) == 0
+
+
+def test_an_edited_inline_block_leaves_the_mode(tmp_path):
+    home, lay = make_home(tmp_path), st.layout(tmp_path / "home")
+    v1 = make_source(tmp_path / "v1", tag="1")
+    run_adopt(home=home, source=v1, block_mode="inline")
+    rule = home / ".claude/CLAUDE.md"
+    lines = rule.read_text().splitlines()
+    rule.write_text("\n".join([lines[0], "Mine.", *lines[1:]]) + "\n")
+    _lose(lay)
+    run_adopt(home=home, source=v1)
+    assert st.load_state(lay)["block_mode"] == "inline" and "Mine." in rule.read_text()
+
+
+def test_a_live_generation_that_cannot_be_read_has_a_way_out(updated, capsys):
+    home, source = updated
+    lay = st.layout(home)
+    _lose(lay)
+    (lay.current / "release.json").write_text("{")
+    assert kit(["--home", str(home), "adopt", "--source", str(source)]) == 1
+    out = capsys.readouterr()
+    assert "~/.local/share/equerry-kit/sources/equerry away" in out.out + out.err and not lay.state_file.exists()
+    lay.source_dir.rename(tmp := lay.source_dir.with_name("away"))
+    assert run_adopt(home=home, source=source).status == "applied" and tmp.is_dir()
+    assert (home / ".claude/skills/fix-at-source/SKILL.md").is_file()
+    assert {h["item"] for h in st.load_state(lay)["held"]} <= {"instruction:fix-at-source"}  # no release names that block
+
+
+def test_a_held_item_without_a_reason_is_shown(installed, capsys):
+    home, _ = installed
+    st.edit_state(st.layout(home), lambda s: s["held"].append({"item": "x"}))
+    assert kit(["--home", str(home), "status"]) == 0 and "held: x" in capsys.readouterr().out
 
 
 def test_a_state_lost_after_an_uninstall_is_a_new_install(updated):
@@ -364,3 +499,23 @@ def test_an_answer_nested_too_deep_holds_no_other(tmp_path):
     deep.write_text("[" * 200_000)
     respond(desk, _answer(two, "key-two-"), machine="m1", now=NOW)
     assert desk.items[two["id"]]["state"] == "completed"
+
+
+@pytest.mark.parametrize("damage", ["cut", "null", "[]", "[" * 200_000])
+def test_an_open_item_that_cannot_be_read_is_named(tmp_path, damage):
+    desk = mk_desk(tmp_path)
+    first = _raise(desk, "a")
+    path = tmp_path / "items" / f"{first['id']}.json"
+    whole = path.read_text()
+    path.write_text(whole[: len(whole) // 2] if damage == "cut" else damage)
+    with pytest.raises(ValueError, match=first["id"]):
+        _raise(desk, "a")
+    assert path.exists() and _raise(desk, "b")["id"] != first["id"]
+
+
+def test_an_index_entry_without_its_item_is_a_miss_whatever_else_is_damaged(tmp_path):
+    desk = mk_desk(tmp_path)
+    other = _raise(desk, "b")
+    (tmp_path / "items" / f"{other['id']}.json").write_text("{")
+    desk.dedupe["a"] = {"item": "never-written"}
+    assert _raise(desk, "a")["dedupe_key"] == "a"

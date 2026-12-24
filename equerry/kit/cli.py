@@ -137,7 +137,7 @@ def _status_text(report: dict) -> str:
     lines = [f"source {report['source']} ({report['channel']}): generation {report['current']}, "
              f"last good {report['last_good']}, release {release.get('version', 'none')}"
              + (", paused" if report["paused"] else "")]
-    lines += [f"held: {st.safe_text(h['item'])} ({st.safe_text(h['reason'], limit=160)})" for h in report["held"]]
+    lines += [f"held: {st.safe_text(h['item'])} ({st.safe_text(str(h.get('reason') or ''), limit=160)})" for h in report["held"]]
     if any(h["item"].startswith("release:") for h in report["held"]):
         lines.append("a held release can be allowed with `equerry kit accept <version>`, or refused with `decline`")
     if (report["last_change"] or {}).get("action") == "available":

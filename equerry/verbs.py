@@ -121,12 +121,13 @@ def _open_item(desk: Desk, fields: Mapping[str, Any]):
     try:
         indexed = desk.dedupe[key]
         named = indexed.get("item") if isinstance(indexed, dict) else None
-        if not isinstance(named, str) or named not in desk.items:  # a damaged index entry
-            named = _open_item_of(desk, key)
+        damaged = not isinstance(named, str)
     except KeyError:
-        named = None
+        named, damaged = None, False
     except (ValueError, RecursionError):
-        named = _open_item_of(desk, key)
+        named, damaged = None, True
+    if not fields.get("id") and (damaged or named and named not in desk.items):
+        named = _open_item_of(desk, key, damaged=damaged)
     item_id = fields.get("id") or named
     if not item_id:
         return None
@@ -134,6 +135,10 @@ def _open_item(desk: Desk, fields: Mapping[str, Any]):
         item, version = desk.items.get_versioned(item_id)
     except KeyError:
         return None
+    except (ValueError, RecursionError):
+        item = None
+    if not isinstance(item, dict):
+        raise ValueError(f"the item {item_id!r} cannot be read: mend or remove its file")
     if item.get("state") in TERMINAL:
         if fields.get("id"):
             raise ValueError(f"item {item_id!r} exists and is {item['state']}: submit a new item without an id")
@@ -145,10 +150,10 @@ def _open_item(desk: Desk, fields: Mapping[str, Any]):
     return item, version
 
 
-def _open_item_of(desk: Desk, key: str) -> str | None:
+def _open_item_of(desk: Desk, key: str, *, damaged: bool) -> str | None:
     """The id of the open item with the ``dedupe_key`` ``key``, looked for in every item that can be read;
-    the index names it again. ``ValueError`` when there is none and an item cannot be read: it may be that one.
-    Under the writer's lock."""
+    the index names it again. ``ValueError`` when there is none, the index entry is ``damaged`` and an item cannot
+    be read: it may be that one. Under the writer's lock."""
     unread = None
     for item_id in desk.items:
         try:
@@ -161,7 +166,7 @@ def _open_item_of(desk: Desk, key: str) -> str | None:
         if item.get("dedupe_key") == key and item.get("state") not in TERMINAL:
             desk.dedupe[key] = {"item": item_id}
             return item_id
-    if unread is not None:
+    if damaged and unread is not None:
         raise ValueError(f"the index entry of {key!r} is damaged and the item {unread!r} cannot be read, so it may be the "
                          "open one: mend or remove that item's file")
     return None

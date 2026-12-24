@@ -23,6 +23,7 @@ from __future__ import annotations
 import json
 import shutil
 import tempfile
+from collections.abc import Iterable
 from pathlib import Path
 
 from . import regions, state as st
@@ -165,8 +166,12 @@ def run_adopt(*, home: str | Path | None = None, source: str | Path | None = Non
     The repository, channel and way to write the block it was given (``url``, ``ref``, ``block_mode``; default:
     the saved ones, which an uninstall keeps) are saved, so later updates follow them."""
     lay = st.layout(home)
-    if st.lost_state(lay) and (rebuilt := _rebuild_state(lay)):
-        return rebuilt
+    if st.lost_state(lay):
+        if not _is_uninstalled(lay):
+            if allowed_signers:
+                shutil.copy2(allowed_signers, lay.signers_file)
+            return _rebuild_state(lay, url=url, ref=ref, block_mode=block_mode)
+        st.edit_state(lay, lambda s: s.update(paused=True, uninstalled=True), may_lack=True)
     saved = st.load_state(lay, may_lack=True)
     url, ref = url or saved["source_url"] or DEFAULT_URL, ref or saved["channel"] or DEFAULT_REF
     block_mode = block_mode or saved["block_mode"]
@@ -196,44 +201,64 @@ def _adopt_release(*, home, source, url: str, ref: str, block_mode: str, allowed
         return _adopt(lay, src, release, caps, block_mode=block_mode, allowed_signers=allowed_signers)
 
 
-def _rebuild_state(lay: st.Layout) -> Outcome | None:
-    """Write the state of an install that lost it, from what is there: the live generation stays live, what the kit
-    wrote into the home is known by its hashes, anything else is held, and updates are paused, as they may have
-    been. ``None`` where the bootstrap's entry is gone (an uninstall): the state says so, and adopt goes on."""
-    entry = bootstrap_entry(lay)
-    if not _found_entries(lay, {"entries": [[entry]]}):
-        st.edit_state(lay, lambda s: s.update(paused=True, uninstalled=True), may_lack=True)
-        return None
+def _is_uninstalled(lay: st.Layout) -> bool:
+    """Whether an install whose state is lost was uninstalled: no link of the kit's and no bootstrap entry is left."""
+    folders = (lay.claude_dir / "skills", lay.claude_dir / "hooks")
+    links = any(is_ours(lay, live) for folder in folders if folder.is_dir() for live in folder.iterdir())
+    return not links and not _found_entries(lay, {"entries": [[bootstrap_entry(lay)]]})
+
+
+def _live_block(lay: st.Layout, comp: dict, blocks: Iterable[str]) -> tuple[str | None, str | None]:
+    """``(hash, mode)`` of the block ``comp`` in CLAUDE.md; no hash where it is not one of the ``blocks`` the kit wrote."""
+    found = regions.find_region(_read_claude_md(lay) or "", comp["placement"]["region"])
+    if not found:
+        return None, None
+    digest = text_hash(found.text)
+    return digest if digest in blocks else None, "import" if import_path(lay, comp) in found.text else "inline"
+
+
+def _rebuild_state(lay: st.Layout, *, url: str | None, ref: str | None, block_mode: str | None) -> Outcome:
+    """Write the state of an install that lost it, from what is there and what ``adopt`` was given: the live
+    generation stays live, what the kit wrote into the home is known by its hashes, anything else is held, and
+    updates are paused, as they may have been."""
     try:
         live = st.link_generation(lay.current)
         release = load_release(lay.current)
         accepted = {**release["capabilities"], "bootstrap_sha256": sha256_bytes(lay.bootstrap.read_bytes())}
     except (VerificationError, *UNREADABLE) as exc:
-        return Outcome("error", f"the live generation cannot be read ({type(exc).__name__}); nothing was changed")
-    left = _left_by(lay, st.default_state(), [live])
-    regions_state, entries = {BOOTSTRAP_ID: regions.entries_hash([entry])}, {}
-    mode = st.default_state()["block_mode"]
+        return Outcome("error", f"state.json is missing and the live generation cannot be read ({type(exc).__name__}); nothing "
+                                f"was changed. To install again, move ~/{st.home_relative(lay, lay.source_dir)} away and run "
+                                "`equerry kit adopt`")
+    numbers, mode = st.generation_numbers(lay), None
+    # entries of an older release may be what the person left of the live one's; a later one's are there after a rollback
+    left = {**_left_by(lay, st.default_state(), numbers),
+            "entries": _left_by(lay, st.default_state(), [n for n in numbers if n >= live])["entries"]}
+    regions_state, entries, held = {}, {}, []
+    entry = [bootstrap_entry(lay)]
+    if _found_entries(lay, {"entries": [entry]}):
+        regions_state[BOOTSTRAP_ID] = regions.entries_hash(entry)
+    else:
+        held.append({"item": BOOTSTRAP_ID, "reason": "the bootstrap's entry in settings.json is missing or not as the kit wrote it"})
     for comp in component(release, "instruction"):
-        found = regions.find_region(_read_claude_md(lay) or "", comp["placement"]["region"])
-        if found and text_hash(found.text) in left["blocks"]:
-            regions_state[comp["id"]] = text_hash(found.text)
-            template = (lay.current / comp["placement"]["target"]).read_text(encoding="utf-8")
-            mode = next((m for m in regions.BLOCK_MODES if text_hash(found.text) == text_hash(regions.render_block(
-                template, comp["placement"]["region"], mode=m, import_path=import_path(lay, comp)))), mode)
+        digest, mode = _live_block(lay, comp, left["blocks"])
+        if digest:
+            regions_state[comp["id"]] = digest
     if written := _found_entries(lay, left):
         for comp in component(release, "settings"):
             regions_state[comp["id"]], entries[comp["id"]] = regions.entries_hash(written), written
     good = st.link_generation(lay.last_good)
 
     def change(state):
-        state.update(paused=True, accepted=accepted, regions=regions_state, entries=entries, block_mode=mode,
+        state.update(paused=True, accepted=accepted, regions=regions_state, entries=entries, held=held,
+                     block_mode=block_mode or mode or state["block_mode"], source_url=url, channel=ref or state["channel"],
                      kit_code_verified=[live if good is None else good],
                      release={"version": release["version"], "commit": release["commit"]})
     st.edit_state(lay, change, may_lack=True)
     st.log(lay, "state-rebuilt", generation=live, release=release["version"])
     settle(lay)
-    return Outcome("applied", f"wrote the state again from generation {live}, which stays live. Updates are paused until "
-                              "`equerry kit resume`; what was declined, and a channel of your own, have to be set again", live)
+    followed = f"{url or DEFAULT_URL}, {ref or DEFAULT_REF}"
+    return Outcome("applied", f"wrote the state again from generation {live}, which stays live. Updates follow {followed} and "
+                              "are paused until `equerry kit resume`; what was declined has to be declined again", live)
 
 
 def _retire(lay: st.Layout) -> None:
@@ -392,14 +417,15 @@ def _finish(lay, src, release, caps, statuses, held, allowed_signers, block_mode
     for item, (status, _) in statuses.items():
         if status == "held":
             held.setdefault(item, "occupied by the person's own version")
+    if allowed_signers:
+        shutil.copy2(allowed_signers, lay.signers_file)
+    st.edit_state(lay, lambda s: None, may_lack=True)  # from here on an install without its state has lost it
     install_bootstrap(lay, _kit_root(src) / BOOTSTRAP_REL)
     boot_status, boot_hash = regions.write_settings(lay.settings_file, [bootstrap_entry(lay)], recorded=None)
     if boot_status == "held":
         held[BOOTSTRAP_ID] = "settings.json could not be edited; the bootstrap entry was not added"
     else:
         regions_state[BOOTSTRAP_ID] = boot_hash
-    if allowed_signers:
-        shutil.copy2(allowed_signers, lay.signers_file)
     by_id = {c["id"]: c for c in release["components"]}
     entries = {c["id"]: hook_entries(lay.generation(0), lay.home) for c in component(release, "settings")
                if c["id"] in regions_state}
