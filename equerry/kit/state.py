@@ -32,7 +32,12 @@ from ._atomic import atomic_write, file_lock
 SOURCE = "equerry"
 CLAUDE_REL = ".claude"
 DATA_REL = ".local/share/equerry-kit"
-STATE_SCHEMA = 1
+STATE_SCHEMA = 2
+DEFAULT_URL = "https://github.com/addaix/equerry"
+#: The branch or tag an install follows unless told otherwise. ``main``, until there are signed releases for a ref to name.
+DEFAULT_REF = "main"
+#: The default that a state of schema 1 saved, a ref DEFAULT_URL did not have: such a state follows DEFAULT_REF.
+SCHEMA_1_REF = "stable"
 KEEP_GENERATIONS = 3
 ONE_DAY_S = 24 * 3600
 #: What the ledger keeps: a line goes when it is beyond either.
@@ -136,16 +141,22 @@ def home_relative(lay: Layout, path: str | Path) -> str:
 def default_state() -> dict:
     """A fresh state: nothing accepted, nothing held, not paused."""
     return {"schema": STATE_SCHEMA, "paused": False, "accepted": None, "accepted_widenings": [],
-            "regions": {}, "entries": {}, "held": [], "declined": [], "channel": "stable", "source_url": None, "signer": None,
+            "regions": {}, "entries": {}, "held": [], "declined": [], "channel": DEFAULT_REF, "source_url": None, "signer": None,
             "block_mode": "import", "kit_code_verified": []}
 
 
 def load_state(lay: Layout) -> dict:
     """Read ``state.json`` (the defaults when it does not exist)."""
     try:
-        return {**default_state(), **json.loads(lay.state_file.read_text())}
+        saved = json.loads(lay.state_file.read_text())
     except FileNotFoundError:
         return default_state()
+    state, schema = {**default_state(), **saved}, saved.get("schema") or 1
+    from_default = str(state["source_url"] or DEFAULT_URL).rstrip("/").removesuffix(".git") == DEFAULT_URL
+    if not state["channel"] or (schema == 1 and state["channel"] == SCHEMA_1_REF and from_default):
+        state["channel"] = DEFAULT_REF
+    state["schema"] = max(schema, STATE_SCHEMA)
+    return state
 
 
 def save_state(lay: Layout, state: dict) -> None:
