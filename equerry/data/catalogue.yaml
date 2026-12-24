@@ -1,0 +1,35 @@
+# Vetted tools a host can install on demand. Design: docs/catalogue.md; fields: equerry/schemas/catalogue.schema.json.
+# Nothing in equerry runs these commands: a session shows an entry to the principal and runs it after a yes.
+schema: equerry/catalogue/v1
+tools:
+  - name: printerkit
+    repo: https://github.com/addaix/printerkit
+    use: "Printers and scanners for agents, with a print guard: print, scan, ink and alerts, sourcing ink (links, never buys), maintenance, quoting the manual, manual duplex."
+    answers:
+      - print a file; print on paper; print both sides on a one-sided printer
+      - scan a page or a document
+      - how much ink or toner is left; what a printer alert means; the printer is offline
+      - which cartridge or bottle to buy
+      - streaky or faded prints; clean the print head; nozzle check
+      - where the printer's manual is; how to refill it or clear a jam
+      - an agent printed something it should not have; stop agents from printing
+    install:
+      - pip install printerkit==0.0.26
+      - printerkit printers discover
+      - printerkit install claude
+    uninstall:
+      - printerkit uninstall claude
+      - pip uninstall -y printerkit
+    installed_check: printerkit doctor
+    changes:
+      skills: [printerkit, printerkit-maintenance, printerkit-duplex, printerkit-manuals, printerkit-rules]
+      agents: [printer]
+      hooks:
+        - UserPromptSubmit
+        - PreToolUse (Bash, Write, Edit, MultiEdit, NotebookEdit and every MCP tool)
+      settings: ["two hook entries in ~/.claude/settings.json (backed up first)"]
+      system_packages: []
+      data: ["~/.config/printerkit (printers, rules)", "~/.local/share/printerkit (manuals, ledger)", "~/.cache/printerkit (the latest prompt of each session, pending questions)"]
+    vetted: {version: 0.0.26, date: 2026-12-24, by: "a reviewer of this repository, who read the code"}
+    consent: ask_first
+    note: "In every session its hook keeps the latest prompt (4,000 characters), sees every shell command, and blocks direct lp and lpr. Needs CUPS and curl. The check also fails while no printer is registered. Uninstalling keeps the printers, rules and data."
