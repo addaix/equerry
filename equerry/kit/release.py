@@ -54,6 +54,11 @@ TOOL_LIMIT = 80
 class VerificationError(Exception):
     """A release that must not be applied: a malformed manifest, a file that does not match it,
     capabilities its files do not support, or a signature that fails."""
+
+
+#: What reading a malformed release raises besides :class:`VerificationError` (absent, not JSON, nested too deep,
+#: a value of another type): it is refused like one that fails its checks, and never ends the updater.
+UNREADABLE = (OSError, KeyError, ValueError, TypeError, AttributeError, RecursionError)
 _MARKER_ID = re.compile(r"^<!-- equerry: (.+?)(?:\.| -->)")
 
 
@@ -346,9 +351,9 @@ def validate_release(release: dict) -> dict:
     """Check a manifest's shape, versions, ids, paths and placements; returns it, or raises
     :class:`VerificationError`. Called on every load, before anything is staged or placed."""
     try:
-        if release.get("schema") != SCHEMA or not _VERSION.match(str(release["version"])):
+        if release.get("schema") != SCHEMA or not _VERSION.match(release["version"]):
             raise VerificationError("unsupported manifest or unsafe version")
-        if release["commit"] is not None and not _COMMIT.match(str(release["commit"])):
+        if release["commit"] is not None and not _COMMIT.match(release["commit"]):
             raise VerificationError("unsafe commit id")
         seen = set()
         for comp in release["components"]:

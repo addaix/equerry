@@ -19,7 +19,7 @@ python -m equerry kit build-release --source .   # write release.json (CI does t
 | The block in `CLAUDE.md`, the hook entries in `settings.json` | the kit, inside its markers or its recorded entries | written at install; changed only under the conffile rule |
 | Everything else in the agent home | you | never written |
 
-The conffile rule: a region is replaced only if it still matches the hash of what the kit wrote. If you changed it, your version stays, the shipped one is staged under `generations/N/pending/`, and the item is held (`status` lists it; `accept` takes the shipped one and moves yours to the trash folder; `decline` keeps yours). A region whose markers you removed counts as declined and is not added back. Regions are found by the stable id prefix of their markers (`<!-- equerry: fix-at-source block` and `<!-- /equerry: fix-at-source block`), and every write re-reads the file just before the atomic rename and aborts if another program changed it meanwhile.
+The conffile rule: a region is replaced only if it still matches the hash of what the kit wrote. If you changed it, your version stays, the shipped one is staged under `generations/N/pending/`, and the item is held (`status` lists it; `accept` takes the shipped one and moves yours to the trash folder; `decline` keeps yours). An item still held when an update is applied is staged again from the new release, so `accept` always installs what is live. A region whose markers you removed counts as declined and is not added back. Regions are found by the stable id prefix of their markers (`<!-- equerry: fix-at-source block` and `<!-- /equerry: fix-at-source block`), and every write re-reads the file just before the atomic rename and aborts if another program changed it meanwhile.
 
 ## File layout
 
@@ -48,7 +48,7 @@ The last three generations and `last-good` are kept; older ones move to `trash/`
 
 ## The bootstrap
 
-`bin/update` is called by one SessionStart entry. It returns at once, runs the updater at most once a day (detached), and prints one line when something happened. It runs the updater code of the last good generation, never the release being applied; if that run fails or times out, the bootstrap renames `current` back to `last-good` itself. `pause` stops it; `uninstall` puts plain copies of generation 0 back, removes the block and the bootstrap entry only if they still match what the kit wrote, and leaves the data folder.
+`bin/update` is called by one SessionStart entry. It returns at once, runs the updater at most once a day (detached), and prints one line when something happened. It runs the updater code of the last good generation, never the release being applied; if that run breaks or times out, the bootstrap renames `current` back to `last-good` itself. A run that works but has nothing to apply (no network, a release it refused) leaves the live version as it is. `pause` stops it; `uninstall` puts plain copies of generation 0 back, removes the block and the bootstrap entry only if they still match what the kit wrote, and leaves the data folder. `adopt` after that is a new install, from the repository and channel saved before (after an uninstall by a version that did not record it, `adopt` says so: run `uninstall` once more first): the earlier generations go to `trash/`, and what you had held or declined is looked at afresh.
 
 ## What a manifest may and may not do
 

@@ -34,7 +34,7 @@ from .checks import run_checks
 from .hashing import sha256_bytes
 from .place import (hook_entries, is_ours, move_to_trash, place_links, place_regions, prune_generations,
                     switch_generation)
-from .release import (BOOTSTRAP_REL, KIT_CODE_DIR, LIST_CAPABILITIES, RELEASE_FILE, build_release,
+from .release import (BOOTSTRAP_REL, KIT_CODE_DIR, LIST_CAPABILITIES, RELEASE_FILE, UNREADABLE, build_release,
                       component, load_release, source_files, target_prefix)
 from .state import DEFAULT_REF, DEFAULT_URL
 from .verify import SIGNED, VerificationError, check_release, verify_signature
@@ -108,10 +108,14 @@ def hold(lay: st.Layout, item: str, reason: str, **extra) -> None:
 
 def fetch_source(url: str, ref: str, dest: Path) -> Path:
     """Clone ``url`` at ``ref`` into ``dest``, with its history (adopt needs earlier shipped versions)."""
-    run = subprocess.run(["git", "clone", "--quiet", "--branch", ref, url, str(dest)],
-                         capture_output=True, text=True, timeout=CLONE_TIMEOUT_S)
+    problem = "could not fetch the release source"
+    try:
+        run = subprocess.run(["git", "clone", "--quiet", "--branch", ref, url, str(dest)],
+                             capture_output=True, text=True, timeout=CLONE_TIMEOUT_S)
+    except (OSError, subprocess.SubprocessError) as exc:  # no git on this machine, or a clone that never ends
+        raise RuntimeError(problem) from exc
     if run.returncode != 0:
-        raise RuntimeError("could not fetch the release source")
+        raise RuntimeError(problem)
     return dest
 
 
@@ -183,9 +187,13 @@ def session_health(lay: st.Layout, *, health: HealthCheck) -> list[str]:
 
 def sync_regions(lay: st.Layout, release: dict, *, block_mode: str) -> None:
     """Bring the links, the shared regions and the bootstrap in line with the live release, under the
-    conffile rule; edited ones are held with the shipped text staged under ``pending/``.
+    conffile rule; edited ones are held with the shipped text staged under ``pending/``, and staged
+    again from the live release when another generation was live before. A held skill or hook whose live path
+    is empty waits for nothing (an ``accept`` that stopped midway): the shipped one is put there.
 
     Safe to run any number of times. May raise :class:`regions.Conflict` (see :func:`settle`)."""
+    _restage_held(lay, release)
+    _place_held_and_gone(lay, release)
     state = st.load_state(lay)
     skip = optional_components(state)
     base = lay.current
@@ -209,13 +217,60 @@ def sync_regions(lay: st.Layout, release: dict, *, block_mode: str) -> None:
     refresh_bootstrap(lay, state)
 
 
-def _stage_pending(lay: st.Layout, release: dict, item: str, number: int) -> None:
-    comp = next(c for c in release["components"] if c["id"] == item)
+def copy_pending(lay: st.Layout, comp: dict, number: int) -> Path:
+    """The shipped version of ``comp`` under generation ``number``'s ``pending/``; written if it is not there yet."""
     pending = lay.generation(number) / "pending" / target_prefix(comp)
-    src = lay.current / target_prefix(comp)
+    src = lay.generation(number) / target_prefix(comp)
     if src.exists() and not pending.exists():
         pending.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src, pending) if src.is_file() else shutil.copytree(src, pending)
+    return pending
+
+
+def _fill_generations(lay: st.Layout, placement: dict) -> None:
+    """Move an item staged under ``pending/`` to its place, in every generation that lacks it there (only adopt
+    leaves one so): any of them may be live again, and the link goes through ``current``."""
+    for number in st.generation_numbers(lay):
+        pending = lay.generation(number) / "pending" / placement["target"]
+        dest = lay.generation(number) / placement["target"]
+        if pending.exists() and not dest.exists():
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(pending), str(dest))
+
+
+def _place_held_and_gone(lay: st.Layout, release: dict) -> None:
+    """End the hold of each skill or hook with nothing at its live path, so that it is linked like the others."""
+    held = {h["item"] for h in st.load_state(lay)["held"]}
+    for comp in component(release, "skill") + component(release, "hook"):
+        live = lay.home / comp["placement"]["live"]
+        if comp["id"] in held and not (live.exists() or live.is_symlink()):
+            _fill_generations(lay, comp["placement"])
+            st.edit_state(lay, lambda s, i=comp["id"]: s.update(held=[h for h in s["held"] if h["item"] != i]))
+            st.log(lay, "nothing-held", item=comp["id"])
+
+
+def _restage_held(lay: st.Layout, release: dict) -> None:
+    """Point each held item at the live generation, so that ``accept`` installs what is live; the person's
+    version is not touched. An item the live release does not ship has nothing to accept: its hold ends.
+    Only what is still held when the state is written is changed (a ``decline`` in between stands)."""
+    number = st.link_generation(lay.current)
+    shipped = {c["id"]: c for c in release["components"]}
+    stale = [h["item"] for h in st.load_state(lay)["held"]
+             if h.get("generation", number) != number]  # a held release, or the bootstrap's entry, has none
+    if not stale:
+        return
+    pending = {i: st.home_relative(lay, copy_pending(lay, shipped[i], number)) for i in stale if i in shipped}
+
+    def change(state):
+        state["held"] = [{**h, "generation": number, "pending": pending[h["item"]]} if h["item"] in pending else h
+                         for h in state["held"] if h["item"] in pending or h["item"] not in stale]
+    st.edit_state(lay, change)
+    for item in stale:
+        st.log(lay, "restaged" if item in shipped else "no-longer-shipped", item=item, generation=number)
+
+
+def _stage_pending(lay: st.Layout, release: dict, item: str, number: int) -> None:
+    pending = copy_pending(lay, next(c for c in release["components"] if c["id"] == item), number)
     if not any(h["item"] == item for h in st.load_state(lay)["held"]):
         hold(lay, item, "edited by the person; the shipped version is staged", generation=number,
              pending=st.home_relative(lay, pending))
@@ -273,10 +328,10 @@ def running_generation() -> int | None:
 
 def mark_verified(lay: st.Layout, number: int) -> None:
     """Record that generation ``number``'s updater completed a run, and make it ``last-good`` if it is live."""
+    if st.link_generation(lay.current) == number:  # first: stopped in between, the self-check is run again
+        switch_generation(lay, lay.last_good, number)
     st.edit_state(lay, lambda s: s["kit_code_verified"].__setitem__(
         slice(None), sorted(set(s["kit_code_verified"]) | {number})))
-    if st.link_generation(lay.current) == number:
-        switch_generation(lay, lay.last_good, number)
     st.log(lay, "verified", generation=number)
 
 
@@ -308,6 +363,8 @@ def run_update(*, home: str | Path | None = None, source: str | Path | None = No
     lay = st.layout(home)
     if st.link_generation(lay.current) is None:
         return Outcome("not-installed", "nothing is adopted yet; run `equerry kit adopt`")
+    if st.load_state(lay)["uninstalled"]:
+        return Outcome("not-installed", "the kit was uninstalled; run `equerry kit adopt` to install it again")
     session_health(lay, health=health)
     state = st.load_state(lay)
     if state["paused"] and not yes:
@@ -318,7 +375,7 @@ def run_update(*, home: str | Path | None = None, source: str | Path | None = No
     with tempfile.TemporaryDirectory(prefix="equerry-kit-source-") as tmp:
         try:
             src = Path(source) if source else fetch_source(url, ref, Path(tmp) / "src")
-        except (RuntimeError, subprocess.SubprocessError) as exc:
+        except RuntimeError as exc:
             st.log(lay, "error", why=str(exc))
             return Outcome("error", str(exc))
         return _apply(lay, src, state, yes=yes, block_mode=block_mode or state["block_mode"], health=health,
@@ -342,7 +399,7 @@ def _apply(lay: st.Layout, src: Path, state: dict, *, yes: bool, block_mode: str
         release = build_release(src) if built_locally else load_release(src)
         caps = check_release(src, release, built_locally=built_locally)
         signature = "unsigned" if built_locally else verify_signature(src, signers)
-    except (VerificationError, OSError, KeyError, ValueError) as exc:
+    except (VerificationError, *UNREADABLE) as exc:
         reason = str(exc) if isinstance(exc, VerificationError) else "the release could not be read"
         st.log(lay, "refused", why=reason)
         st.notify(lay, f"equerry kit: refused a release: {st.safe_text(reason, limit=120)}.")
@@ -374,16 +431,26 @@ def _stage_and_switch(lay: st.Layout, src: Path, release: dict, caps: dict, labe
                       health: HealthCheck) -> Outcome:
     shown = st.safe_text(label)
     number = stage_release(lay, release, src)
-    problems = preflight(lay, lay.generation(number), release, block_mode=block_mode)
+    try:
+        problems = preflight(lay, lay.generation(number), release, block_mode=block_mode)
+    except OSError as exc:  # this machine's trouble (a full disk): not held, so the next run tries again
+        move_to_trash(lay, lay.generation(number), reason="refused")
+        reason = f"it could not be tried ({type(exc).__name__})"
+        st.log(lay, "refused", release=label, why=reason)
+        return Outcome("refused", reason)
+    except (VerificationError, *UNREADABLE) as exc:  # its files are not what a release's are
+        problems = [f"it could not be tried ({type(exc).__name__})"]
     if problems:
         move_to_trash(lay, lay.generation(number), reason="refused")
         return _refuse(lay, label, "preflight failed: " + "; ".join(problems))
     previous = st.link_generation(lay.current)
     with file_lock(lay.lock_file):
         switch_generation(lay, lay.current, number)
-        _, created = place_links(lay, release, base=lay.current, skip=optional_components(st.load_state(lay)))
-        problems = health(home=lay.home, base=lay.current, release=release, settled=False,
-                          optional=optional_components(st.load_state(lay)))
+        optional = optional_components(st.load_state(lay))
+        links, created = place_links(lay, release, base=lay.current, skip=optional)
+        # not a hook: its settings entry would run what the person has there
+        theirs = {i for i, (status, _) in links.items() if status == "held" and i.startswith("skill:")}
+        problems = health(home=lay.home, base=lay.current, release=release, settled=False, optional=optional | theirs)
         if problems:
             switch_generation(lay, lay.current, previous)
             for live in created:  # links this release added would dangle in the old generation
@@ -395,6 +462,11 @@ def _stage_and_switch(lay: st.Layout, src: Path, release: dict, caps: dict, labe
         st.notify(lay, f"equerry kit: release {shown} failed its health check and was undone.")
         hold(lay, f"release:{label}", reason)
         return Outcome("rolled-back", reason, previous)
+    try:
+        for item in sorted(theirs):
+            _stage_pending(lay, release, item, number)
+    except OSError as exc:  # settle and the next run stage it again
+        st.log(lay, "sync-failed", why=type(exc).__name__)
     settle(lay, block_mode=block_mode)
     moved = prune_generations(lay)
     st.edit_state(lay, lambda s: s.update(release={"version": release["version"], "commit": release["commit"]},
@@ -461,10 +533,9 @@ def _promote_pending(lay: st.Layout, held: dict, *, block_mode: str) -> None:
     gen = lay.generation(held["generation"])
     release = load_release(gen)
     comp = next(c for c in release["components"] if c["id"] == held["item"])
-    if st.link_generation(lay.current) != held["generation"]:
-        raise RuntimeError("the staged version belongs to an older generation; run `update` first")
     placement = comp["placement"]
     if comp["kind"] in ("skill", "hook"):
+        _fill_generations(lay, placement)  # before theirs is moved: this can fail (a full disk)
         live = lay.home / placement["live"]
         if (live.exists() or live.is_symlink()) and not is_ours(lay, live):
             move_to_trash(lay, live, reason="replaced")
@@ -486,11 +557,6 @@ def _promote_pending(lay: st.Layout, held: dict, *, block_mode: str) -> None:
         gone = regions.remove_commands(path, known | odd)
         if gone:
             _trash_text(lay, comp["id"], json.dumps(gone, indent=2, ensure_ascii=False) + "\n")
-    pending = gen / "pending" / placement["target"]
-    if pending.exists():
-        dest = gen / placement["target"]
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(pending), str(dest))
     others = frozenset(c["id"] for c in release["components"] if c["id"] != comp["id"])
     place_links(lay, release, base=lay.current, skip=others)
     written = place_regions(lay, release, base=lay.current, recorded={}, block_mode=block_mode, skip=others,
@@ -513,11 +579,17 @@ def accept(item: str, *, home: str | Path | None = None, block_mode: str | None 
     held = find_held(state, item)
     if held is None:
         return Outcome("error", f"nothing held matches {item!r}")
-    try:
-        if "generation" in held:
+    if "generation" in held:
+        if state["uninstalled"]:
+            return Outcome("error", "uninstalled: run `adopt` to install again")
+        try:
+            _restage_held(lay, load_release(lay.current))  # after a rollback, what is live is another version
+            held = next((h for h in st.load_state(lay)["held"] if h["item"] == held["item"]), None)
+            if held is None:
+                return Outcome("error", f"the live release does not ship {item!r}; there is nothing to accept")
             _promote_pending(lay, held, block_mode=block_mode or state["block_mode"])
-    except (RuntimeError, OSError) as exc:
-        return Outcome("error", str(exc))
+        except (RuntimeError, VerificationError, OSError) as exc:
+            return Outcome("error", str(exc))
 
     def change(s):
         s["held"] = [h for h in s["held"] if h["item"] != held["item"]]
