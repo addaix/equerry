@@ -13,7 +13,7 @@ from equerry.kit.adopt import run_adopt, run_uninstall
 from equerry.kit.checks import run_checks
 from equerry.kit.hashing import tree_hash
 from equerry.kit.place import link_placer, switch_link
-from equerry.kit.update import accept, mark_verified, rollback, run_update
+from equerry.kit.update import accept, decline, mark_verified, rollback, run_update
 from kit_support import block_text, copy_install, make_home, make_source
 
 SKILL, HOOK = ".claude/skills/fix-at-source", ".claude/hooks/fix_at_source.py"
@@ -231,6 +231,33 @@ def test_going_back_finds_the_item_a_later_release_dropped(dropped, verified):
     assert rollback(home=home).status == "rolled-back" and extra.is_file() and _healthy(home)
 
 
+def test_going_back_holds_the_release_even_when_a_link_cannot_be_made(dropped, monkeypatch):
+    home, v2 = dropped
+    run_update(home=home, source=v2, yes=True)
+    mark_verified(st.layout(home), 1)
+    run_update(home=home, source=v2, yes=True)
+
+    def full(*_, **__):
+        raise OSError(28, "No space left on device")
+    with monkeypatch.context() as m:
+        m.setattr(update_module, "place_links", full)
+        assert rollback(home=home).status == "rolled-back"
+    assert [h.split(" ")[0] for h in _held(home)] == ["release:1.0.1"]
+    assert run_update(home=home, source=v2, yes=True).status == "held"
+    assert (home / ".claude/skills/extra/SKILL.md").is_file()
+
+
+def test_going_back_leaves_what_was_declined_and_what_was_uninstalled(dropped):
+    home, v2 = dropped
+    run_update(home=home, source=v2, yes=True)
+    (home / HOOK).unlink()
+    decline("hook:fix_at_source.py", home=home)
+    assert rollback(home=home).status == "rolled-back" and not (home / HOOK).is_symlink()
+    run_uninstall(home=home)
+    shutil.move(str(home / SKILL), str(home / "moved"))
+    assert rollback(home=home).status == "error" and not (home / SKILL).exists()
+
+
 def test_links_of_the_person_s_own_into_the_data_folder_stay(dropped):
     home, v2 = dropped
     lay = st.layout(home)
@@ -311,6 +338,46 @@ def test_an_edit_through_the_link_of_an_interrupted_adopt_is_held(tmp_path, monk
     run_adopt(home=home, source=make_source(tmp_path / "v2", tag="2", version="1.0.1"))
     assert _held(home) == ["hook:fix_at_source.py"] and "# mine" in (home / HOOK).read_text()
     assert "Body 2" in (home / SKILL / "SKILL.md").read_text() and _healthy(home)
+
+
+def test_a_link_to_nothing_in_an_edited_skill_stops_no_adopt(tmp_path, monkeypatch):
+    home = make_home(tmp_path)
+    _interrupt(monkeypatch, home, make_source(tmp_path / "v1", tag="1"))
+    (home / SKILL / "SKILL.md").write_text("---\nname: fix-at-source\ndescription: mine\n---\nMine.\n")
+    (home / SKILL / ".#SKILL.md").symlink_to("someone@somewhere.123")
+    v2 = make_source(tmp_path / "v2", tag="2", version="1.0.1")
+    assert run_adopt(home=home, source=v2).status == "applied" and _held(home) == ["skill:fix-at-source"]
+    assert "Mine." in (home / SKILL / "SKILL.md").read_text()
+    assert run_uninstall(home=home).status == "applied"
+
+
+def test_an_edit_in_a_generation_whose_manifest_is_damaged_is_held(tmp_path, monkeypatch):
+    home = make_home(tmp_path)
+    _interrupt(monkeypatch, home, make_source(tmp_path / "v1", tag="1"))
+    (home / HOOK).write_text("import sys\nsys.exit(0)  # mine\n")
+    (st.layout(home).generation(0) / "release.json").write_text("{")
+    run_adopt(home=home, source=make_source(tmp_path / "v2", tag="2", version="1.0.1"))
+    assert "hook:fix_at_source.py" in _held(home) and "# mine" in (home / HOOK).read_text()
+
+
+@pytest.mark.parametrize("entries", [None, [], "x", {"settings:hooks": "x"}, {"settings:hooks": [1]}])
+def test_entries_of_another_form_stop_no_adopt(tmp_path, entries):
+    home, v1 = make_home(tmp_path), make_source(tmp_path / "v1", tag="1")
+    run_adopt(home=home, source=v1)
+    run_uninstall(home=home)
+    path = st.layout(home).state_file
+    path.write_text(json.dumps({**json.loads(path.read_text()), "entries": entries}))
+    assert run_adopt(home=home, source=v1).status == "applied"
+
+
+def test_an_uninstall_of_an_adopt_cut_short_says_so(tmp_path):
+    home, v1 = make_home(tmp_path), make_source(tmp_path / "v1", tag="1")
+    run_adopt(home=home, source=v1)
+    lay = st.layout(home)
+    lay.generation(0).rename(tmp_path / "away")
+    assert run_uninstall(home=home).status == "error"
+    (tmp_path / "away").rename(lay.generation(0))
+    assert run_uninstall(home=home).status == "applied"
 
 
 def test_an_adopt_interrupted_twice_still_knows_the_first_version(tmp_path, monkeypatch):

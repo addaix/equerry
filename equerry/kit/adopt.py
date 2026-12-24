@@ -47,6 +47,13 @@ def _read_claude_md(lay: st.Layout) -> str | None:
         return None
 
 
+def _is_entries(value) -> bool:
+    """Whether ``value`` is a list of settings entries (:func:`regions.entries_in`)."""
+    return isinstance(value, list) and all(
+        isinstance(e, dict) and isinstance(e.get("hook"), dict) and isinstance(e["hook"].get("command"), str)
+        and isinstance(e.get("event"), str) and isinstance(e.get("matcher", ""), str) for e in value)
+
+
 def _left(state: dict) -> dict:
     """``state["left"]`` (see :func:`_left_by`), without anything in it that has another form."""
     found = state.get("left")
@@ -54,13 +61,8 @@ def _left(state: dict) -> dict:
     def whole(key, fits):
         value = found.get(key) if isinstance(found, dict) else None
         return [v for v in value if fits(v)] if isinstance(value, list) else []
-
-    def is_entries(value):
-        return isinstance(value, list) and all(
-            isinstance(e, dict) and isinstance(e.get("hook"), dict) and isinstance(e["hook"].get("command"), str)
-            and isinstance(e.get("event"), str) and isinstance(e.get("matcher", ""), str) for e in value)
     return {"files": whole("files", lambda v: isinstance(v, str)), "blocks": whole("blocks", lambda v: isinstance(v, str)),
-            "entries": whole("entries", is_entries)}
+            "entries": whole("entries", _is_entries)}
 
 
 def _written_hashes(release: dict, comp: dict) -> set[str]:
@@ -78,7 +80,8 @@ def _left_by(lay: st.Layout, state: dict, numbers: list[int]) -> dict:
     entries written last count, so that one the person removed since is not taken for an older release's."""
     before = _left(state)
     files, blocks = set(before["files"]), set(before["blocks"])
-    entries = [*before["entries"], *state["entries"].values()]
+    written = state["entries"].values() if isinstance(state["entries"], dict) else ()
+    entries = [*before["entries"], *filter(_is_entries, written)]
     for gen in map(lay.generation, numbers):
         try:
             release = load_release(gen)
@@ -275,7 +278,7 @@ def _put_back(lay: st.Layout, live: Path, origin: Path | None) -> bool:
         return False
     if tmp.exists():  # or while it was copying
         move_to_trash(lay, tmp, reason="unfinished")
-    shutil.copytree(origin, tmp) if origin.is_dir() else shutil.copy2(origin, tmp)
+    shutil.copytree(origin, tmp, ignore_dangling_symlinks=True) if origin.is_dir() else shutil.copy2(origin, tmp)
     live.unlink()
     tmp.rename(live)
     return True
@@ -283,10 +286,14 @@ def _put_back(lay: st.Layout, live: Path, origin: Path | None) -> bool:
 
 def _keep_edits(lay: st.Layout, gen: Path) -> None:
     """Before ``gen``, of an adopt that was interrupted, goes: what the person wrote into it through a live link
-    becomes a file of their own there, so it is held like any other edit."""
+    becomes a file of their own there, so it is held like any other edit. Where its manifest cannot be read, all
+    of it may be theirs."""
     try:
         release = load_release(gen)
     except (VerificationError, *UNREADABLE):
+        for folder in ("skills", "hooks"):
+            for origin in sorted((gen / folder).iterdir()) if (gen / folder).is_dir() else ():
+                _put_back(lay, lay.claude_dir / folder / origin.name, origin)
         return
     for comp in component(release, "skill") + component(release, "hook"):
         origin = gen / comp["placement"]["target"]
@@ -385,6 +392,8 @@ def run_uninstall(*, home: str | Path | None = None) -> Outcome:
     now = st.link_generation(lay.current)
     if now is None:
         return Outcome("not-installed", "nothing is adopted")
+    if not lay.current.exists():
+        return Outcome("error", "an adopt was cut short; run `adopt` first, then `uninstall`")
     state = st.load_state(lay)
     release = load_release(lay.current)
     sources = [lay.generation(n) for n in (0, st.link_generation(lay.last_good), now)

@@ -32,7 +32,7 @@ from . import regions, state as st
 from ._atomic import file_lock
 from .checks import run_checks
 from .hashing import sha256_bytes, tree_hash
-from .place import (drop_unshipped, hook_entries, is_ours, move_to_trash, place_links, place_regions, prune_generations,
+from .place import (PlacementError, drop_unshipped, hook_entries, is_ours, move_to_trash, place_links, place_regions, prune_generations,
                     switch_generation)
 from .release import (BOOTSTRAP_REL, KIT_CODE_DIR, LIST_CAPABILITIES, RELEASE_FILE, UNREADABLE, build_release,
                       component, load_release, source_files, target_prefix)
@@ -500,6 +500,8 @@ def rollback(*, home: str | Path | None = None) -> Outcome:
     now = st.link_generation(lay.current)
     if now is None:
         return Outcome("not-installed", "nothing is adopted yet")
+    if st.load_state(lay)["uninstalled"]:
+        return Outcome("error", "uninstalled: run `adopt` to install again")
     left = release_label(load_release(lay.current))
     if not rollback_to_last_good(lay, why="requested"):
         older = [n for n in st.generation_numbers(lay) if n < now]
@@ -508,9 +510,11 @@ def rollback(*, home: str | Path | None = None) -> Outcome:
         switch_generation(lay, lay.current, older[-1])
         switch_generation(lay, lay.last_good, older[-1])
         st.log(lay, "rolled-back", to=older[-1], why="requested")
-    release = load_release(lay.current)
-    place_links(lay, release, base=lay.current, skip=optional_components(st.load_state(lay)))  # one the later release dropped
     hold(lay, f"release:{left}", "rolled back at your request")
+    try:  # the link of an item the release left had dropped; should it fail, the next run places it
+        place_links(lay, load_release(lay.current), base=lay.current, skip=optional_components(st.load_state(lay)))
+    except (OSError, VerificationError, PlacementError) as exc:
+        st.log(lay, "sync-failed", why=type(exc).__name__)
     return Outcome("rolled-back", f"current is generation {st.link_generation(lay.current)}",
                    st.link_generation(lay.current))
 
