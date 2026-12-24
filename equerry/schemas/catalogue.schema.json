@@ -16,9 +16,16 @@
       "type": "string",
       "minLength": 1,
       "maxLength": 300,
-      "not": {"pattern": "[\\u0000-\\u001f\\u007f-\\u009f\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\ufeff]"},
-      "description": "one line of visible text: no control, invisible or direction-changing character, so that what a person reads is what a shell would get"
+      "not": {"pattern": "[\\u0000-\\u001f\\u007f-\\u009f\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\ufeff\\ud800-\\udfff]"},
+      "description": "one line of text for a person, with no control, zero-width or direction-changing character"
     },
+    "Command": {
+      "type": "string",
+      "maxLength": 300,
+      "pattern": "^[!-~]+( [!-~]+)*$(?!\\n)",
+      "description": "one line in plain ASCII, with single spaces: nothing in it is invisible, looks like something else or is pushed out of sight"
+    },
+    "Commands": {"type": "array", "minItems": 1, "maxItems": 40, "items": {"$ref": "#/$defs/Command"}},
     "Lines": {"type": "array", "maxItems": 40, "items": {"$ref": "#/$defs/Line"}},
     "SomeLines": {"type": "array", "minItems": 1, "maxItems": 40, "items": {"$ref": "#/$defs/Line"}},
     "Names": {"type": "array", "maxItems": 100, "items": {"$ref": "#/$defs/Name"}},
@@ -28,12 +35,12 @@
       "required": ["name", "repo", "use", "answers", "install", "uninstall", "installed_check", "changes", "vetted"],
       "properties": {
         "name": {"$ref": "#/$defs/Name", "description": "the id a project card's tools list names"},
-        "repo": {"allOf": [{"$ref": "#/$defs/Line"}, {"pattern": "^https://[^\\s]+$"}]},
+        "repo": {"allOf": [{"$ref": "#/$defs/Command"}, {"pattern": "^https://[A-Za-z0-9.-]+(/[^ ]*)?$"}]},
         "use": {"$ref": "#/$defs/Line", "description": "what it is for"},
         "answers": {"$ref": "#/$defs/SomeLines", "description": "the needs it covers, in the words of someone who has them; the navigator matches on these"},
-        "install": {"$ref": "#/$defs/SomeLines", "description": "shell commands, in order"},
-        "uninstall": {"$ref": "#/$defs/SomeLines", "description": "shell commands, in order"},
-        "installed_check": {"$ref": "#/$defs/Line", "description": "a shell command that exits 0 when the tool is installed and in place"},
+        "install": {"$ref": "#/$defs/Commands", "description": "shell commands, in order"},
+        "uninstall": {"$ref": "#/$defs/Commands", "description": "shell commands, in order"},
+        "installed_check": {"$ref": "#/$defs/Command", "description": "a shell command that exits 0 when the tool is installed and in place"},
         "changes": {"$ref": "#/$defs/Changes"},
         "vetted": {"$ref": "#/$defs/Vetted"},
         "consent": {"enum": ["ask_first", "off"], "default": "ask_first", "description": "ask_first: a person says yes each time; off: not offered on this host. An entry never says allowed: only the principal's consent table loosens an action"},

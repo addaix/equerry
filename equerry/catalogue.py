@@ -31,7 +31,7 @@ from equerry.consent import ConsentError, read_yaml
 SCHEMA_FILE = "schemas/catalogue.schema.json"
 SHIPPED = "data/catalogue.yaml"
 #: What a one-line listing shows of an entry; the kinds of change that reach past the agent home are among it.
-SUMMARY = ("name", "use", "answers", "vetted", "consent", "note")
+SUMMARY = ("name", "source", "use", "answers", "vetted", "consent", "note")
 FAR_CHANGES = ("hooks", "system_packages")
 
 
@@ -46,7 +46,7 @@ def schema() -> dict[str, Any]:
 
 
 def validate(doc: Any) -> dict[str, Any]:
-    """``doc`` if it is a valid catalogue; else a :class:`CatalogueError` naming each fault, never a value."""
+    """``doc`` if it is a valid catalogue; else a :class:`CatalogueError` naming each fault: a value is never quoted, an unknown field's name is."""
     if not isinstance(doc, Mapping):
         raise CatalogueError("a catalogue is a mapping")
     validator = jsonschema.Draft202012Validator(schema(), format_checker=jsonschema.Draft202012Validator.FORMAT_CHECKER)
@@ -83,14 +83,17 @@ def read_text(text: str) -> list[dict[str, Any]]:
 
 def load(extra: Iterable[str | Path] = ()) -> list[dict[str, Any]]:
     """The shipped entries, then those of each file in ``extra``, by name. A later entry of the same name takes
-    the whole place of the earlier one, so a host can pin another version or say ``consent: "off"``."""
-    entries = {t["name"]: t for t in read_text(files("equerry").joinpath(SHIPPED).read_text(encoding="utf-8"))}
+    the whole place of the earlier one, so a host can pin another version or say ``consent: "off"``. ``source`` is
+    added to each: the file it comes from."""
+    shipped = read_text(files("equerry").joinpath(SHIPPED).read_text(encoding="utf-8"))
+    entries = {t["name"]: {**t, "source": f"equerry/{SHIPPED}"} for t in shipped}
     for path in map(Path, extra):
         try:
-            entries.update((t["name"], t) for t in read_text(path.expanduser().read_text(encoding="utf-8")))
-        except (CatalogueError, OSError, UnicodeDecodeError) as exc:
+            own = read_text(path.expanduser().read_text(encoding="utf-8"))
+        except (OSError, ValueError, RuntimeError) as exc:  # not there, not text or no path at all; no such home
             why = exc if isinstance(exc, CatalogueError) else type(exc).__name__
             raise CatalogueError(f"{path.name}: {why}") from None
+        entries.update((t["name"], {**t, "source": str(path)}) for t in own)
     return [entries[name] for name in sorted(entries)]
 
 

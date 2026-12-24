@@ -31,11 +31,11 @@ The schema is one file, [equerry/schemas/catalogue.schema.json](../equerry/schem
 | `consent` | `ask_first` (the default) or `"off"`; never `allowed` |
 | `note` | optional: what to know before saying yes |
 
-A line holds no control, invisible or direction-changing character, so what a person reads is what the shell gets.
+Commands and `repo` are plain ASCII with single spaces, so what a person reads is what the shell gets. The other lines hold no control, zero-width or direction-changing character. `list` and `show` add `source`, the file an entry comes from.
 
 ## Consent
 
-Installing is the action `install_tool`. No rule of the [consent table](consent-table.md) names it, so it is `unknown`, which asks first. Only the principal loosens that, in the host's own `consent.yaml`; an entry cannot. A session that asks shows the commands, the hooks and system packages, and the version that was vetted: an install line without a version may bring a later one.
+Installing is the action `install_tool`. No rule of the [consent table](consent-table.md) names it, so it is `unknown`, which asks first. Only the principal loosens that, in the host's own `consent.yaml`; an entry cannot. A session that asks shows the commands, the hooks and system packages, and the version that was vetted: an install line without a version may bring a later one, so a shipped entry names the version that was vetted.
 
 ## Not here yet
 
