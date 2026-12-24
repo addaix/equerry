@@ -9,7 +9,7 @@ forms, what may be read aloud) is the client's: this module returns the items as
 Listed: the items in a state a verb applies to (:data:`equerry.verbs.AWAITING`), so a
 client never reads back an item it cannot answer. Ranking: severity, then band (what kind
 of need), then the newest claim first; the id breaks ties, so the order is stable. An item
-put off with ``later`` (its ``remind_at`` still ahead) is left out unless asked for. A time
+put off with ``later`` (see :func:`put_off`) is left out unless asked for. A time
 with no offset is read as UTC.
 
 >>> import tempfile
@@ -33,7 +33,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from equerry.store import Desk
-from equerry.verbs import AWAITING
+from equerry.verbs import AWAITING, UNTIL_CHANGE
 
 #: Orders from the Item schema, most pressing first.
 SEVERITY_ORDER = ("interrupt", "today", "review", "fyi")
@@ -70,7 +70,11 @@ def rank_key(item: Mapping[str, Any]) -> tuple[Any, ...]:
 
 
 def put_off(item: Mapping[str, Any], *, now: datetime) -> bool:
-    """Whether ``later`` still holds the item: its ``remind_at`` is ahead of ``now``."""
+    """Whether ``later`` still holds the item: its ``remind_at`` is ahead of ``now``, or the principal's latest
+    answer put it off until it changes and it is still at the revision they saw."""
+    last = item.get("last_response")
+    if isinstance(last, Mapping) and last.get("until") == UNTIL_CHANGE and last.get("revision") == item.get("revision"):
+        return True
     back_at = _moment(item.get("remind_at") or "")
     return back_at is not None and back_at > _aware(now)
 

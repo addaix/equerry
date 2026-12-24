@@ -67,6 +67,7 @@ PRINCIPAL_SURFACES = frozenset({"tap", "push_action", "voice", "terminal"})
 TERMINAL = frozenset({"completed", "failed", "canceled", "rejected"})
 #: The states in which an item waits for the principal's answer: the only ones a verb applies to.
 AWAITING = frozenset({"input-required"})
+UNTIL_CHANGE = "on_change"  # a ``later`` with this ``until`` holds the item until its next revision
 DECISION_FIELDS = ("ask", "decision", "action_request", "action_class")
 EXPECTATIONS = "expectations"  # create-once, beside responses/: what the principal expects of a decision, by its key
 #: Create-once, written by the writer of record: the expectations that can never be attached again (attached, or their
@@ -318,13 +319,17 @@ def _gated(item: Mapping[str, Any], gate: Gate | None, allowed: Any, log: EventL
     """``item`` with the gate's fields, and the events routing it: ``routed`` (when ``force``,
     for a new or revised item, or when the gate's output differs from ``before``), then the
     move to ``input-required`` when a ``submitted`` item is shown. ``allowed`` is this
-    submission's ``allowed_responses`` (none: all five). No gate, or no action to route:
-    ``item`` without the gate's fields, no events."""
+    submission's ``allowed_responses`` (none: all five). No gate: ``item`` as it is, no events.
+    No action to route: ``item`` without the gate's fields, no events; if a gate had routed it,
+    the answers are this submission's again."""
     if gate is None:
         return dict(item), []
     out = {k: v for k, v in item.items() if k not in GATE_FIELDS}
     gated, verdict = gate.route_item(out, allowed=list(allowed) if allowed is not None else default_responses())
     if gated is None:
+        if "consent" in item:  # the gate wrote its answers too, for an action it no longer has
+            out.pop("allowed_responses", None)
+            out.update({} if allowed is None else {"allowed_responses": list(allowed)})
         return out, []
     out.update(gated)
     prior = item if before is None else before
@@ -680,17 +685,29 @@ def _response_events(inv: Mapping[str, Any], item_id: str, before: str, after: M
     return events
 
 
+def _stored_item(desk: Desk, item_id: str) -> tuple[dict[str, Any], str]:
+    """The item and its version; ``KeyError`` when there is none, ``ValueError`` or ``OSError`` when its file does
+    not read as an item (cut short by a sync, not an object, no state or revision)."""
+    item, version = desk.items.get_versioned(item_id)
+    if not isinstance(item, dict) or "state" not in item or "revision" not in item:
+        raise ValueError(f"the item {item_id!r} is not an item")
+    return item, version
+
+
 def _apply_one(desk: Desk, inv: Mapping[str, Any], log: EventLog, now: str,
-               gate: Gate | None = None) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+               gate: Gate | None = None) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
     """Apply one response: its events, and what its ``applied/<key>`` mark says besides ``at``: ``refused``,
     or ``after``, the key of the answer it replaced as the item's latest (``None`` when it was the first),
-    which ``last_response.after`` keeps for a replay after a crash (an item an older version wrote lacks it)."""
+    which ``last_response.after`` keeps for a replay after a crash (an item an older version wrote lacks it).
+    The mark is ``None`` when the item's file cannot be read now: the answer waits, and nothing is written."""
     key, subject = inv["idempotency_key"], inv["item"]
     for _ in range(MAX_TRIES):
         try:
-            item, version = desk.items.get_versioned(subject)
+            item, version = _stored_item(desk, subject)
         except KeyError:
             item, version = None, None
+        except (ValueError, OSError):
+            return [], None
         last = (item or {}).get("last_response") or {}
         if last.get("after") == key and key:  # applied before a crash, and another answer since: done
             return [], {}
@@ -708,7 +725,10 @@ def _apply_one(desk: Desk, inv: Mapping[str, Any], log: EventLog, now: str,
             "type": inv["verb"], "by": inv["by"], "at": inv.get("at", now), "surface": inv["surface"],
             "revision": inv["revision"], "key": key, "from": item["state"], "after": last.get("key"),
             **({} if option is None else {"option": option})}}
-        if inv["verb"] == "later" and inv.get("until") and inv["until"] != "on_change":
+        if inv["verb"] == "later" and inv.get("until") == UNTIL_CHANGE:  # in place of an earlier date
+            new["last_response"]["until"] = UNTIL_CHANGE
+            new.pop("remind_at", None)
+        elif inv["verb"] == "later" and inv.get("until"):
             new["remind_at"] = inv["until"]
         if inv["verb"] != "later":  # a new decision: an earlier one's expectation leaves the item (its events stay)
             new.pop("expectation", None)
@@ -773,23 +793,29 @@ def apply(desk: Desk, *, machine: str | None = None, now: str | None = None, gat
     ``gate`` routes an ``edit``'s new args on an item a gate routed; without it such an
     edit is refused (``off_by_consent``), never applied unchecked.
 
-    Returns ``{'applied': [keys], 'events': [...]}``.
+    An answer whose item's file cannot be read (a sync still copying it, a damaged file)
+    waits for a later ``apply``, and the others go on.
+
+    Returns ``{'applied': [keys], 'waiting': [keys], 'events': [...]}``.
     """
     check_writer(desk)
     gate = _resolve_gate(desk, gate)
     now = now or utc_now()
     log = _log(desk, machine)
-    applied = []
+    applied, waiting = [], []
     _warm_edits(desk, gate)
     with _writer(desk):
         pending, events = _pending(desk, log, now)
         for inv in pending:
             done, mark = _apply_one(desk, inv, log, now, gate)
+            if mark is None:
+                waiting.append(inv["idempotency_key"])
+                continue
             events += done
             desk.applied.add(inv["idempotency_key"], {"at": now, **mark})
             applied.append(inv["idempotency_key"])
         events += _attach_expectations(desk, log, now)
-    return {"applied": applied, "events": events}
+    return {"applied": applied, "waiting": waiting, "events": events}
 
 
 def _attach_expectations(desk: Desk, log: EventLog, now: str) -> list[dict[str, Any]]:
@@ -825,7 +851,7 @@ def _attach_expectations(desk: Desk, log: EventLog, now: str) -> list[dict[str, 
         except (KeyError, ValueError, TypeError, OSError):
             continue  # not readable yet
         try:
-            item, version = desk.items.get_versioned(expect["item"])
+            item, version = _stored_item(desk, expect["item"])
         except (KeyError, ValueError, TypeError, OSError):
             if _applied(desk, key).get("refused"):
                 settle(key, "refused")  # its response was refused: it never reaches an item
@@ -919,18 +945,19 @@ def respond(desk: Desk, invocation: Mapping[str, Any], *, machine: str | None = 
             gate: GateArg = FROM_DESK) -> dict[str, Any]:
     """Record a response and apply what is pending: the writer of record's one call.
 
-    Returns ``{'key', 'created', 'refused', 'events', 'expect_ignored'}``: the events this response
-    caused (when it was already applied, only the attachment of an expectation it now carries).
+    Returns ``{'key', 'created', 'refused', 'waiting', 'events', 'expect_ignored'}``: the events this response
+    caused (when it was already applied, only the attachment of an expectation it now carries), and
+    whether it waits because its item's file cannot be read now (see :func:`apply`).
     """
     check_writer(desk)  # off the writer, nothing is recorded either
     gate = _resolve_gate(desk, gate)  # a broken gate stops it before anything is recorded
     rec = record(desk, invocation, machine=machine, now=now)
     if rec["refused"]:
-        return {"key": rec["key"], "created": False, "refused": rec["refused"], "events": [],
+        return {"key": rec["key"], "created": False, "refused": rec["refused"], "waiting": False, "events": [],
                 "expect_ignored": rec["expect_ignored"]}
     result = apply(desk, machine=machine, now=now, gate=gate)
     mine = [e for e in result["events"] if e["id"].endswith(rec["key"])]
-    return {"key": rec["key"], "created": rec["created"], "refused": None, "events": mine,
+    return {"key": rec["key"], "created": rec["created"], "refused": None, "waiting": rec["key"] in result["waiting"], "events": mine,
             "expect_ignored": rec["expect_ignored"]}
 
 

@@ -43,7 +43,7 @@ Writers: **raiser** (the producer that submitted it), **store** (the desk's writ
 | `remind_at` | date-time | no | verb (`later`), tick (clears it) | `2026-11-16T05:00:00Z` |
 | `reminder` | `{intent, verbatim, trigger, channel, done_when, echo, snoozes}` | no | the bosun (as raiser, `raised_by: secretary`) | see "A reminder" below |
 | `attention` | `{seen_at, seen_revision, shown_count}` | no | surfaces, via the store | the shown-ledger, per revision |
-| `last_response` | `{type, by, at, surface, revision, key?, from?, after?, option?}` | no | store, from a verb | a copy for snapshots; the events are the record. `key`, `from` and `after` (the answer it replaced) let the writer of record redo an answer after a crash; `after` is new in this version, and an older version refuses an item that carries it, so upgrading the writer of record is one-way |
+| `last_response` | `{type, by, at, surface, revision, key?, from?, after?, option?, until?}` | no | store, from a verb | a copy for snapshots; the events are the record. `key`, `from` and `after` (the answer it replaced) let the writer of record redo an answer after a crash; `after` is new in this version, and an older version refuses an item that carries it, so upgrading the writer of record is one-way; `until` (new too, on a `later` until `on_change` only) hides the item while its revision is the one answered |
 | `expectation` | `{text, check_at, key, revision, by, at, outcome?: {text, met, by, at}}` | no | store only: from a response's `expect`, `outcome` from `record_outcome` | what the latest decision's decider expected, compared with the result later (below); a raiser's value is dropped |
 | `created`, `updated` | date-time (UTC) | yes | store | `2026-11-09T14:03:00Z` |
 | `ext` | `{<source>: {…}}` | no | adapter | `ext.openloops.pattern`; nothing equerry reads |
@@ -67,7 +67,7 @@ The seven states of A2A, so an outside A2A agent needs no translation. `complete
 | `input-required` | `completed` | `accept` with no action to hand over | verb |
 | `input-required` | `rejected` | `ignore` | verb |
 | any non-terminal | `canceled` | raiser withdraws it; expiry with `on_expiry: cancel` | raiser; tick |
-| any | any | `later` | never: `later` sets `remind_at` and leaves the state as it was |
+| any | any | `later` | never: `later` sets `remind_at` (or, until `on_change`, drops it) and leaves the state as it was |
 
 Reminder states map onto these without new names: scheduled is `submitted` with `remind_at`; due and delivered are `input-required`; snoozed is `later`; acknowledged is `attention.seen_at`; done is `completed`; dismissed is `rejected`; cancelled and expired are `canceled` with a reason.
 

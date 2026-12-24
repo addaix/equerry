@@ -525,6 +525,11 @@
             "option": {
               "type": "string",
               "description": "The option an accept named (its id, or its text): the action handed over is that option's, when it names one."
+            },
+            "until": {
+              "type": "string",
+              "const": "on_change",
+              "description": "Only on a later until on_change: the item is hidden while its revision is the one answered. (A date is in remind_at.)"
             }
           }
         },
