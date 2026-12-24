@@ -224,6 +224,8 @@ def _walk(words: Sequence[str], cwd: str, variables: Mapping[str, str]) -> Itera
     beside: list[str] = []  # folders given with -C, from which later words may start
     for word in dict.fromkeys(words) if len(words) > MANY_WORDS else words:
         word = _expand(word, variables)
+        if word.startswith("-C") and len(word) > 2:  # make -C/folder
+            word, pointing = word[2:], True
         if word in ("cd", "pushd"):
             moving = True
         elif word == "-C":

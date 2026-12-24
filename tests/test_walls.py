@@ -105,7 +105,7 @@ def test_known_gap_a_search_from_above_is_not_seen(world):
 @pytest.mark.parametrize("command", [
     "pushd .. && cat acme-port/PLAN.md", "cd -- .. && cat acme-port/PLAN.md", "cd -P .. ; cat acme-port/PLAN.md",
     "git -C .. show HEAD:x acme-port/PLAN.md", "gh repo view acme-port", "gh repo clone acme-port x",
-    'bash -c "cat ../acme-port/PLAN.md"', "cat <<X\nit's\nX\ncat ../acme-port/PLAN.md"])
+    "make -C../acme-port all", 'bash -c "cat ../acme-port/PLAN.md"', "cat <<X\nit's\nX\ncat ../acme-port/PLAN.md"])
 def test_other_ways_to_say_the_same_folder(world, command):
     assert world("Bash", {"command": command}), command
 
