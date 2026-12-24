@@ -207,6 +207,13 @@ def entries_in(settings: dict, commands: Iterable[str]) -> list[dict]:
     return sorted(found, key=_entry_key)
 
 
+def groups_with_more(settings: dict, commands: Iterable[str]) -> bool:
+    """Whether a group that holds one of ``commands`` has a key besides its hooks and matcher."""
+    wanted = set(commands)
+    return any(set(group) - {"hooks", "matcher"} for groups in (settings.get("hooks") or {}).values() for group in groups
+               if any(hook.get("command") in wanted for hook in group.get("hooks", [])))
+
+
 def foreign_entries(settings: dict, needle: str, known: Iterable[str]) -> list[str]:
     """Commands in ``settings`` that mention ``needle`` but are not one of the ``known`` commands."""
     known = set(known)

@@ -13,7 +13,7 @@ from equerry.kit.adopt import run_adopt, run_uninstall
 from equerry.kit.checks import run_checks
 from equerry.kit.hashing import tree_hash
 from equerry.kit.place import link_placer, switch_link
-from equerry.kit.update import accept, run_update
+from equerry.kit.update import accept, mark_verified, rollback, run_update
 from kit_support import block_text, copy_install, make_home, make_source
 
 SKILL, HOOK = ".claude/skills/fix-at-source", ".claude/hooks/fix_at_source.py"
@@ -125,6 +125,74 @@ def test_entries_removed_after_uninstall_come_back_with_the_next_adopt(tmp_path)
     assert _held(home) == [] and _healthy(home)
 
 
+@pytest.mark.parametrize("tag", ["1", "2"])
+def test_an_edit_made_through_the_link_is_held_after_an_uninstall(tmp_path, tag):
+    home, v1 = make_home(tmp_path), make_source(tmp_path / "v1", tag="1")
+    run_adopt(home=home, source=v1)
+    (home / SKILL / "SKILL.md").write_text("---\nname: fix-at-source\ndescription: mine\n---\nMine.\n")
+    (home / HOOK).write_text("import sys\nsys.exit(0)  # mine\n")
+    run_uninstall(home=home)
+    v2 = make_source(tmp_path / "v2", tag="2", version="1.0.1")
+    run_adopt(home=home, source=v1 if tag == "1" else v2)
+    assert set(_held(home)) == {"skill:fix-at-source", "hook:fix_at_source.py"}
+    run_update(home=home, source=v2, yes=True)
+    assert "Mine." in (home / SKILL / "SKILL.md").read_text() and "# mine" in (home / HOOK).read_text()
+
+
+def test_a_copy_kept_through_two_uninstalls_is_still_the_kit_s(tmp_path):
+    """Generation 0 of the second install holds the first one's version, which its own release does not know."""
+    home = make_home(tmp_path)
+    for n in ("1", "2", "3"):
+        run_adopt(home=home, source=make_source(tmp_path / f"v{n}", tag=n, version=f"1.0.{n}"))
+        assert _held(home) == [] and _healthy(home)
+        run_uninstall(home=home)
+
+
+def test_an_event_the_person_removed_stays_removed(tmp_path):
+    home = make_home(tmp_path)
+    run_adopt(home=home, source=make_source(tmp_path / "v1", tag="1"))
+    v2 = make_source(tmp_path / "v2", tag="2", version="1.0.1", events=("SubagentStop",))
+    run_update(home=home, source=v2, yes=True)
+    accept("release", home=home)
+    run_update(home=home, source=v2, yes=True)
+    path = home / ".claude/settings.json"
+    settings = json.loads(path.read_text())
+    del settings["hooks"]["SubagentStop"]
+    path.write_text(json.dumps(settings))
+    run_uninstall(home=home)
+    run_adopt(home=home, source=v2)
+    assert _held(home) == ["settings:hooks"] and "SubagentStop" not in json.loads(path.read_text())["hooks"]
+
+
+def test_a_key_of_the_person_s_own_beside_a_hook_is_kept(tmp_path):
+    home = make_home(tmp_path)
+    run_adopt(home=home, source=make_source(tmp_path / "v1", tag="1"))
+    run_uninstall(home=home)
+    path = home / ".claude/settings.json"
+    settings = json.loads(path.read_text())
+    settings["hooks"]["Stop"][0]["note"] = "mine"
+    path.write_text(json.dumps(settings))
+    run_adopt(home=home, source=make_source(tmp_path / "v2", tag="2", version="1.0.1", events=("SubagentStop",)))
+    assert json.loads(path.read_text())["hooks"]["Stop"][0]["note"] == "mine"
+
+
+@pytest.mark.parametrize("left", ["x", [], 7, {"files": None}, {"files": [1, {}]}, {"entries": [1]}, {"entries": [[{}]]},
+                                  {"entries": [[{"event": "Stop", "hook": {"command": 1}}]]}, {"blocks": "x"}])
+def test_a_record_of_another_form_stops_no_adopt(tmp_path, left):
+    home, v1 = make_home(tmp_path), make_source(tmp_path / "v1", tag="1")
+    st.edit_state(st.layout(home), lambda s: s.update(left=left))
+    assert run_adopt(home=home, source=v1).status == "applied" and _held(home) == [] and _healthy(home)
+
+
+def test_a_link_to_another_drive_is_a_full_one(tmp_path, monkeypatch):
+    def relpath(*_):
+        raise ValueError("path is on another drive")
+    (tmp_path / "b").mkdir()
+    monkeypatch.setattr(os.path, "relpath", relpath)
+    link_placer(tmp_path / "a" / "link", tmp_path / "b")
+    assert os.readlink(tmp_path / "a" / "link") == str(tmp_path / "b")
+
+
 # --- an item no longer shipped --------------------------------------------------------------------
 
 @pytest.fixture
@@ -144,15 +212,55 @@ def test_the_link_of_an_item_no_longer_shipped_goes(dropped):
     skills = home / ".claude/skills"
     (skills / "mine").symlink_to(home / "nowhere")  # a dangling link of the person's own stays
     assert run_update(home=home, source=v2, yes=True).status == "applied"
+    assert _healthy(home) and (skills / "extra").is_symlink()  # the version before ships it
+    mark_verified(st.layout(home), 1)
+    run_update(home=home, source=v2, yes=True)
     assert not (skills / "extra").is_symlink() and (skills / "mine").is_symlink() and _healthy(home)
-    assert "no-longer-shipped" in [r["action"] for r in st.read_ledger(st.layout(home))]
+    assert [r["item"] for r in st.read_ledger(st.layout(home)) if r["action"] == "no-longer-shipped"] == ["skill:extra"]
+
+
+@pytest.mark.parametrize("verified", [False, True])
+def test_going_back_finds_the_item_a_later_release_dropped(dropped, verified):
+    home, v2 = dropped
+    extra = home / ".claude/skills/extra/SKILL.md"
+    run_update(home=home, source=v2, yes=True)
+    if verified:
+        mark_verified(st.layout(home), 1)
+        run_update(home=home, source=v2, yes=True)
+    assert extra.parent.is_symlink() != verified
+    assert rollback(home=home).status == "rolled-back" and extra.is_file() and _healthy(home)
+
+
+def test_links_of_the_person_s_own_into_the_data_folder_stay(dropped):
+    home, v2 = dropped
+    lay = st.layout(home)
+    skills, hooks = home / ".claude/skills", home / ".claude/hooks"
+    (skills / "pinned").symlink_to(lay.generation(0) / "skills/gone")
+    (skills / "own").symlink_to(lay.data_dir / "mine/own")
+    (skills / "alias").symlink_to(os.path.relpath(lay.current / "skills/extra", skills))
+    (hooks / "live.py").symlink_to(lay.current / "hooks/fix_at_source.py")
+    (hooks / "old.py").symlink_to(os.path.relpath(lay.current / "hooks/old.py", hooks))
+    for _ in range(2):
+        run_update(home=home, source=v2, yes=True)
+        mark_verified(lay, 1)
+    assert all((skills / n).is_symlink() for n in ("pinned", "own", "alias")) and (hooks / "live.py").is_symlink()
+    assert not (skills / "extra").is_symlink() and not (hooks / "old.py").is_symlink()
+
+
+def test_an_adopt_leaves_no_such_link_either(dropped):
+    home, v2 = dropped
+    run_uninstall(home=home)
+    lay, live = st.layout(home), home / ".claude/skills/extra"
+    shutil.move(str(live), str(home / "moved"))
+    live.symlink_to(os.path.relpath(lay.current / "skills/extra", live.parent))
+    run_adopt(home=home, source=v2)
+    assert not live.is_symlink() and _healthy(home)
 
 
 def test_uninstall_leaves_no_such_link_either(dropped):
     home, v2 = dropped
     run_update(home=home, source=v2, yes=True)
-    lay = st.layout(home)
-    (home / ".claude/skills/extra").symlink_to(os.path.relpath(lay.current / "skills/extra", home / ".claude/skills"))
+    assert (home / ".claude/skills/extra").is_symlink()
     run_uninstall(home=home)
     assert not (home / ".claude/skills/extra").is_symlink()
 
@@ -185,6 +293,34 @@ def test_an_interrupted_adopt_resumed_with_another_release_is_that_release(tmp_p
         assert "version 2" in rule.read_text()
     assert run_update(home=home, source=v2, yes=True).status in ("applied", "up-to-date")
     assert "Body 2" in (home / SKILL / "SKILL.md").read_text() and _held(home) == []
+
+
+def _interrupt(monkeypatch, home, source, at="_finish"):
+    def stop(*_, **__):
+        raise KeyboardInterrupt
+    with monkeypatch.context() as m, pytest.raises(KeyboardInterrupt):
+        m.setattr(f"equerry.kit.adopt.{at}", stop)
+        run_adopt(home=home, source=source)
+
+
+def test_an_edit_through_the_link_of_an_interrupted_adopt_is_held(tmp_path, monkeypatch):
+    home = make_home(tmp_path)
+    _interrupt(monkeypatch, home, make_source(tmp_path / "v1", tag="1"))
+    assert (home / HOOK).is_symlink()
+    (home / HOOK).write_text("import sys\nsys.exit(0)  # mine\n")
+    run_adopt(home=home, source=make_source(tmp_path / "v2", tag="2", version="1.0.1"))
+    assert _held(home) == ["hook:fix_at_source.py"] and "# mine" in (home / HOOK).read_text()
+    assert "Body 2" in (home / SKILL / "SKILL.md").read_text() and _healthy(home)
+
+
+def test_an_adopt_interrupted_twice_still_knows_the_first_version(tmp_path, monkeypatch):
+    home = make_home(tmp_path)
+    run_adopt(home=home, source=make_source(tmp_path / "v1", tag="1"))
+    run_uninstall(home=home)
+    for n in ("2", "3"):
+        _interrupt(monkeypatch, home, make_source(tmp_path / f"v{n}", tag=n, version=f"1.0.{n}"), at="place_release")
+    run_adopt(home=home, source=make_source(tmp_path / "v4", tag="4", version="1.0.4"))
+    assert _held(home) == [] and _healthy(home)
 
 
 def test_an_edit_before_such_an_adopt_stays_the_person_s(tmp_path, monkeypatch):

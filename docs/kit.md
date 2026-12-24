@@ -33,7 +33,7 @@ The conffile rule: a region is replaced only if it still matches the hash of wha
     sources/equerry/generations/N/       skills/, hooks/, claude-md/, kit_code/, release.json, pending/
     sources/equerry/current, last-good   links to generations
     state.json, ledger.jsonl             what is true of this machine; one line per action (the last 1000, of the last year), no file contents
-    trash/                               what pruning and accepting move aside; nothing is deleted
+    trash/                               what pruning, accepting, uninstalling and cleaning up (unfinished copies, links to what is no longer shipped) move aside; nothing is deleted
 ```
 
 The last three generations and `last-good` are kept; older ones move to `trash/`.

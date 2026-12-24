@@ -16,7 +16,7 @@ from pathlib import Path
 
 from . import regions
 from .release import component, settings_entries
-from .state import DATA_REL, KEEP_GENERATIONS, Layout, generation_numbers, link_generation
+from .state import DATA_REL, KEEP_GENERATIONS, Layout, generation_numbers, link_generation, log
 
 Placer = Callable[[Path, Path], None]
 BOOTSTRAP_EVENT = "SessionStart"
@@ -45,10 +45,18 @@ def switch_link(link: Path, target: Path | str, *, relative: bool = True) -> Non
 def relative_target(link: Path, target: Path | str) -> str:
     """What a relative link at ``link`` says to reach ``target``. A link is read from the real folder it
     stands in, so where a folder above it is a link itself (``~/.claude``), the way up starts there."""
-    value, real = os.path.relpath(target, link.parent), os.path.realpath(link.parent)
+    value, real = _way_from(link.parent, target), os.path.realpath(link.parent)
     if os.path.realpath(os.path.join(real, value)) == os.path.realpath(target):
         return value
-    return os.path.relpath(os.path.abspath(target), real)
+    return _way_from(real, os.path.abspath(target))
+
+
+def _way_from(folder: Path | str, target: Path | str) -> str:
+    """The relative path from ``folder`` to ``target``; the full one where there is none (another Windows drive)."""
+    try:
+        return os.path.relpath(target, folder)
+    except ValueError:
+        return os.path.abspath(target)
 
 
 def link_placer(live: Path, target: Path) -> None:
@@ -108,17 +116,26 @@ def live_path(home: Path, comp: dict) -> Path:
     return Path(home) / comp["placement"]["live"]
 
 
-def drop_unshipped(lay: Layout, release: dict) -> list[str]:
-    """Move to the trash the kit's own links to a skill or hook that ``release``, the live one, does not
-    ship and that are left pointing at nothing; returns their names."""
+def drop_unshipped(lay: Layout, release: dict, *, keep_for_rollback: bool = True) -> list[str]:
+    """Move to the trash the links the kit made to a skill or hook that ``release``, the live one, does not
+    ship; returns their ids. Only a link that leads nowhere and says what the kit writes for that very name is
+    one of them. While ``last-good`` ships it, it stays (``keep_for_rollback``): going back needs it."""
     comps = component(release, "skill") + component(release, "hook")
     shipped = {live_path(lay.home, comp) for comp in comps}
     dropped = []
-    for folder in (lay.claude_dir / "skills", lay.claude_dir / "hooks"):
+    for kind in ("skill", "hook"):
+        folder = lay.claude_dir / f"{kind}s"
         for live in sorted(folder.iterdir()) if folder.is_dir() else ():
-            if live not in shipped and is_ours(lay, live) and not live.exists():
-                move_to_trash(lay, live, reason="no-longer-shipped")
-                dropped.append(live.name)
+            if live in shipped or not live.is_symlink() or live.exists():
+                continue
+            target = lay.current / f"{kind}s" / live.name
+            if os.readlink(live) not in (relative_target(live, target), _way_from(live.parent, target)):
+                continue
+            if keep_for_rollback and (lay.last_good / f"{kind}s" / live.name).exists():
+                continue
+            move_to_trash(lay, live, reason="no-longer-shipped")
+            log(lay, "no-longer-shipped", item=f"{kind}:{live.name}")
+            dropped.append(f"{kind}:{live.name}")
     return dropped
 
 

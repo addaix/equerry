@@ -198,8 +198,7 @@ def sync_regions(lay: st.Layout, release: dict, *, block_mode: str) -> None:
     skip = optional_components(state)
     base = lay.current
     link_status, _ = place_links(lay, release, base=base, skip=skip)
-    for name in drop_unshipped(lay, release):
-        st.log(lay, "no-longer-shipped", item=name)
+    drop_unshipped(lay, release)
     statuses = dict(link_status)
     statuses.update(place_regions(lay, release, base=base, recorded=state["regions"], block_mode=block_mode,
                                   old=state["entries"], skip=skip))
@@ -509,6 +508,8 @@ def rollback(*, home: str | Path | None = None) -> Outcome:
         switch_generation(lay, lay.current, older[-1])
         switch_generation(lay, lay.last_good, older[-1])
         st.log(lay, "rolled-back", to=older[-1], why="requested")
+    release = load_release(lay.current)
+    place_links(lay, release, base=lay.current, skip=optional_components(st.load_state(lay)))  # one the later release dropped
     hold(lay, f"release:{left}", "rolled back at your request")
     return Outcome("rolled-back", f"current is generation {st.link_generation(lay.current)}",
                    st.link_generation(lay.current))
