@@ -156,3 +156,16 @@ def test_a_self_check_that_stops_halfway_is_run_again(updated, monkeypatch):
             up.run_selfcheck(home=home, number=1)
     bootstrap.worker(home, runner=_runner("--url", str(tmp / "nothing")))
     assert _links(home) == (1, 1)
+
+
+def test_a_full_disk_during_the_trial_does_not_hold_the_release(updated, monkeypatch):
+    home, tmp = updated
+    source = make_source(tmp / "v3", tag="3", version="1.0.2")
+
+    def full(*args, **kw):
+        raise OSError(28, "No space left on device")
+    with monkeypatch.context() as patch:
+        patch.setattr(up, "preflight", full)
+        assert run_update(home=home, source=source, yes=True).status == "refused"
+    assert _links(home) == (1, 0) and st.generation_numbers(st.layout(home)) == [0, 1]
+    assert run_update(home=home, source=source, yes=True).status == "applied"

@@ -433,6 +433,11 @@ def _stage_and_switch(lay: st.Layout, src: Path, release: dict, caps: dict, labe
     number = stage_release(lay, release, src)
     try:
         problems = preflight(lay, lay.generation(number), release, block_mode=block_mode)
+    except OSError as exc:  # this machine's trouble (a full disk): not held, so the next run tries again
+        move_to_trash(lay, lay.generation(number), reason="refused")
+        reason = f"it could not be tried ({type(exc).__name__})"
+        st.log(lay, "refused", release=label, why=reason)
+        return Outcome("refused", reason)
     except (VerificationError, *UNREADABLE) as exc:  # its files are not what a release's are
         problems = [f"it could not be tried ({type(exc).__name__})"]
     if problems:
@@ -457,8 +462,11 @@ def _stage_and_switch(lay: st.Layout, src: Path, release: dict, caps: dict, labe
         st.notify(lay, f"equerry kit: release {shown} failed its health check and was undone.")
         hold(lay, f"release:{label}", reason)
         return Outcome("rolled-back", reason, previous)
-    for item in sorted(theirs):
-        _stage_pending(lay, release, item, number)
+    try:
+        for item in sorted(theirs):
+            _stage_pending(lay, release, item, number)
+    except OSError as exc:  # settle and the next run stage it again
+        st.log(lay, "sync-failed", why=type(exc).__name__)
     settle(lay, block_mode=block_mode)
     moved = prune_generations(lay)
     st.edit_state(lay, lambda s: s.update(release={"version": release["version"], "commit": release["commit"]},

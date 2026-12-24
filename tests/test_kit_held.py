@@ -261,3 +261,31 @@ def test_an_accept_that_fails_midway_never_leaves_the_path_empty_for_good(edited
     assert _paths(home)[item].is_file()
     if at == "link":
         assert item not in _held(home) and "3" in _paths(home)[item].read_text()
+
+
+def test_a_full_disk_while_a_skill_of_theirs_is_staged_does_not_end_the_update(occupied, monkeypatch):
+    home, source, mine = occupied
+
+    def full(*args, **kw):
+        raise OSError(28, "No space left on device")
+    with monkeypatch.context() as patch:
+        patch.setattr(up, "copy_pending", full)
+        assert run_update(home=home, source=source, yes=True).status == "applied"
+    assert st.load_state(st.layout(home))["release"]["version"] == "1.0.2"
+    run_update(home=home, source=source, yes=True)  # nothing recorded the hold: this one tries again
+    assert st.load_state(st.layout(home))["release"]["version"] == "1.0.2"
+    assert _held(home)["skill:extra"]["generation"] == _current(home) > 0
+    assert mine.read_text() == "not even frontmatter\n"
+
+
+def test_an_item_held_since_adopt_whose_path_is_empty_is_placed_whole(tmp_path, monkeypatch):
+    v1 = make_source(tmp_path / "v1", tag="1")
+    home = make_home(tmp_path)
+    live = home / ".claude/skills/fix-at-source"
+    live.mkdir(parents=True)
+    (live / "SKILL.md").write_text("---\nname: fix-at-source\ndescription: mine\n---\n")
+    run_adopt(home=home, source=v1)
+    assert "skill:fix-at-source" in _held(home)
+    live.rename(tmp_path / "moved away")
+    assert run_update(home=home, source=v1, yes=True).status == "up-to-date"
+    assert (live / "SKILL.md").is_file() and "skill:fix-at-source" not in _held(home)
