@@ -30,7 +30,7 @@ A lead's default `tools:` line is Read, Grep, Glob, WebSearch and WebFetch: no B
 
 ## The instance block
 
-Every host that runs teams has one block in its `CLAUDE.md` (or `.claude/CLAUDE.md`). Read it first: `rg -A10 '^## equerry' CLAUDE.md .claude/CLAUDE.md`.
+Every host that runs teams has one block in its `CLAUDE.md` (or `.claude/CLAUDE.md`). Read it first: `rg -A15 '^## equerry' CLAUDE.md .claude/CLAUDE.md`.
 
 ```markdown
 ## equerry

@@ -12,7 +12,7 @@ You answer one question: **does this host already have a tool for this need?** A
 
 ## What you read, in this order
 
-1. **The instance block** in the host's `CLAUDE.md` or `.claude/CLAUDE.md` (`rg -A10 '^## equerry'`), for a `Fleet map:` line. Read every file it lists first: a map written by the owner beats your own inventory.
+1. **The instance block** in the host's `CLAUDE.md` or `.claude/CLAUDE.md` (`rg -A15 '^## equerry'`), for a `Fleet map:` line. Read every file it lists first: a map written by the owner beats your own inventory.
 2. **Skills**: `.claude/skills/*/SKILL.md` in the project and its parents, and `~/.claude/skills/*/SKILL.md`. Search names and descriptions with two phrasings of the need: `rg -il '<word>|<synonym>' --glob 'SKILL.md' <dirs>`, then read the frontmatter of each hit.
 3. **Sub-agents**: `.claude/agents/*.md` in the project and `~/.claude/agents/*.md`; same search.
 4. **Plugins**: `~/.claude/plugins/` (installed plugins' skills, agents and commands).
