@@ -253,3 +253,36 @@ def test_the_command_gives_the_draft_or_the_reason(tmp_path):
 
 def out_reason():
     return "no resolved fact names the target (repo, recipient, target), so a rule would cover all of publish"
+
+
+@pytest.mark.parametrize("egress", ["hold", "HOLD", " hold ", "unsure", ["pass"], 1, True])
+@pytest.mark.parametrize("action, facts", [("release", FACTS), ("send_message", {"recipient": "alice"})])
+def test_a_rule_is_drafted_only_from_a_passed_publication_check(action, facts, egress):
+    with pytest.raises(consent.ConsentError, match="publication check did not pass") as caught:
+        draft_rule(action, facts={**facts, "egress": egress})
+    assert str(egress) not in str(caught.value)
+
+
+def test_a_rule_from_a_passed_check_asks_for_one(tmp_path):
+    draft = draft_rule("release", facts={**FACTS, "egress": "Pass"})
+    assert "egress == 'pass'" in draft["rule"]["match"] and draft["leaves_open"] == []
+    later = '- {id: mine, class: publish, match: "egress == \'hold\'", setting: "off"}\n'
+    for table in (_file(tmp_path, draft["yaml"]), _file(tmp_path, draft["yaml"], later)):
+        assert consent.decide("release", facts={**FACTS, "egress": "pass"}, table=table).setting == "allowed"
+        assert consent.decide("release", facts={**FACTS, "egress": "hold"}, table=table).setting != "allowed"
+        assert consent.decide("release", facts=FACTS, table=table).setting != "allowed"
+
+
+@pytest.mark.parametrize("action, facts, table", [
+    ("release", FACTS, None), ("release", {**FACTS, "egress": " "}, None), ("send_message", {"recipient": "alice"}, None),
+    ("open_pr", FACTS, "tight")])
+def test_a_draft_without_that_fact_says_what_it_leaves_open(action, facts, table):
+    draft = draft_rule(action, facts=facts, table=table and _tight())
+    (said,) = draft["leaves_open"]
+    assert "publication check" in said and "egress" in said
+    assert "publication check" in yaml.safe_load(draft["yaml"])[0]["note"]  # the file says it too
+
+
+def test_a_draft_for_what_publishes_nothing_leaves_nothing_open():
+    draft = draft_rule("schedule_job", facts={"target": "nightly"})
+    assert draft["leaves_open"] == [] and "check" not in draft["rule"]["note"]

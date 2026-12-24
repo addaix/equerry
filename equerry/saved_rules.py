@@ -12,6 +12,7 @@ the caller resolved:
 
 - no fact names the target, or a fact given cannot be written in a condition or read back from the
   YAML as the same text;
+- the publication check was asked about the action and did not pass it (the ``egress`` fact);
 - the class of the action is undecided, or is one a rule is too wide for (:data:`NOT_DRAFTED`);
 - it would outrank a stricter rule of the table that the matched facts do not rule out.
 
@@ -52,6 +53,10 @@ NOT_DRAFTED = {
     "grant_permission": "a permission is a standing consent already; each widening is asked",
     "secret_or_account_change": "a rule would cover secrets, billing, membership and authentication together",
 }
+#: Classes whose actions can put words before others, which the publication check reads.
+PUBLISHING = ("publish", "message_person", "merge_outside_orgs", "reversible")
+NO_CHECK = ("no fact says what the publication check decided (egress), so the rule holds whatever it decides; "
+            "drafted with egress resolved to pass, the rule asks for a passed check")
 #: The ``review_by`` date a draft carries, in days from today. It is a note to the principal: no code
 #: ends a rule on that day.
 REVIEW_DAYS = 90
@@ -74,7 +79,8 @@ def draft_rule(action: str, *, facts: Mapping[str, Any] | None = None, table: Ta
     these facts and when it has none; one that resolves some of them falls between the two),
     ``desk_refuses`` (whether a desk that has read this table before
     refuses the file with the rule in it, as looser, until the principal removes its latch),
-    ``judged_against`` (the table's name), ``not_ascii`` (the facts with letters beyond ASCII, escaped:
+    ``judged_against`` (the table's name), ``leaves_open`` (what the rule does not ask for and the
+    principal should know, in words), ``not_ascii`` (the facts with letters beyond ASCII, escaped:
     some look like others, or like nothing) and ``by_hand``.
 
     Raises :class:`~equerry.consent.ConsentError` when there is no rule to draft.
@@ -94,6 +100,9 @@ def draft_rule(action: str, *, facts: Mapping[str, Any] | None = None, table: Ta
     maybe = {c for c, _ in consent.classify(action, consent.namespace(None, facts, table=table), table=table)}
     if len(maybe) > 1:
         raise ConsentError(f"the class of this action is undecided ({', '.join(sorted(maybe))}): resolve the facts that decide it")
+    unchecked = "egress" not in facts
+    if not unchecked and consent._norm(facts["egress"]) != "pass":
+        raise ConsentError("the publication check did not pass this action (egress), so no rule is drafted from it")
     if cls in NOT_DRAFTED:
         raise ConsentError(f"no draft for {cls}: {NOT_DRAFTED[cls]}")
     if not any(isinstance(facts.get(k), str) for k in TARGET_FACTS):
@@ -108,9 +117,11 @@ def draft_rule(action: str, *, facts: Mapping[str, Any] | None = None, table: Ta
     taken = {r["id"] for r in table.rules}  # an earlier draft of the same rule, revoked since or still held by a layer
     if any(r["id"].startswith(f"{base}-{digest}") and consent._active(r, today) for r in table.rules):
         raise ConsentError(f"the table has this rule already ({now.source} holds the action)")
+    leaves_open = [NO_CHECK] if unchecked and cls in PUBLISHING else []
+    note = f"every {cls} action on this target" + (", whatever the publication check decides" if leaves_open else "")
     ids = (f"{base}-{digest}{n and f'-{n}' or ''}" for n in count())
     rule = {"id": next(i for i in ids if i not in taken), "class": cls, "match": named, "setting": "allowed", "added": today,
-            "review_by": today + timedelta(days=review_days), "note": f"every {cls} action on this target"}
+            "review_by": today + timedelta(days=review_days), "note": note}
     text = yaml.safe_dump([rule], sort_keys=False, allow_unicode=True, width=1000)
     whole = f"version: 1\nrules:\n{text}"
     if consent.read_yaml(whole)["rules"] != [rule]:
@@ -131,6 +142,7 @@ def draft_rule(action: str, *, facts: Mapping[str, Any] | None = None, table: Ta
                       "without_facts": stricter(verdict(wider, None).setting, shipped)},
         "desk_refuses": _reach(wider, cls, layers) != _reach(table, cls, layers),
         "judged_against": table.source,
+        "leaves_open": leaves_open,
         "not_ascii": {k: ascii(v)[1:-1] for k, v in sorted(facts.items()) if isinstance(v, str) and not v.isascii()},
         "by_hand": BY_HAND,
     }
