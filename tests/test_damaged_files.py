@@ -9,10 +9,10 @@ from pathlib import Path
 import pytest
 
 from equerry.kit import state as st
-from equerry.kit.adopt import run_adopt
+from equerry.kit.adopt import run_adopt, run_uninstall
 from equerry.kit.cli import main as kit
 from equerry.kit.data import bootstrap
-from equerry.kit.update import set_paused
+from equerry.kit.update import accept, run_update, set_paused
 from equerry.store import mk_desk
 from equerry.verbs import apply, record, respond, submit
 from kit_support import copy_install, make_home, make_source
@@ -24,6 +24,11 @@ NOW = "2026-11-09T10:00:00Z"
 DAMAGED = {
     "empty": b"", "cut": b'{"paused": true, "held": [', "null": b"null", "a list": b"[]", "a string": b'"x"', "no text": b"\xff\xfe{",
     "too deep": b"[" * 200_000, "held is null": b'{"held": null}', "paused is text": b'{"paused": "no"}',
+    "a held number": b'{"held": [1]}', "a held item without a name": b'{"held": [{}]}', "a declined object": b'{"declined": [{}]}',
+    "a verified text": b'{"kit_code_verified": ["1"]}', "entries of text": b'{"entries": {"settings:hooks": "x"}}',
+    "a region that is a list": b'{"regions": {"x": []}}', "a release that is text": b'{"release": "x"}',
+    "accepted is text": b'{"accepted": "x"}', "a source that is a number": b'{"source_url": 7}',
+    "a channel that is a list": b'{"channel": [1]}', "a mode that is a number": b'{"block_mode": 3}',
 }
 
 
@@ -46,21 +51,125 @@ def test_every_command_names_a_damaged_state_and_what_to_do(installed, capsys, d
     for command in (["status"], ["status", "--json"], ["check"], ["resume"], ["pause"], ["adopt", "--source", str(source)],
                     ["update", "--source", str(source)], ["rollback"], ["uninstall"], ["accept", "x"], ["decline", "x"]):
         assert kit(["--home", str(home), *command]) == 1, command
-        said = capsys.readouterr().out
-        assert "state.json is damaged" in said and "equerry kit adopt" in said and str(home) not in said, command
+        out, said = capsys.readouterr()
+        assert out == "" and "~/.local/share/equerry-kit/state.json: " in said, command
+        assert "equerry kit adopt" in said and str(home) not in said, command
     assert lay.state_file.read_bytes() == data  # never overwritten
 
 
-def test_what_the_message_says_works(installed, capsys):
-    home, source = installed
-    lay = st.layout(home)
-    set_paused(True, home=home)
-    lay.state_file.write_bytes(b"")
+def _lose(lay):
     lay.state_file.rename(lay.state_file.with_name("state.json.damaged"))
-    assert kit(["--home", str(home), "adopt", "--source", str(source)]) == 0
-    capsys.readouterr()
+
+
+@pytest.fixture
+def updated(installed, tmp_path):
+    """Generations 0, 1 and 2, the last one live."""
+    home, _ = installed
+    for n in (2, 3):
+        source = make_source(tmp_path / f"v{n}", tag=str(n), version=f"1.0.{n}")
+        assert run_update(home=home, source=source, yes=True).status == "applied"
+    return home, source
+
+
+@pytest.mark.parametrize("mode", ["import", "inline"])
+def test_adopt_writes_a_lost_state_again_and_keeps_what_is_live(tmp_path, capsys, mode):
+    home = make_home(tmp_path)
+    lay = st.layout(home)
+    run_adopt(home=home, source=make_source(tmp_path / "v1", tag="1"), block_mode=mode)
+    v2 = make_source(tmp_path / "v2", tag="2", version="1.0.2")
+    run_update(home=home, source=v2, yes=True)
+    set_paused(True, home=home)
+    before, live = st.load_state(lay), {p: p.read_bytes() for p in (home / ".claude").rglob("*") if p.is_file()}
+    _lose(lay)
+    assert kit(["--home", str(home), "adopt", "--source", str(tmp_path / "v1")]) == 0
+    assert "stays live" in capsys.readouterr().out
+    after = st.load_state(lay)
+    same = ("accepted", "regions", "entries", "held", "block_mode", "paused", "kit_code_verified")
+    assert {k: after[k] for k in same} == {**{k: before[k] for k in same}, "kit_code_verified": [st.link_generation(lay.last_good)]}
+    assert (st.link_generation(lay.current), after["release"]["version"]) == (1, "1.0.2")
+    assert {p: p.read_bytes() for p in (home / ".claude").rglob("*") if p.is_file()} == live
     assert kit(["--home", str(home), "status"]) == 0 and kit(["--home", str(home), "check"]) == 0
-    assert "held:" not in capsys.readouterr().out
+    assert kit(["--home", str(home), "resume"]) == 0
+    v3 = make_source(tmp_path / "v3", tag="3", version="1.0.3")
+    assert run_update(home=home, source=v3, yes=True).status == "applied" and st.load_state(lay)["held"] == []
+
+
+def test_a_state_written_again_holds_what_the_person_changed(updated):
+    home, source = updated
+    lay = st.layout(home)
+    rule = home / ".claude/CLAUDE.md"
+    rule.write_text(rule.read_text().replace("@~/", "My note.\n@~/"))
+    live = home / ".claude/skills/fix-at-source"
+    live.unlink()
+    live.mkdir()
+    (live / "SKILL.md").write_text("---\nname: fix-at-source\ndescription: mine\n---\nMine.\n")
+    _lose(lay)
+    assert run_adopt(home=home, source=source).status == "applied"
+    assert {h["item"] for h in st.load_state(lay)["held"]} == {"skill:fix-at-source", "instruction:fix-at-source"}
+    assert "Mine." in (live / "SKILL.md").read_text() and "My note." in rule.read_text()
+
+
+def test_an_event_the_person_removed_stays_removed_when_the_state_is_written_again(tmp_path):
+    home, lay = make_home(tmp_path), st.layout(tmp_path / "home")
+    run_adopt(home=home, source=make_source(tmp_path / "v1", tag="1"))
+    v2 = make_source(tmp_path / "v2", tag="2", version="1.0.1", events=("SubagentStop",))
+    run_update(home=home, source=v2, yes=True)
+    accept("release", home=home)
+    run_update(home=home, source=v2, yes=True)
+    path = home / ".claude/settings.json"
+    settings = json.loads(path.read_text())
+    del settings["hooks"]["SubagentStop"]
+    path.write_text(json.dumps(settings))
+    _lose(lay)
+    assert run_adopt(home=home, source=v2).status == "applied"
+    assert [h["item"] for h in st.load_state(lay)["held"]] == ["settings:hooks"]
+    assert "SubagentStop" not in json.loads(path.read_text())["hooks"]
+
+
+def test_a_state_lost_after_an_uninstall_is_a_new_install(updated):
+    home, source = updated
+    run_uninstall(home=home)
+    _lose(st.layout(home))
+    assert run_adopt(home=home, source=source).status == "applied"
+    lay = st.layout(home)
+    assert st.generation_numbers(lay) == [0] and st.load_state(lay)["held"] == []
+    assert (home / ".claude/skills/fix-at-source").is_symlink()
+
+
+def test_an_install_without_its_state_is_read_as_paused(updated, capsys):
+    home, _ = updated
+    lay = st.layout(home)
+    _lose(lay)
+    spawned, ran, before = [], [], os.readlink(lay.current)
+    assert bootstrap.main(["--home", str(home)], spawn=spawned.append) == 0
+    assert "missing or damaged" in json.loads(capsys.readouterr().out)["systemMessage"]
+    assert bootstrap.worker(home, runner=lambda *a, **kw: ran.append(a)) == 0
+    assert (spawned, ran, os.readlink(lay.current)) == ([], [], before)
+    for command in (["status"], ["resume"], ["update"], ["rollback"]):
+        assert kit(["--home", str(home), *command]) == 1
+        assert "it is missing" in capsys.readouterr().err
+    assert not lay.state_file.exists()
+
+
+def _not_a_file(path, kind):
+    if kind == "folder":
+        path.mkdir()
+    elif kind == "pipe":
+        os.mkfifo(path)
+    else:
+        path.symlink_to("nowhere" if kind == "link to nothing" else path.name)
+
+
+@pytest.mark.parametrize("kind", ["folder", "pipe", "link to nothing", "link to itself"])
+def test_a_state_that_is_no_file_is_damaged(installed, capsys, kind):
+    home, _ = installed
+    lay = st.layout(home)
+    _lose(lay)
+    _not_a_file(lay.state_file, kind)
+    spawned = []
+    assert bootstrap.main(["--home", str(home)], spawn=spawned.append) == 0
+    assert "missing or damaged" in capsys.readouterr().out and spawned == []
+    assert kit(["--home", str(home), "resume"]) == 1 and "it is not a file" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("data", DAMAGED.values(), ids=DAMAGED)
@@ -69,7 +178,8 @@ def test_a_session_start_reads_a_damaged_state_as_paused_and_says_so_once_a_day(
     lay = st.layout(home)
     set_paused(True, home=home)
     lay.state_file.write_bytes(data)
-    st.notify(lay, "equerry kit: something else.")
+    long = "equerry kit: something else. " + "x" * 300 + " See `equerry kit status`."
+    st.notify(lay, long)
     spawned, clock = [], [1_000_000.0]
 
     def start():
@@ -77,12 +187,20 @@ def test_a_session_start_reads_a_damaged_state_as_paused_and_says_so_once_a_day(
         out = capsys.readouterr().out
         return json.loads(out)["systemMessage"] if out else ""
 
-    first = start()
-    assert "state.json is damaged" in first and "something else" in first and len(first) <= bootstrap.NOTICE_LIMIT
-    assert start() == ""
+    assert start() == bootstrap.DAMAGED and start() == long and start() == ""
     clock[0] += bootstrap.ONE_DAY_S + 1
-    assert "state.json is damaged" in start()
+    assert start() == bootstrap.DAMAGED and len(bootstrap.DAMAGED) <= bootstrap.NOTICE_LIMIT
     assert spawned == []
+
+
+def test_a_stamp_from_a_clock_that_was_ahead_silences_nothing(installed, capsys):
+    home, _ = installed
+    lay = st.layout(home)
+    (lay.data_dir / "last-run").write_text(str(int(time.time()) + 366 * st.ONE_DAY_S))
+    spawned = []
+    for _ in range(2):
+        bootstrap.main(["--home", str(home)], spawn=spawned.append)
+    assert len(spawned) == 1
 
 
 def test_a_worker_leaves_everything_as_it_is_while_the_state_is_damaged(installed):
@@ -99,6 +217,14 @@ def test_no_state_at_all_is_not_damaged(tmp_path):
     lay = st.layout(tmp_path)
     assert st.load_state(lay) == st.default_state()
     assert bootstrap._state(bootstrap._paths(tmp_path)) == {}
+
+
+def test_a_ledger_line_cut_inside_a_letter_takes_no_other_with_it(tmp_path):
+    lay = st.layout(tmp_path)
+    st.log(lay, "first", item="blåbær")
+    lay.ledger_file.write_bytes(lay.ledger_file.read_bytes() + "{\"action\": \"å".encode()[:-1])
+    st.log(lay, "second")
+    assert [r["action"] for r in st.read_ledger(lay)] == ["first", "second"]
 
 
 # --- an unfinished last line ------------------------------------------------------------------
@@ -205,3 +331,36 @@ def test_a_damaged_index_entry_makes_no_second_open_item(tmp_path, entry):
     path.write_text(entry)
     assert _raise(desk, "a")["id"] == first["id"]
     assert desk.dedupe["a"] == {"item": first["id"]}
+
+
+@pytest.mark.parametrize("entry", ["null", "{", "[" * 200_000])
+def test_no_second_item_is_made_while_the_open_one_may_be_unreadable(tmp_path, entry):
+    desk = mk_desk(tmp_path)
+    first = _raise(desk, "a")
+    path = tmp_path / "items" / f"{first['id']}.json"
+    whole = path.read_text()
+    path.write_text(whole[: len(whole) // 2])
+    (tmp_path / "dedupe" / "a.json").write_text(entry)
+    with pytest.raises(ValueError, match=first["id"]):
+        _raise(desk, "a")
+    assert _raise(desk, "b")["id"] != first["id"]  # another key goes on
+    path.write_text(whole)
+    assert _raise(desk, "a")["id"] == first["id"]
+
+
+def test_a_closed_item_is_not_the_open_one(tmp_path):
+    desk = mk_desk(tmp_path)
+    first = _raise(desk, "a")
+    respond(desk, _answer(first, "key-one-"), machine="m1", now=NOW)
+    (tmp_path / "dedupe" / "a.json").write_text("null")
+    second = _raise(desk, "a")
+    assert second["id"] != first["id"] and desk.dedupe["a"] == {"item": second["id"]}
+
+
+def test_an_answer_nested_too_deep_holds_no_other(tmp_path):
+    desk = mk_desk(tmp_path)
+    two = _raise(desk, "b")
+    deep = tmp_path / "responses" / "key-zero.json"
+    deep.write_text("[" * 200_000)
+    respond(desk, _answer(two, "key-two-"), machine="m1", now=NOW)
+    assert desk.items[two["id"]]["state"] == "completed"

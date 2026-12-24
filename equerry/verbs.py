@@ -125,7 +125,7 @@ def _open_item(desk: Desk, fields: Mapping[str, Any]):
             named = _open_item_of(desk, key)
     except KeyError:
         named = None
-    except ValueError:
+    except (ValueError, RecursionError):
         named = _open_item_of(desk, key)
     item_id = fields.get("id") or named
     if not item_id:
@@ -147,15 +147,23 @@ def _open_item(desk: Desk, fields: Mapping[str, Any]):
 
 def _open_item_of(desk: Desk, key: str) -> str | None:
     """The id of the open item with the ``dedupe_key`` ``key``, looked for in every item that can be read;
-    the index names it again. Under the writer's lock."""
+    the index names it again. ``ValueError`` when there is none and an item cannot be read: it may be that one.
+    Under the writer's lock."""
+    unread = None
     for item_id in desk.items:
         try:
             item, _ = _stored_item(desk, item_id)
-        except (KeyError, ValueError, OSError):
+        except KeyError:
+            continue
+        except (ValueError, OSError):
+            unread = unread or item_id
             continue
         if item.get("dedupe_key") == key and item.get("state") not in TERMINAL:
             desk.dedupe[key] = {"item": item_id}
             return item_id
+    if unread is not None:
+        raise ValueError(f"the index entry of {key!r} is damaged and the item {unread!r} cannot be read, so it may be the "
+                         "open one: mend or remove that item's file")
     return None
 
 
@@ -799,7 +807,7 @@ def _pending(desk: Desk, log: EventLog, now: str, *, grace_s: float = UNREADABLE
             continue
         try:
             inv = desk.responses[key]
-        except (KeyError, ValueError):
+        except (KeyError, ValueError, RecursionError):
             inv = None
         except OSError:
             unread.append(key)

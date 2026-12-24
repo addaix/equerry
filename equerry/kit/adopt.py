@@ -26,13 +26,13 @@ import tempfile
 from pathlib import Path
 
 from . import regions, state as st
-from .hashing import text_hash, tree_hash
+from .hashing import sha256_bytes, text_hash, tree_hash
 from .place import (BOOTSTRAP_ID, bootstrap_entry, drop_unshipped, hook_entries, import_path, is_ours, live_path, move_to_trash,
                     place_release, switch_generation)
 from .release import (BOOTSTRAP_REL, RELEASE_FILE, UNREADABLE, _kit_root, build_release, component, load_release,
                       target_prefix)
 from .update import (DEFAULT_REF, DEFAULT_URL, Outcome, copy_component, copy_pending, fetch_source, install_bootstrap,
-                     write_release_file)
+                     settle, write_release_file)
 from .verify import VerificationError, check_release
 
 PENDING = "pending"
@@ -164,7 +164,10 @@ def run_adopt(*, home: str | Path | None = None, source: str | Path | None = Non
 
     The repository, channel and way to write the block it was given (``url``, ``ref``, ``block_mode``; default:
     the saved ones, which an uninstall keeps) are saved, so later updates follow them."""
-    saved = st.load_state(st.layout(home))
+    lay = st.layout(home)
+    if st.lost_state(lay) and (rebuilt := _rebuild_state(lay)):
+        return rebuilt
+    saved = st.load_state(lay, may_lack=True)
     url, ref = url or saved["source_url"] or DEFAULT_URL, ref or saved["channel"] or DEFAULT_REF
     block_mode = block_mode or saved["block_mode"]
     outcome = _adopt_release(home=home, source=source, url=url, ref=ref, block_mode=block_mode, allowed_signers=allowed_signers)
@@ -176,7 +179,7 @@ def run_adopt(*, home: str | Path | None = None, source: str | Path | None = Non
 def _adopt_release(*, home, source, url: str, ref: str, block_mode: str, allowed_signers) -> Outcome:
     """The adoption itself (see :func:`run_adopt`)."""
     lay = st.layout(home)
-    state = st.load_state(lay)
+    state = st.load_state(lay, may_lack=True)
     if st.link_generation(lay.current) is not None and state["accepted"] is not None and not state["uninstalled"]:
         hint = " (uninstalled by an earlier version? run `uninstall` once more, then `adopt`)" if state["paused"] else ""
         return Outcome("up-to-date", "already adopted" + hint)
@@ -191,6 +194,46 @@ def _adopt_release(*, home, source, url: str, ref: str, block_mode: str, allowed
         if state["uninstalled"]:
             _retire(lay)
         return _adopt(lay, src, release, caps, block_mode=block_mode, allowed_signers=allowed_signers)
+
+
+def _rebuild_state(lay: st.Layout) -> Outcome | None:
+    """Write the state of an install that lost it, from what is there: the live generation stays live, what the kit
+    wrote into the home is known by its hashes, anything else is held, and updates are paused, as they may have
+    been. ``None`` where the bootstrap's entry is gone (an uninstall): the state says so, and adopt goes on."""
+    entry = bootstrap_entry(lay)
+    if not _found_entries(lay, {"entries": [[entry]]}):
+        st.edit_state(lay, lambda s: s.update(paused=True, uninstalled=True), may_lack=True)
+        return None
+    try:
+        live = st.link_generation(lay.current)
+        release = load_release(lay.current)
+        accepted = {**release["capabilities"], "bootstrap_sha256": sha256_bytes(lay.bootstrap.read_bytes())}
+    except (VerificationError, *UNREADABLE) as exc:
+        return Outcome("error", f"the live generation cannot be read ({type(exc).__name__}); nothing was changed")
+    left = _left_by(lay, st.default_state(), [live])
+    regions_state, entries = {BOOTSTRAP_ID: regions.entries_hash([entry])}, {}
+    mode = st.default_state()["block_mode"]
+    for comp in component(release, "instruction"):
+        found = regions.find_region(_read_claude_md(lay) or "", comp["placement"]["region"])
+        if found and text_hash(found.text) in left["blocks"]:
+            regions_state[comp["id"]] = text_hash(found.text)
+            template = (lay.current / comp["placement"]["target"]).read_text(encoding="utf-8")
+            mode = next((m for m in regions.BLOCK_MODES if text_hash(found.text) == text_hash(regions.render_block(
+                template, comp["placement"]["region"], mode=m, import_path=import_path(lay, comp)))), mode)
+    if written := _found_entries(lay, left):
+        for comp in component(release, "settings"):
+            regions_state[comp["id"]], entries[comp["id"]] = regions.entries_hash(written), written
+    good = st.link_generation(lay.last_good)
+
+    def change(state):
+        state.update(paused=True, accepted=accepted, regions=regions_state, entries=entries, block_mode=mode,
+                     kit_code_verified=[live if good is None else good],
+                     release={"version": release["version"], "commit": release["commit"]})
+    st.edit_state(lay, change, may_lack=True)
+    st.log(lay, "state-rebuilt", generation=live, release=release["version"])
+    settle(lay)
+    return Outcome("applied", f"wrote the state again from generation {live}, which stays live. Updates are paused until "
+                              "`equerry kit resume`; what was declined, and a channel of your own, have to be set again", live)
 
 
 def _retire(lay: st.Layout) -> None:
@@ -210,7 +253,7 @@ def _retire(lay: st.Layout) -> None:
 
 def _remember(lay: st.Layout, numbers: list[int]) -> dict:
     """Save what the kit wrote from the generations ``numbers`` as ``state["left"]``, until an adopt is finished."""
-    return st.edit_state(lay, lambda s: s.update(left=_left_by(lay, s, numbers)))["left"]
+    return st.edit_state(lay, lambda s: s.update(left=_left_by(lay, s, numbers)), may_lack=True)["left"]
 
 
 def _is_of(gen: Path, release: dict) -> bool:
@@ -303,7 +346,7 @@ def _keep_edits(lay: st.Layout, gen: Path) -> None:
 
 def _adopt(lay: st.Layout, src: Path, release: dict, caps: dict, *, block_mode: str, allowed_signers) -> Outcome:
     gen0 = lay.generation(0)
-    left = _left(st.load_state(lay))
+    left = _left(st.load_state(lay, may_lack=True))
     if gen0.is_dir() and not _is_of(gen0, release):  # an adopt of another release was interrupted
         left = _remember(lay, [0])
         _keep_edits(lay, gen0)
@@ -380,7 +423,7 @@ def _finish(lay, src, release, caps, statuses, held, allowed_signers, block_mode
                 if pending.exists():
                     entry["pending"] = st.home_relative(lay, pending)
             state["held"].append(entry)
-    st.edit_state(lay, change)
+    st.edit_state(lay, change, may_lack=True)
     adopted = sorted(i for i, (s, _) in statuses.items() if s == "placed")
     st.log(lay, "adopted", release=release["version"], placed=adopted, held=sorted(held))
     return Outcome("applied", f"adopted {len(adopted)} item(s); held: {', '.join(sorted(held)) or 'none'}", 0)

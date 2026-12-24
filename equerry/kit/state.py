@@ -10,7 +10,7 @@ whole kit at a temporary folder. Layout under ``home``::
         sources/<source>/current, last-good   links to generations
         state.json                            what is true of this machine
         ledger.jsonl                          one line per action; home-relative paths only; the last
-                                              LEDGER_ENTRIES lines of the last LEDGER_DAYS days
+                                              LEDGER_ENTRIES lines, of about the last LEDGER_DAYS days
         trash/                                what pruning and accepting move aside; never deleted
 
 The ledger never holds file contents or excerpts of a person's edits.
@@ -28,6 +28,7 @@ from datetime import datetime
 from pathlib import Path
 
 from ._atomic import atomic_write, file_lock
+from .data.bootstrap import read_state
 
 SOURCE = "equerry"
 CLAUDE_REL = ".claude"
@@ -146,38 +147,24 @@ def default_state() -> dict:
 
 
 class DamagedState(Exception):
-    """``state.json`` cannot be read as the kit's state; the message names the file and what to do."""
+    """``state.json`` cannot be read as the kit's state, or an install lacks it; the message says what to do."""
 
     def __init__(self, lay: Layout, what: str):
-        super().__init__(f"{home_relative(lay, lay.state_file)} is damaged ({what}), so updates are paused. Put a good copy back, "
-                         "or move the file away and run `equerry kit adopt`.")
+        super().__init__(f"~/{home_relative(lay, lay.state_file)}: {what}, so updates are paused. Put a good copy back, or move "
+                         "the file away and run `equerry kit adopt`: it keeps what is live.")
 
 
-def _saved_state(lay: Layout) -> dict | None:
-    """What ``state.json`` holds, ``None`` when there is no such file. One that is not the kit's state (cut
-    short, not an object, a list or a flag of another type) raises :class:`DamagedState`."""
-    try:
-        saved = json.loads(lay.state_file.read_bytes())
-    except FileNotFoundError:
-        return None
-    except (ValueError, RecursionError):
-        what = "it is not JSON"
-    except OSError:
-        what = "it cannot be read"
-    else:
-        if not isinstance(saved, dict):
-            what = "it is not an object"
-        else:
-            wrong = [k for k, v in default_state().items() if isinstance(v, (bool, list, dict)) and not isinstance(saved.get(k, v), type(v))]
-            if not wrong:
-                return saved
-            what = f"`{wrong[0]}` is of another type"
-    raise DamagedState(lay, what)
+def lost_state(lay: Layout) -> bool:
+    """Whether an install is there (a live generation, the bootstrap) without its ``state.json``."""
+    return lay.current.is_symlink() and lay.bootstrap.exists() and not os.path.lexists(lay.state_file)
 
 
-def load_state(lay: Layout) -> dict:
-    """Read ``state.json`` (the defaults when it does not exist); a damaged one raises :class:`DamagedState`."""
-    saved = _saved_state(lay)
+def load_state(lay: Layout, *, may_lack: bool = False) -> dict:
+    """Read ``state.json``, the defaults when nothing is installed yet. A damaged one, or none where something is
+    installed (unless ``may_lack``: adopt writes it), raises :class:`DamagedState`."""
+    saved, problem = read_state(lay.state_file)
+    if problem or (lost_state(lay) and not may_lack):
+        raise DamagedState(lay, problem or "it is missing")
     if saved is None:
         return default_state()
     state = {**default_state(), **saved}
@@ -198,11 +185,12 @@ def save_state(lay: Layout, state: dict) -> None:
     atomic_write(lay.state_file, (json.dumps(state, indent=2, sort_keys=True) + "\n").encode())
 
 
-def edit_state(lay: Layout, change) -> dict:
-    """Apply ``change(state)`` (mutating) under the kit's lock and save; returns the new state."""
+def edit_state(lay: Layout, change, *, may_lack: bool = False) -> dict:
+    """Apply ``change(state)`` (mutating) under the kit's lock and save; returns the new state (``may_lack``: see
+    :func:`load_state`)."""
     lay.data_dir.mkdir(parents=True, exist_ok=True)
     with file_lock(lay.lock_file):
-        state = load_state(lay)
+        state = load_state(lay, may_lack=may_lack)
         change(state)
         save_state(lay, state)
     return state

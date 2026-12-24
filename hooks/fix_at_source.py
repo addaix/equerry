@@ -766,8 +766,8 @@ def _log_file(settings):
 
 def _append_line(path, line):
     """Append ``line`` to ``path``, on a line of its own when the last one was cut short."""
-    with open(path, "ab+") as f:
-        if f.seek(0, os.SEEK_END):
+    with open(path, "ab+" if os.path.isfile(path) else "ab") as f:  # a pipe cannot be read back
+        if f.seekable() and f.readable() and f.seek(0, os.SEEK_END):
             f.seek(-1, os.SEEK_END)
             line = line if f.read(1) == b"\n" else "\n" + line
         f.write((line + "\n").encode("utf-8"))

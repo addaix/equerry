@@ -92,7 +92,7 @@ def main(argv=None) -> int:
     try:
         return _run(args)
     except st.DamagedState as damaged:
-        print(f"error: {damaged}")
+        print(f"error: {damaged}", file=sys.stderr)
         return 1
 
 

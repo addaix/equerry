@@ -33,11 +33,8 @@ TIMEOUT_RC = -1
 PYTHON = "python3"
 KIT_CODE = "kit_code"
 NOTICE_LIMIT = 400
-#: What the updater relies on in the state, by type; a state that has another there is damaged.
-STATE_TYPES = {"paused": bool, "uninstalled": bool, "kit_code_verified": list, "accepted_widenings": list, "held": list,
-               "declined": list, "regions": dict, "entries": dict}
-DAMAGED = ("equerry kit: ~/%s/state.json is damaged, so updates are paused. Put a good copy back, or move the file "
-           "away and run `equerry kit adopt`." % DATA_REL)
+DAMAGED = ("equerry kit: ~/%s/state.json is missing or damaged, so updates are paused. Put a good copy back, or move "
+           "the file away and run `equerry kit adopt`: it keeps what is live." % DATA_REL)
 RUN_UPDATER = ("import sys; sys.path.insert(0, sys.argv[1]); "
                "from equerry_kit.cli import main; sys.exit(main(sys.argv[2:]))")
 
@@ -61,17 +58,65 @@ def _ledger(paths, action, **detail):
         handle.write(text.encode("utf-8"))
 
 
-def _state(paths):
-    """The kit's state, ``{}`` when there is none yet, ``None`` when its file is damaged."""
+def _is_text(value):
+    return isinstance(value, str)
+
+
+def _is_text_or_none(value):
+    return value is None or isinstance(value, str)
+
+
+def _is_object_or_none(value):
+    return value is None or isinstance(value, dict)
+
+
+def _list_of(ok):
+    return lambda value: isinstance(value, list) and all(map(ok, value))
+
+
+def _object_of(ok):
+    return lambda value: isinstance(value, dict) and all(map(ok, value.values()))
+
+
+#: What the updater relies on in the state, by key (``schema`` reads as the first when it is none).
+STATE_RULES = {
+    "paused": lambda v: isinstance(v, bool), "uninstalled": lambda v: isinstance(v, bool),
+    "kit_code_verified": _list_of(lambda v: type(v) is int), "accepted_widenings": _list_of(_is_text),
+    "held": _list_of(lambda v: isinstance(v, dict) and _is_text(v.get("item"))
+                     and _list_of(_is_text)(v.get("widened", []))),
+    "declined": _list_of(_is_text), "regions": _object_of(_is_text_or_none),
+    "entries": _object_of(_list_of(lambda v: isinstance(v, dict) and _is_text(v.get("event"))
+                                   and isinstance(v.get("hook"), dict) and _is_text(v["hook"].get("command")))),
+    "accepted": _is_object_or_none, "release": _is_object_or_none, "channel": _is_text_or_none,
+    "source_url": _is_text_or_none, "block_mode": _is_text, "signer": _is_text_or_none,
+}
+
+
+def read_state(path):
+    """``(state, problem)`` of the file ``path``: what it holds and ``""``, or ``None`` and what is wrong with it
+    in a few words. ``(None, "")`` when there is no such file. The one reading of the state there is."""
     try:
-        state = json.loads(paths["state"].read_bytes())
+        if not path.is_file():  # a folder, a pipe (which would wait for a writer), a link to nothing
+            return None, "it is not a file" if os.path.lexists(path) else ""
+        state = json.loads(path.read_bytes())
     except FileNotFoundError:
-        return {}
-    except (OSError, ValueError, RecursionError):
-        return None
-    if not isinstance(state, dict) or not all(isinstance(state.get(k, t()), t) for k, t in STATE_TYPES.items()):
-        return None
-    return state
+        return None, ""
+    except (ValueError, RecursionError):
+        return None, "it is not JSON"
+    except OSError:
+        return None, "it cannot be read"
+    if not isinstance(state, dict):
+        return None, "it is not an object"
+    for key, ok in STATE_RULES.items():
+        if key in state and not ok(state[key]):
+            return None, "`%s` does not hold what it should" % key
+    return state, ""
+
+
+def _state(paths):
+    """The kit's state; ``None`` when its file is damaged, or missing from an install; ``{}`` when nothing is installed."""
+    state, problem = read_state(paths["state"])
+    return {} if state is None and not problem and not paths["current"].is_symlink() else state
 
 
 @contextlib.contextmanager
@@ -185,16 +230,17 @@ def spawn_detached(home):
                      start_new_session=True)
 
 
-def _show_notice(paths, first=""):
-    """Show ``first`` and a pending notice to the person only: SessionStart JSON with a ``systemMessage``
-    and nothing that reaches the model's context."""
-    text, pending = first, paths["notice"].is_file()
-    if pending:
-        text += "\n" + "".join(c if " " <= c <= "~" or c == "\n" else "?"
-                               for c in paths["notice"].read_text(encoding="utf-8", errors="replace"))
-    if text or pending:
-        print(json.dumps({"systemMessage": text.strip()[:NOTICE_LIMIT]}))
-    if pending:
+def _say(text):
+    """Show ``text`` to the person only: SessionStart JSON with a ``systemMessage`` and nothing that reaches
+    the model's context."""
+    print(json.dumps({"systemMessage": text.strip()[:NOTICE_LIMIT]}))
+
+
+def _show_notice(paths):
+    """Show a pending notice, once."""
+    if paths["notice"].is_file():
+        text = paths["notice"].read_text(encoding="utf-8", errors="replace")
+        _say("".join(c if " " <= c <= "~" or c == "\n" else "?" for c in text))
         os.replace(paths["notice"], paths["shown"])
 
 
@@ -214,7 +260,7 @@ def _claim_run(paths, now):
         handle.seek(0)
         raw = handle.read().strip()
         try:
-            if raw and now() - float(raw) < ONE_DAY_S:
+            if raw and 0 <= now() - float(raw) < ONE_DAY_S:  # not one that a wrong clock left ahead
                 return False
         except ValueError:
             pass
@@ -237,10 +283,12 @@ def main(argv=None, *, home=None, spawn=spawn_detached, now=time.time, python=PY
     if not paths["current"].is_symlink():
         return 0
     state = _state(paths)
-    if state is None:  # read as paused; said once a day
-        _show_notice(paths, DAMAGED if _claim_run(paths, now) else "")
+    if state is None and _claim_run(paths, now):  # read as paused; said once a day, and a notice waits its turn
+        _say(DAMAGED)
         return 0
     _show_notice(paths)
+    if state is None:
+        return 0
     if state.get("paused") or not _claim_run(paths, now):
         return 0
     spawn(home)
