@@ -1,5 +1,6 @@
 """Answers the desk could not take: an item file that does not read, a narrowed answer list, ``later`` until it changes."""
 
+import json
 import os
 import time
 from datetime import datetime, timezone
@@ -39,7 +40,11 @@ def _refusals(desk):
 
 # --- an item file that does not read ------------------------------------------------------------
 
-BROKEN = {"cut short": b'{"id": "itm', "not text": b"\xff\xfe\x00", "not an object": b"[1, 2]", "null": b"null", "no state": b"{}"}
+BROKEN = {"cut short": b'{"id": "itm', "not text": b"\xff\xfe\x00", "not an object": b"[1, 2]", "null": b"null", "too deep": b"[" * 200_000,
+          **{name: json.dumps({"id": "itm-x", "state": "input-required", "revision": 1, **bad}).encode() for name, bad in {
+              "no id": {"id": None}, "state of another type": {"state": ["input-required"]}, "no revision": {"revision": None},
+              "last_response of another type": {"last_response": "accept"}, "no answers": {"allowed_responses": None},
+              "expectation of another type": {"expectation": "soon"}}.items()}}
 
 
 def _break(desk, item, content, *, age=0):
@@ -73,6 +78,34 @@ def test_its_answer_waits_and_applies_once_the_file_reads_again(desk, content):
     assert get_item(desk, item["id"])["state"] == "completed"
 
 
+def test_an_item_file_that_cannot_be_opened_waits_too(desk):
+    item = _raise(desk)
+    path = desk.items.rootdir / file_name(item["id"])
+    path.rename(desk.rootdir / "away")
+    path.mkdir()  # reading it is an OSError
+    out = respond(desk, _answer(item), machine="m1", now=NOW)
+    assert (out["waiting"], out["events"]) == (True, [])
+
+
+def test_the_answers_to_one_item_stay_in_order_when_its_file_reads_again_meanwhile(desk, monkeypatch):
+    item = _raise(desk)
+    for day in ("08", "20"):
+        record(desk, _answer(item, "later", until=f"2026-12-{day}T06:00:00Z", at=f"2026-12-07T06:00:{day}Z"), machine="m1")
+    real, reads = type(desk.items).get_versioned, []
+
+    def once(self, key):
+        reads.append(key)
+        if len(reads) == 1:
+            raise ValueError("cut short")
+        return real(self, key)
+    with monkeypatch.context() as patch:
+        patch.setattr(type(desk.items), "get_versioned", once)
+        out = apply(desk, machine="m1", now=NOW)
+    assert out["applied"] == [] and len(out["waiting"]) == 2
+    assert len(apply(desk, machine="m1", now=NOW)["applied"]) == 2
+    assert get_item(desk, item["id"])["remind_at"] == "2026-12-20T06:00:00Z"
+
+
 def test_an_answer_that_waits_says_so_each_time_and_adds_nothing_to_the_log(desk):
     """The answer is the principal's and the file may be mended by hand: it is never marked applied, nor refused."""
     item = _raise(desk)
@@ -86,11 +119,13 @@ def test_an_answer_that_waits_says_so_each_time_and_adds_nothing_to_the_log(desk
     assert respond(desk, _answer(_raise(desk, "other")), machine="m1", now=NOW)["waiting"] is False
 
 
-def test_an_expectation_on_an_item_that_does_not_read_waits_too(desk):
+@pytest.mark.parametrize("content", BROKEN.values(), ids=BROKEN)
+def test_an_expectation_on_an_item_that_does_not_read_waits_too(desk, content):
     bad, good = _raise(desk, "a"), _raise(desk, "b")
     expect = {"text": "It builds.", "check_at": "2026-12-08T06:00:00Z"}
+    respond(desk, _answer(bad), machine="m1", now=NOW)
     record(desk, _answer(bad, expect=expect), machine="m1")
-    _break(desk, bad, BROKEN["not an object"])
+    _break(desk, bad, content)
     respond(desk, _answer(good, expect=expect), machine="m1", now=NOW)
     assert get_item(desk, good["id"])["expectation"]["text"] == "It builds."
 

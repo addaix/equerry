@@ -685,11 +685,19 @@ def _response_events(inv: Mapping[str, Any], item_id: str, before: str, after: M
     return events
 
 
+#: What applying an answer reads of an item, and the types it must have; the first three are always there.
+_ITEM_SHAPE = {"id": str, "state": str, "revision": int, "last_response": dict, "allowed_responses": list, "expectation": dict}
+
+
 def _stored_item(desk: Desk, item_id: str) -> tuple[dict[str, Any], str]:
     """The item and its version; ``KeyError`` when there is none, ``ValueError`` or ``OSError`` when its file does
-    not read as an item (cut short by a sync, not an object, no state or revision)."""
-    item, version = desk.items.get_versioned(item_id)
-    if not isinstance(item, dict) or "state" not in item or "revision" not in item:
+    not read as an item (cut short by a sync, not an object, a field of :data:`_ITEM_SHAPE` of another type)."""
+    try:
+        item, version = desk.items.get_versioned(item_id)
+    except RecursionError:
+        raise ValueError(f"the item {item_id!r} is nested too deep") from None
+    if not isinstance(item, dict) or any(not isinstance(item.get(k), t) for k, t in _ITEM_SHAPE.items()
+                                         if k in item or k in ("id", "state", "revision")):
         raise ValueError(f"the item {item_id!r} is not an item")
     return item, version
 
@@ -794,7 +802,7 @@ def apply(desk: Desk, *, machine: str | None = None, now: str | None = None, gat
     edit is refused (``off_by_consent``), never applied unchecked.
 
     An answer whose item's file cannot be read (a sync still copying it, a damaged file)
-    waits for a later ``apply``, and the others go on.
+    waits for a later ``apply``, with every later answer to that item; the others go on.
 
     Returns ``{'applied': [keys], 'waiting': [keys], 'events': [...]}``.
     """
@@ -802,14 +810,15 @@ def apply(desk: Desk, *, machine: str | None = None, now: str | None = None, gat
     gate = _resolve_gate(desk, gate)
     now = now or utc_now()
     log = _log(desk, machine)
-    applied, waiting = [], []
+    applied, waiting, held = [], [], set()  # held: the items an answer waits for, so that theirs stay in order
     _warm_edits(desk, gate)
     with _writer(desk):
         pending, events = _pending(desk, log, now)
         for inv in pending:
-            done, mark = _apply_one(desk, inv, log, now, gate)
+            done, mark = ([], None) if inv["item"] in held else _apply_one(desk, inv, log, now, gate)
             if mark is None:
                 waiting.append(inv["idempotency_key"])
+                held.add(inv["item"])
                 continue
             events += done
             desk.applied.add(inv["idempotency_key"], {"at": now, **mark})
