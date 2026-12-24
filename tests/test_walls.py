@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import sys
+import unicodedata
 from pathlib import Path
 
 import pytest
@@ -84,6 +85,8 @@ def test_unrelated_work_is_not_touched(world):
         ("Bash", {"command": "gh repo view example/acme-portal && echo acme-port-2"}),
         ("Bash", {"command": f"cd {world.other} && git status"}),
         ("WebFetch", {"url": "https://example.org/acme-port", "prompt": "x"}),
+        ("Bash", {"command": "gh repo view example/acme-port.github.io"}),
+        ("Bash", {"command": 'git commit -m "it works; see ../notes"'}),
     ]:
         assert world(tool, args) is None, (tool, args)
 
@@ -97,6 +100,70 @@ def test_being_in_the_folder_does_not_open_it(world):
 def test_known_gap_a_search_from_above_is_not_seen(world):
     """Stated in docs/client-teams.md. If this starts to fail, correct the page."""
     assert world("Bash", {"command": f"rg plan {world.pp}"}) is None
+
+
+@pytest.mark.parametrize("command", [
+    "pushd .. && cat acme-port/PLAN.md", "cd -- .. && cat acme-port/PLAN.md", "cd -P .. ; cat acme-port/PLAN.md",
+    "git -C .. show HEAD:x acme-port/PLAN.md", "gh repo view acme-port", "gh repo clone acme-port x",
+    'bash -c "cat ../acme-port/PLAN.md"', "cat <<X\nit's\nX\ncat ../acme-port/PLAN.md"])
+def test_other_ways_to_say_the_same_folder(world, command):
+    assert world("Bash", {"command": command}), command
+
+
+def test_tools_that_are_neither_files_nor_shell(world):
+    for args in ({"path": f"{world.port}/PLAN.md"}, {"path": "PP/projects/acme-port/PLAN.md"},
+                 {"owner": "example", "repo": "acme-port"}, {"url": f"file://{world.port}/PLAN.md"}):
+        assert world("mcp__x__read", args), args
+    assert world("WebFetch", {"url": f"file://{world.port}/PLAN.md", "prompt": "x"})
+    assert world("mcp__x__send", {"text": "either/or, and/or", "owner": "example", "repo": "garden"}) is None
+
+
+def test_globs_are_read_from_their_own_folder(world):
+    above = str(world.pp / "projects")
+    assert world("Glob", {"path": above, "pattern": "acme-port/**"})
+    assert world("Grep", {"path": above, "glob": "acme-port/*.md", "pattern": "x"})
+    assert world("Glob", {"path": above, "pattern": "garden/**"}) is None
+
+
+def test_a_folder_with_a_space_or_an_accent(world):
+    wall = world.port / walls.WALL_FILE
+    doc = json.loads(wall.read_text())
+    for name in ("Acme Corp", unicodedata.normalize("NFD", "société")):
+        folder = world.home / name
+        folder.mkdir()
+        wall.write_text(json.dumps({**doc, "folders": [str(folder)]}))
+        typed = unicodedata.normalize("NFC", str(folder))
+        assert world("Bash", {"command": f'cat "{typed}/a.txt"'}) and world("Read", {"file_path": f"{typed}/a.txt"})
+
+
+def test_git_worktrees_are_inside_the_wall(world):
+    def git(*args):
+        subprocess.run(["git", "-C", str(world.port), "-c", "user.name=a", "-c", "user.email=a@example.org", *args],
+                       check=True, capture_output=True)
+    git("init", "-q")
+    git("commit", "-q", "--allow-empty", "-m", "x")
+    tree = world.home / "trees" / "one"
+    git("worktree", "add", "-q", str(tree))
+    assert world("Read", {"file_path": str(tree / "PLAN.md")})
+    assert world("Bash", {"command": "gh pr list -R example/acme-port"}, started_in=tree) is None
+
+
+@pytest.mark.parametrize("bad", [
+    {"repos": "example/acme-port"}, {"repos": [""]}, {"repos": ["acme-port"]}, {"folders": "/x"}, {"folders": ["/"]},
+    {"folders": ["~"]}, {"folders": [".."]}, {"folders": ["$PP/clients/acme"]}, {"names": [""]}])
+def test_a_malformed_wall_is_refused_whole_and_stops_nobody(world, bad):
+    wall = world.port / walls.WALL_FILE
+    wall.write_text(json.dumps({**json.loads(wall.read_text()), **bad}))
+    with pytest.raises(ValueError):
+        walls.load_wall(wall)
+    assert world("Bash", {"command": 'git status && git commit -m "fix a bug" | wc -l'}) is None
+
+
+def test_a_name_that_is_no_expression_keeps_the_wall_and_is_hidden(world):
+    wall = world.port / walls.WALL_FILE
+    wall.write_text(json.dumps({**json.loads(wall.read_text()), "names": ["C++ Corp"]}))
+    assert world("Read", {"file_path": str(world.port / "PLAN.md")})
+    assert walls.neutralise("for C++ Corp", walls.load([world.pp / "projects"])) == "for larkspur"
 
 
 def test_the_switch(world):
@@ -125,6 +192,35 @@ def test_install_registers_once_and_keeps_a_copy(tmp_path, monkeypatch, capsys):
     assert doc["model"] == "x" and len(doc["hooks"]["PreToolUse"]) == 2
     assert len(list(tmp_path.glob("settings.json.bak-walls-*"))) == 1
     assert "already registered" in capsys.readouterr().out
+
+
+def test_install_repairs_a_dead_registration_and_keeps_the_files_mode(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv(walls.CONFIG_ENV, str(tmp_path / "c.json"))
+    settings, empty = tmp_path / "settings.json", tmp_path / "empty.json"
+    dead = f"[ -f {tmp_path}/walls/wall.py ] && x"
+    settings.write_text(json.dumps({"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"command": dead}]}]}}))
+    settings.chmod(0o600)
+    empty.write_text("")
+    ask = ["--settings", str(empty), "--settings", str(settings)]
+    walls.main(["status", *ask])
+    assert "its file is gone" in capsys.readouterr().out
+    assert walls.main(["install", "--root", str(tmp_path), *ask]) == 1  # the empty file is said, and left
+    assert empty.read_text() == "" and dead not in settings.read_text()
+    assert "now points to this copy" in capsys.readouterr().out
+    for path in (settings, *tmp_path.glob("settings.json.bak-walls-*")):
+        assert path.stat().st_mode & 0o777 == 0o600
+
+
+def test_neutralise_keeps_the_text_around_an_address_and_short_words():
+    wall = walls.Wall("larkspur", ("/p/oak-house",), repos=("example/tiller",), names=("acme", "Jo Field", "ace"))
+    for before, after in [
+        ('<a href="https://x.org/acme" class="b">', '<a href="(link withheld: larkspur)" class="b">'),
+        ("|https://x.org/acme/1|next|", "|(link withheld: larkspur)|next|"),
+        ("Jo-Field, jo_field, JoField, Jo%20Field, Jo\nField", ", ".join(["larkspur"] * 5)),
+        ("a workplace interface, ACE", "a workplace interface, larkspur"),
+        ("~/p/tiller and oak-house", "~/p/larkspur and larkspur"),
+    ]:
+        assert walls.neutralise(before, [wall]) == after
 
 
 def test_neutralise_leaves_no_name_and_no_address():

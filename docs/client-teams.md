@@ -33,10 +33,11 @@ A page that covers many projects (a brief, a report) passes its text through `eq
 
 | | |
 |---|---|
-| **Stopped** | reading, writing, searching or listing a walled folder by its path, absolute, relative or through `~`, `$HOME`, `$PP`; working from inside it; naming a walled repository to `gh`, `git`, a fetch or an MCP tool |
-| **Not stopped** | a search that starts above the folder and does not name it (`rg x $PP`), a wildcard path, a path a script builds, content already copied elsewhere (search indexes, transcripts, old logs), a session that takes an allowed session's name, other programs, other machines, people |
+| **Stopped** | reading, writing, searching or listing a walled folder (or a git worktree of the project) by its path, absolute, relative or through `~`, `$HOME`, `$PP`; working from inside it; naming a walled repository to `gh`, `git`, a fetch or an MCP tool |
+| **Not stopped** | a search that starts above the folder and does not name it (`rg x $PP`), a wildcard path, a path a script builds, a second clone kept elsewhere, content already copied (search indexes, transcripts, old logs), a session that takes an allowed session's name, other programs, other machines, people |
+| **Refused without need** | a command run from the folder that holds the project and that says the project folder's bare name, even inside a commit message |
 | **Only an instruction** | using the code name in titles, ledgers and pages; not carrying client facts to expert repositories |
-| **When it breaks** | the call goes through and a line is written to stderr: a bug here would otherwise stop every session on the machine |
+| **When it breaks** | the call goes through and a line is written to stderr: a bug here would otherwise stop every session on the machine. A wall file that is malformed opens that wall: `client check` and `walls status` say so |
 
 Register it once per machine (`wall.py install --root ...`; it changes the principal's Claude settings, so the principal runs it). Switch: `python -m equerry walls off | on | status`.
 
@@ -46,4 +47,4 @@ The Stop hook reliably *asks*, once per message. Whether something was worth fil
 
 ## Keeping the page true
 
-`python -m equerry client check <folder>` reports links of `TEAM.md` that no longer resolve, repositories of the experts' organisation the page does not mention, followed pages that are missing, broken links to the leads, and a card and a wall that disagree. For each `shared` repository it also reads every file, file name and commit message, and says where something crossed over (never what).
+`python -m equerry client check <folder>` reports links of `TEAM.md` that no longer resolve, repositories of the experts' organisation the page does not mention, followed pages that are missing, broken links to the leads, and a card and a wall that disagree. For each `shared` repository it also reads every file, file name and commit message, history included, and says where something crossed over (never what). It knows the words listed in the card; an idea retold in other words needs a reader.

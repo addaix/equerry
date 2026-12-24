@@ -13,8 +13,8 @@ repeats that list. Two readers use it:
   before it is written, and the names come out as the code name.
 
 What the guard cannot see, on purpose stated here and in ``docs/client-teams.md``: a search that
-starts *above* a walled folder and does not name it, a path a script builds for itself, a session
-that takes an allowed session's name, and anything that is not Claude Code. It stops accidents
+starts *above* a walled folder and does not name it, a path a script builds for itself, a second clone,
+a session that takes an allowed session's name, and anything that is not Claude Code. It stops accidents
 and curiosity, not a program that sets out to get in. A guard that fails lets the call through (a
 bug here would otherwise stop every session on the machine) and says so on stderr.
 
@@ -43,10 +43,14 @@ import json
 import os
 import re
 import shlex
+import shutil
 import sys
+import tempfile
 import time
+import unicodedata
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from glob import escape as glob_escape
 from glob import glob
 from pathlib import Path
 
@@ -63,9 +67,14 @@ FILE_TOOLS = ("Read", "Edit", "MultiEdit", "Write", "NotebookEdit", "Grep", "Glo
 SHELL_TOOLS = ("Bash", "Monitor", "PowerShell")
 MATCHER = "|".join((*FILE_TOOLS, *SHELL_TOOLS, "WebFetch", "mcp__.*"))
 HOOK_TIMEOUT_S = 10
+#: Above this many words (a heredoc) a repeated word is looked at once.
+MANY_WORDS = 2000
 _SPLIT = re.compile(r"[\s;&|<>()`\"',=]+")
 _LINK = re.compile(r"\[([^\]\n]*)\]\(([^)\s]*)[^)\n]*\)")
-_URL = re.compile(r"https?://[^\s)>\]]+")
+_URL = re.compile(r"https?://[^\s)>\]\"'<|`]+")
+_REPO = re.compile(r"[\w.-]+/[\w.-]+")
+#: A name this short is replaced only where it stands alone.
+SHORT_NAME = 4
 
 
 @dataclass(frozen=True)
@@ -86,20 +95,53 @@ def _real(path: str, base: str = "") -> str:
     return os.path.realpath(os.path.join(base, os.path.expanduser(path)))
 
 
-def load_wall(path: str | Path) -> Wall:
-    """The wall in one file. Its project's own folder is always covered; other folders are
-    relative to it, or start with ``~``."""
-    path = Path(path)
-    doc = json.loads(path.read_text(encoding="utf-8"))
-    if doc.get("schema") != SCHEMA or not doc.get("code"):
-        raise ValueError(f"not a wall (schema {SCHEMA}, with a code)")
-    root = str(path.resolve().parents[1])
-    folders = dict.fromkeys([root, *(_real(f, root) for f in doc.get("folders") or [])])
-    names = tuple(doc.get("names") or ())
-    for name in names:
+def _strings(doc: Mapping, key: str) -> list[str]:
+    value = doc.get(key) or []
+    if not isinstance(value, list) or not all(isinstance(v, str) and v.strip() for v in value):
+        raise ValueError(f"{key} must be a list of non-empty texts")
+    return value
+
+
+def _pattern(name: str) -> str:
+    """``name`` when it is a regular expression, else the text itself, so that a name like
+    ``C++ Corp`` is still hidden and never takes the wall down with it."""
+    try:
         re.compile(name)
-    return Wall(str(doc["code"]), tuple(folders), tuple(doc.get("repos") or ()),
-                tuple(doc.get("sessions") or ()), names)
+    except re.error:
+        return re.escape(name)
+    return name
+
+
+def _worktrees(root: str) -> list[str]:
+    """The git worktrees of the project, which are copies of it elsewhere."""
+    found = []
+    for path in glob(os.path.join(glob_escape(root), ".git", "worktrees", "*", "gitdir")):
+        try:
+            found.append(os.path.dirname(Path(path).read_text(encoding="utf-8").strip()))
+        except OSError:
+            continue
+    return [_real(f) for f in found if os.path.isabs(f)]
+
+
+def load_wall(path: str | Path) -> Wall:
+    """The wall in one file. Its project's own folder and git worktrees are always covered;
+    other folders are relative to it, or start with ``~``."""
+    path = Path(path).absolute()
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(doc, dict) or doc.get("schema") != SCHEMA or not doc.get("code"):
+        raise ValueError(f"not a wall (schema {SCHEMA}, with a code)")
+    root = _real(str(path.parents[1]))
+    folders = [root]
+    for named in _strings(doc, "folders"):
+        folder = _real(named, root)
+        if "$" in named or _inside(_real("~"), folder) or (folder != root and _inside(root, folder)):
+            raise ValueError("a walled folder may not hold a variable, the home folder or the project itself")
+        folders.append(folder)
+    repos = _strings(doc, "repos")
+    if not all(_REPO.fullmatch(r) for r in repos):
+        raise ValueError("repos are written owner/name")
+    return Wall(str(doc["code"]), tuple(dict.fromkeys([*folders, *_worktrees(root)])), tuple(repos),
+                tuple(_strings(doc, "sessions")), tuple(map(_pattern, _strings(doc, "names"))))
 
 
 def load(roots: Iterable[str | Path], *, strict: bool = False) -> list[Wall]:
@@ -110,10 +152,10 @@ def load(roots: Iterable[str | Path], *, strict: bool = False) -> list[Wall]:
     """
     walls = []
     for root in roots:
-        for path in sorted(glob(os.path.join(os.path.expanduser(str(root)), "*", WALL_FILE))):
+        for path in sorted(glob(os.path.join(glob_escape(os.path.expanduser(str(root))), "*", WALL_FILE))):
             try:
                 walls.append(load_wall(path))
-            except (OSError, ValueError, re.error) as exc:
+            except (OSError, ValueError) as exc:
                 if strict:
                     raise
                 print(f"walls: a wall file could not be read ({type(exc).__name__})", file=sys.stderr)
@@ -150,7 +192,8 @@ def session_name(session_id: str, *, homes: str = HOMES_GLOB) -> str:
 
 
 def _inside(path: str, folder: str) -> bool:
-    path, folder = path.casefold(), folder.casefold()  # macOS ignores case in file names
+    # macOS ignores case in file names, and may store an accent apart from its letter
+    path, folder = (unicodedata.normalize("NFC", p).casefold() for p in (path, folder))
     return path == folder or path.startswith(folder.rstrip(os.sep) + os.sep)
 
 
@@ -160,31 +203,59 @@ def _expand(token: str, variables: Mapping[str, str]) -> str:
     return token
 
 
-def _paths(call: Mapping, variables: Mapping[str, str]) -> list[str]:
+def _words(command: str) -> Iterable[list[str]]:
+    """The command cut two ways: as a shell reads it (a quoted path with a space is one word),
+    and at every separator, which also sees into ``bash -c "..."`` and ``--file=...``."""
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    try:
+        yield list(lexer)
+    except ValueError:  # an unbalanced quote, as in many heredocs
+        pass
+    yield [w for w in _SPLIT.split(command) if w]
+
+
+def _walk(words: Sequence[str], cwd: str, variables: Mapping[str, str]) -> Iterable[str]:
+    """Every path the words of a command could name, following ``cd`` and ``-C``."""
+    if words[:1] not in (["cd"], ["pushd"]):
+        yield _real(cwd)
+    moving = pointing = False
+    beside: list[str] = []  # folders given with -C, from which later words may start
+    for word in dict.fromkeys(words) if len(words) > MANY_WORDS else words:
+        word = _expand(word, variables)
+        if word in ("cd", "pushd"):
+            moving = True
+        elif word == "-C":
+            pointing = True
+        elif word.startswith("-"):
+            continue
+        elif moving:
+            cwd, moving = _real(word, cwd), False
+            yield cwd
+        else:
+            found = [_real(word, base) for base in (cwd, *beside)]
+            yield from found
+            if pointing:
+                beside, pointing = [*beside, *found], False
+
+
+def _paths(call: Mapping, variables: Mapping[str, str]) -> set[str]:
     """Every path a call names, made absolute."""
     tool, args = str(call.get("tool_name") or ""), call.get("tool_input") or {}
     cwd = str(call.get("cwd") or os.getcwd())
     if tool in FILE_TOOLS:
-        named = [str(args[key]) for key in PATH_KEYS if args.get(key)]
+        named = [_real(_expand(str(args[key]), variables), cwd) for key in PATH_KEYS if args.get(key)]
         if tool in ("Grep", "Glob"):
-            named = named or ["."]
-            named += [str(args["pattern"])] if tool == "Glob" and args.get("pattern") else []
-        return [_real(_expand(n, variables), cwd) for n in named]
+            named = named or [_real(cwd)]
+            within = args.get("pattern") if tool == "Glob" else args.get("glob")
+            named += [_real(_expand(str(within), variables), named[0])] if within else []
+        return set(named)
     if tool in SHELL_TOOLS:
-        tokens = [t for t in _SPLIT.split(str(args.get("command") or "")) if t]
-        paths, moving = [], False
-        if tokens[:1] != ["cd"]:
-            paths.append(_real(cwd))
-        for token in (_expand(t, variables) for t in tokens):
-            if token == "cd":
-                moving = True
-            elif moving:
-                cwd, moving = _real(token, cwd), False
-                paths.append(cwd)
-            elif not token.startswith("-"):
-                paths.append(_real(token, cwd))
-        return paths
-    return []
+        return {path for words in _words(str(args.get("command") or "")) for path in _walk(words, cwd, variables)}
+    named = [re.sub(r"^file://", "", t) for t in _texts(args) if "/" in t and "\n" not in t]
+    named = [re.sub(r"^PP/", "$PP/", n) for n in named if "://" not in n]  # a connector's way to write $PP
+    return {_real(_expand(n, variables), cwd) for n in named}
 
 
 def _texts(value: object) -> Iterable[str]:
@@ -198,8 +269,24 @@ def _texts(value: object) -> Iterable[str]:
             yield from _texts(item)
 
 
+def _pairs(value: object) -> Iterable[str]:
+    """``owner/name`` for each mapping that gives the two apart, as GitHub tools do."""
+    if isinstance(value, Mapping):
+        if value.get("owner") and value.get("repo"):
+            yield f"{value['owner']}/{value['repo']}"
+        for item in value.values():
+            yield from _pairs(item)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            yield from _pairs(item)
+
+
 def _names_repo(text: str, repo: str) -> bool:
-    return re.search(r"(?<![\w.-])%s(?![\w-])" % re.escape(repo), text, re.IGNORECASE) is not None
+    """Whether ``text`` names the repository, in full or as ``gh repo <verb> <name>``."""
+    end = r"(?![\w-]|\.(?!git\b)\w)"
+    name = re.escape(repo.split("/")[1])
+    return re.search(r"(?<![\w.-])%s%s|\bgh\s+repo\s+\w+\s+(?:-\S+\s+)*%s(?!/)%s" % (re.escape(repo), end, name, end),
+                     text, re.IGNORECASE) is not None
 
 
 def refusal(call: Mapping, walls: Sequence[Wall], *, started_in: str, session: str = "",
@@ -216,7 +303,7 @@ def refusal(call: Mapping, walls: Sequence[Wall], *, started_in: str, session: s
         return None
     paths = _paths(call, {"HOME": os.path.expanduser("~"), **(variables or {})})
     tool = str(call.get("tool_name") or "")
-    texts = [] if tool in FILE_TOOLS else list(_texts(call.get("tool_input") or {}))
+    texts = [] if tool in FILE_TOOLS else [t for f in (_texts, _pairs) for t in f(call.get("tool_input") or {})]
     for wall in shut:
         if any(_inside(p, f) for p in paths for f in wall.folders) or any(
                 _names_repo(t, r) for t in texts for r in wall.repos):
@@ -254,17 +341,34 @@ def hook(stdin=None) -> int:
 # ------------------------------------------------------------------ the neutraliser
 
 
+def _hidden(wall: Wall) -> re.Pattern | None:
+    """One expression for everything of a wall that must not be read in a shared page."""
+    def loose(name: str) -> str:
+        name = unicodedata.normalize("NFC", name)
+        if re.fullmatch(r"\w{1,%d}" % SHORT_NAME, name):
+            return r"\b%s\b" % name
+        if re.fullmatch(r"[\w ]+", name):  # words: Jo Field, Jo-Field, jo_field, JoField
+            return r"(?:[\s_-]|%20)*".join(name.split())
+        return f"{name}|{re.escape(name)}"  # as an expression, and as written: C++ Corp is both
+
+    own = [*(r.split("/")[1] for r in wall.repos), *(os.path.basename(f) for f in wall.folders[:1])]
+    parts = [*(re.escape(r) for r in wall.repos), *(loose(n) for n in wall.names if n),
+             *(r"\b%s\b" % re.escape(o) for o in own if len(o) > SHORT_NAME)]
+    return re.compile("|".join(f"(?:{p})" for p in parts), re.IGNORECASE) if parts else None
+
+
 def neutralise(text: str, walls: Sequence[Wall]) -> str:
-    """``text`` with each wall's names replaced by its code name.
+    """``text`` with each wall's names, repositories and folder name replaced by its code name.
 
     A link whose address holds a name keeps its words and loses its address (a rewritten
-    address would lead nowhere); a bare address that holds one is withheld.
+    address would lead nowhere); a bare address that holds one is withheld. A name written in
+    another way (without its accents, abbreviated) is found only when the wall lists it.
     """
     for wall in walls:
-        hidden = [*wall.names, *(re.escape(r) for r in wall.repos)]
-        if not hidden:
+        name = _hidden(wall)
+        if name is None:
             continue
-        name = re.compile("|".join(f"(?:{n})" for n in hidden), re.IGNORECASE)
+        text = unicodedata.normalize("NFC", text)
         text = _LINK.sub(lambda m: m[1] if name.search(m[2]) else m[0], text)
         text = _URL.sub(lambda m: f"(link withheld: {wall.code})" if name.search(m[0]) else m[0], text)
         text = name.sub(wall.code, text)
@@ -274,30 +378,61 @@ def neutralise(text: str, walls: Sequence[Wall]) -> str:
 # ------------------------------------------------------------------ install and switch
 
 
+def _replace(path: Path, text: str) -> None:
+    """Write ``text`` in one step, so no session reads half a file; the file keeps its mode."""
+    path = path.resolve()
+    handle, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+    with os.fdopen(handle, "w", encoding="utf-8") as out:
+        out.write(text)
+    if path.exists():
+        shutil.copymode(path, temporary)
+    os.replace(temporary, path)
+
+
 def _write_config(**changes) -> None:
     path = config_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({**read_config(), **changes}, indent=2) + "\n", encoding="utf-8")
+    _replace(path, json.dumps({**read_config(), **changes}, indent=2) + "\n")
 
 
 def hook_command() -> str:
     here = shlex.quote(os.path.abspath(__file__))
-    return f"[ -f {here} ] && /usr/bin/python3 {here} hook || true"
+    return f"if [ -f {here} ]; then /usr/bin/python3 {here} hook; else echo 'walls: the guard is missing' >&2; fi"
 
 
-def register(settings: str | Path) -> bool:
-    """Add the hook to one settings file, once, keeping a dated copy. ``False``: already there."""
+def _registered(doc: Mapping) -> list[dict]:
+    """The hook's entries in a settings document."""
+    return [h for e in (doc.get("hooks") or {}).get("PreToolUse") or [] for h in e.get("hooks") or []
+            if "walls/wall.py" in str(h.get("command"))]
+
+
+def register(settings: str | Path) -> str:
+    """Put the hook in one settings file, once, keeping a dated copy: what was done, in words."""
     path = Path(settings).expanduser()
-    before = path.read_text(encoding="utf-8")
-    doc = json.loads(before)
-    entries = doc.setdefault("hooks", {}).setdefault("PreToolUse", [])
-    if any("walls/wall.py" in str(h.get("command")) for e in entries for h in e.get("hooks") or []):
-        return False
-    entries.append({"matcher": MATCHER, "hooks": [
-        {"type": "command", "command": hook_command(), "timeout": HOOK_TIMEOUT_S}]})
-    path.with_name(f"{path.name}.bak-walls-{time.strftime('%Y%m%dT%H%M%S')}").write_text(before, encoding="utf-8")
-    path.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    return True
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    ours = _registered(doc)
+    if ours and all(h["command"] == hook_command() for h in ours):
+        return "already registered"
+    for entry in ours:
+        entry["command"] = hook_command()
+    if not ours:
+        doc.setdefault("hooks", {}).setdefault("PreToolUse", []).append({"matcher": MATCHER, "hooks": [
+            {"type": "command", "command": hook_command(), "timeout": HOOK_TIMEOUT_S}]})
+    shutil.copy2(path, path.with_name(f"{path.name}.bak-walls-{time.strftime('%Y%m%dT%H%M%S')}"))
+    _replace(path, json.dumps(doc, indent=2, ensure_ascii=False) + "\n")
+    return "now points to this copy" if ours else "registered"
+
+
+def registration(settings: str | Path) -> str:
+    """Whether the hook in one settings file is there and would run, in words."""
+    try:
+        commands = [str(h["command"]) for h in _registered(json.loads(Path(settings).read_text(encoding="utf-8")))]
+    except (OSError, ValueError):
+        return "cannot be read"
+    if not commands:
+        return "not registered"
+    scripts = [w for c in commands for w in _SPLIT.split(c) if w.endswith("walls/wall.py")]
+    return "registered" if all(map(os.path.isfile, scripts)) else "registered, but its file is gone: run install again"
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -312,20 +447,30 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = ap.parse_args(argv)
     if args.command == "hook":
         return hook()
+    settings, failed = args.settings or sorted(glob(os.path.expanduser(f"{HOMES_GLOB}/settings.json"))), False
     if args.command == "install":
         roots = list(dict.fromkeys([*(read_config().get("roots") or []), *map(os.path.abspath, args.root)]))
         if not roots:
             ap.error("install needs --root, the folder that holds the project folders")
         _write_config(roots=roots, off=False)
-        for settings in args.settings or sorted(glob(os.path.expanduser(f"{HOMES_GLOB}/settings.json"))):
-            print(f"{settings}: {'registered' if register(settings) else 'already registered'}")
+        if (Path(__file__).resolve().parents[2] / ".git").is_file():
+            print("walls: this is a git worktree; if it goes, the guard goes. Install from the main checkout.", file=sys.stderr)
+        for path in settings:
+            try:
+                print(f"{path}: {register(path)}")
+            except (OSError, ValueError, AttributeError) as exc:
+                failed = True
+                print(f"{path}: left as it was ({type(exc).__name__})", file=sys.stderr)
     elif args.command in ("on", "off"):
         _write_config(off=args.command == "off")
     config = read_config()
     walls = load(config.get("roots") or [])
     print(f"walls are {'OFF' if config.get('off') else 'on'}: "
           + (", ".join(f"{w.code} ({len(w.folders)} folders)" for w in walls) or "none found"))
-    return 0
+    if args.command == "status":
+        for path in settings:
+            print(f"{path}: {registration(path)}")
+    return int(failed)
 
 
 if __name__ == "__main__":

@@ -16,7 +16,9 @@ ASK = (
     "If not, stop now without adding anything to your answer."
 )
 #: Messages the harness writes in the user's place.
-NOT_SAID = ("<task-notification", "<system-reminder", "<local-command", "<command-name", "[SYSTEM NOTIFICATION")
+NOT_SAID = ("<task-notification", "<system-reminder", "<local-command", "<command-name", "[SYSTEM NOTIFICATION", "Stop hook feedback")
+#: ... except when what they carry is a message from another session.
+CARRIED = "<cross-session-message"
 
 
 def _said(entry: dict) -> bool:
@@ -26,7 +28,7 @@ def _said(entry: dict) -> bool:
     content = (entry.get("message") or {}).get("content")
     texts = [content] if isinstance(content, str) else [
         part.get("text", "") for part in content or [] if isinstance(part, dict) and part.get("type") == "text"]
-    return any(text.strip() and not text.lstrip().startswith(NOT_SAID) for text in texts)
+    return any(text.strip() and (CARRIED in text or not text.lstrip().startswith(NOT_SAID)) for text in texts)
 
 
 def _filed(entry: dict) -> bool:
@@ -36,9 +38,13 @@ def _filed(entry: dict) -> bool:
         and (part.get("input") or {}).get("subagent_type") == TRACKER for part in content)
 
 
+def _asked(entry: dict) -> bool:
+    return ASK in json.dumps(entry, ensure_ascii=False)
+
+
 def must_ask(entries: list) -> bool:
     said = [i for i, entry in enumerate(entries) if _said(entry)]
-    return bool(said) and not any(_filed(entry) for entry in entries[said[-1]:])
+    return bool(said) and not any(_filed(entry) or _asked(entry) for entry in entries[said[-1]:])
 
 
 def main() -> None:

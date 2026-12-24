@@ -13,6 +13,8 @@ There is one list, spread over the pages under `followed` in `project.yaml`, eac
 
 Where a thing goes in `PLAN.md`: a suggestion under Proposed, a question under Open, something agreed under Decided and, when there is work, Next steps; work done is struck through in Next steps with its evidence; something dropped is struck through where it stands, with the reason, the date and who.
 
+**How news from the client arrives** is written here, by whoever sets the team up: where their messages are filed, whether anything files them by itself, and the read-only command that looks for one nobody filed. Until then, say in the opening report that messages are seen only once someone files them.
+
 ## Filing
 
 1. `git pull --ff-only` when the tree is clean; read the lists before you write.

@@ -179,22 +179,31 @@ def _clone(repo: str, into: str) -> None:
 def crossed(repo: str, never: Sequence[str], *, clone: Callable[[str, str], None] = _clone) -> list[str]:
     """What a repository the client may read holds that it must not: one line per file or commit.
 
-    Reads every text file, every file name and every commit message, and says where, never what.
+    Reads the files as they are now, and everything the history of every branch ever added,
+    names and messages included. Says where, never what: a file whose *name* is the problem is
+    given by its folder.
     """
     pattern = re.compile("|".join(f"(?:{n})" for n in never), re.IGNORECASE)
     with tempfile.TemporaryDirectory() as into:
         clone(repo, into)
         root, found = Path(into), []
         for path in sorted(p for p in root.rglob("*") if p.is_file() and ".git" not in p.relative_to(root).parts):
-            name = str(path.relative_to(root))
-            if pattern.search(name) or pattern.search(path.read_text(encoding="utf-8", errors="ignore")):
+            name = path.relative_to(root)
+            if pattern.search(str(name)):
+                top = name.parent == Path(".") or pattern.search(str(name.parent))
+                found.append(f"{repo}: a file name in {'the top folder or below' if top else name.parent} must not be there")
+            elif pattern.search(path.read_text(encoding="utf-8", errors="ignore")):
                 found.append(f"{repo}: {name} holds something that must not be there")
-        log = subprocess.run(["git", "-C", into, "log", "--all", "--format=%h%x00%B%x01"], capture_output=True, text=True, check=True).stdout
-        for commit in filter(None, map(str.strip, log.split("\x01"))):
-            sha, _, message = commit.partition("\x00")
+        log = subprocess.run(["git", "-C", into, "log", "--all", "-p", "-m", "--no-color", "--format=%x00%h%x01%B%x02"],
+                             capture_output=True, encoding="utf-8", errors="ignore", check=True).stdout
+        for commit in filter(None, map(str.strip, log.split("\x00"))):
+            sha, _, rest = commit.partition("\x01")
+            message, _, patch = rest.partition("\x02")
             if pattern.search(message):
                 found.append(f"{repo}: the message of commit {sha} holds something that must not be there")
-    return found
+            if any(pattern.search(line) for line in patch.splitlines() if line.startswith("+")):
+                found.append(f"{repo}: commit {sha} added something that must not be there; it stays in the history")
+    return list(dict.fromkeys(found))
 
 
 def check(folder: str | Path, *, gh: Callable[..., tuple[bool, str]] = _gh,

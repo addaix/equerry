@@ -79,11 +79,24 @@ def test_check_finds_what_crossed_into_a_shared_repository(made):
         git("add", "-A")
         git("commit", "-qm", "Fine")
         git("commit", "-q", "--allow-empty", "-m", "From LATER.md")
+        (Path(into) / "sub" / "gone.md").write_text("secret plan")
+        git("add", "-A")
+        git("commit", "-qm", "Add")
+        git("rm", "-q", "sub/gone.md")
+        git("commit", "-qm", "Remove")
+        (Path(into) / "sub" / "secret plan.md").write_text("x")
 
     got = client.check(folder, gh=lambda *a: (True, ""), clone=clone)["problems"]
-    assert got[0] == "example-org/for-them: sub/notes.md holds something that must not be there"
-    assert got[1].startswith("example-org/for-them: the message of commit ") and "LATER" not in got[1]
-    assert len(got) == 3  # and the experts are not named
+    assert got[:2] == ["example-org/for-them: sub/notes.md holds something that must not be there",
+                       "example-org/for-them: a file name in sub must not be there"]
+    assert sum("the message of commit" in g for g in got) == 1
+    assert sum("it stays in the history" in g for g in got) == 2  # the first commit, and what was removed since
+    assert "LATER" not in str(got[:5]) and "secret" not in str(got).lower() and len(got) == 6
+
+
+def test_a_name_with_signs_in_it_is_hidden_as_written(tmp_path):
+    client.new(tmp_path / "x", code="larkspur", principal="ada", repo="example/x", names=["C++ Corp"], link=False)
+    assert walls.neutralise("for C++ Corp", walls.load([tmp_path], strict=True)) == "for larkspur"
 
 
 def test_check_reports_a_section_that_is_gone(made):
