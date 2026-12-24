@@ -240,9 +240,10 @@ def consent_rule(action: str, *, table: str = "", facts: dict[str, Any] | str = 
     ``rules:`` list, in the place of an empty ``[]``), what it ``covers`` (every action of the class on
     that target), the setting ``now`` and ``with_rule``, the two ``on_a_desk`` whose gate keeps the
     shipped table as its floor (with these facts resolved and without), ``desk_refuses`` when such a
-    desk would stop at the changed file, the table it was ``judged_against``, ``leaves_open``: what the
-    rule does not ask for (a passed publication check, when ``facts`` have no ``egress`` and the class
-    can publish), and ``not_ascii``: facts whose letters may look like others or like nothing, escaped, to read before adding the rule.
+    desk would stop at the changed file, the table it was ``judged_against``, ``leaves_open``: what to
+    know about the rule and the publication check (without ``egress`` in ``facts`` the rule does not ask
+    for it), and ``not_ascii``: facts whose letters may look like others or like nothing, escaped, to
+    read before adding the rule.
     ``{"ok": false, "error": ...}`` when there is no rule to draft. See :func:`equerry.saved_rules.draft_rule`.
     """
     if not table:
