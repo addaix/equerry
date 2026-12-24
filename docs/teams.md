@@ -153,7 +153,7 @@ Logs are data, not design: they live in the records root, never in a code reposi
 
 NOT seams, written directly on purpose: the lead's runtime (a Claude Code sub-agent; `coact realize` can move it to another backend when a second backend has a consumer), the G4 evaluator, the log format (JSONL), the reply shape, the list of teams.
 
-All five are lines in one block of the host's `CLAUDE.md`, so a host configures a team setup by writing six lines, plus an optional seventh (`Fleet map:`) for its navigator; the block's single source is the `equerry-team` skill:
+All five are lines in one block of the host's `CLAUDE.md`, so a host configures a team setup by writing six lines, plus two optional ones (`Fleet map:`, `Catalogue:`) for its navigator; the block's single source is the `equerry-team` skill:
 
 ```markdown
 ## equerry
@@ -164,6 +164,7 @@ All five are lines in one block of the host's `CLAUDE.md`, so a host configures 
 - Navigator: navigator            # or the host's own navigator sub-agent
 - Desk: manual-task issues in <owner/repo>
 - Fleet map: <optional map files>
+- Catalogue: <optional catalogue files>
 ```
 
 **Surfaces, in order.** (1) Agent skills and sub-agents: the whole of v1. (2) Desk items as issues: already rendered by the obligation tracker and its phone board. (3) A CLI, only when code exists: roster generation, log validation, a gate runner. (4) The desk page shows escalations, and the brief what the teams added. (5) A plugin for chat and phone clients, for hosts that are not Claude Code. None of these would need the core to change, because the core is the letter, the three files and their formats.

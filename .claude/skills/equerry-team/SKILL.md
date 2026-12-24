@@ -41,6 +41,7 @@ Every host that runs teams has one block in its `CLAUDE.md` (or `.claude/CLAUDE.
 - Navigator: navigator
 - Desk: manual-task issues in <owner/repo>
 - Fleet map: <optional: files listing the tools this host's fleet owns>
+- Catalogue: <optional: files of vetted tools this host could install, beside the shipped ones>
 ```
 
 | Line | What it names | When the line is absent |
@@ -52,6 +53,7 @@ Every host that runs teams has one block in its `CLAUDE.md` (or `.claude/CLAUDE.
 | `Navigator:` | the sub-agent that knows which tools exist | `navigator` (this framework's generic one) |
 | `Desk:` | where escalations go | print the escalation in your reply, write nothing, and say the host has no desk |
 | `Fleet map:` | extra map files the navigator reads | none |
+| `Catalogue:` | extra catalogue files the navigator reads ([docs/catalogue.md](../../../docs/catalogue.md)) | the shipped catalogue only |
 
 Below, `$TEAMS`, `$RECORDS` and `$TEAM` stand for the resolved `Teams:` path, `Team records:` path and the team id.
 
