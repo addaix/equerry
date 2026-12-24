@@ -151,7 +151,11 @@ def load_state(lay: Layout) -> dict:
         saved = json.loads(lay.state_file.read_text())
     except FileNotFoundError:
         return default_state()
-    state, schema = {**default_state(), **saved}, saved.get("schema") or 1
+    state = {**default_state(), **saved}
+    try:
+        schema = max(int(saved.get("schema")), 1)
+    except (TypeError, ValueError, OverflowError):  # none, or damaged by hand: the first
+        schema = 1
     from_default = str(state["source_url"] or DEFAULT_URL).rstrip("/").removesuffix(".git") == DEFAULT_URL
     if not state["channel"] or (schema == 1 and state["channel"] == SCHEMA_1_REF and from_default):
         state["channel"] = DEFAULT_REF
