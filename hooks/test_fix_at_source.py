@@ -1661,16 +1661,34 @@ class LeftByTheReviewOf172(unittest.TestCase):
         for inside in ("${ %s; }", "${|%s; }", "${\n%s\n}", "${ (%s) }", "${ if true; then %s; fi }",
                        "a ${ { %s; } } b", "${ { echo a; }; %s; }", '${ echo "}"; %s; }', "${ echo a }; %s; }",
                        "${ case a in a) %s;; esac }", "${ echo ${HOME#*/}; %s; }", "${ echo $(date); %s; }",
-                       "$(echo ${ %s; })"):
+                       "$(echo ${ %s; })", "${ f() { :; }; %s; }", "${ if { :; }; then %s; fi; }", "${ coproc { :; }; %s; }",
+                       "${ y=${ a; }; %s; }", "${ a=$((1<<n))\n%s; }", "${ echo {; %s; }"):
             command = 'x="' + inside % self.COMMIT + '"'
             with self.subTest(command=command):
                 self.assertTrue(fas.is_fix_commit(command))
+        self.assertTrue(fas.is_fix_commit('n=$((1<<k))\nx="${ %s; }"' % self.COMMIT))
 
     def test_what_comes_after_such_a_string_is_still_read(self):
         for before in ('x="${ echo hi; }"', 'x="${ echo { ; }"', 'x="${ echo a }"', 'x="${ { a; }; }" y="b"',
                        'x="${ for i in 1; do echo; done }"', 'echo "${ a; } it\'s"', 'x="${ a"', 'x="${ (a) } ${ b; }"'):
             with self.subTest(before=before):
-                self.assertTrue(fas.is_fix_commit(before + "; " + self.COMMIT))
+                command = before + "; " + self.COMMIT
+                self.assertTrue(fas.is_fix_commit(command))
+                if not before.endswith(('${ a"', 'a }"')):  # never closed: what follows is a part of it, in this reading
+                    self.assertTrue(fas._calls_in(command, as_shell=True, in_quotes=True))
+        for closed in ("${ if true; then a; fi }", "${ case x in x) a;; esac }", "${ (a) }", "${ a;   }", "${ a; x}; }"):
+            with self.subTest(closed=closed):  # the end is found, so a quoted commit after it is text
+                command = 'x="%s git commit -m fix: "' % closed
+                self.assertEqual(fas._calls_in(command, as_shell=True, in_quotes=True), [])
+
+    def test_a_call_reached_from_two_starts_is_the_one_that_has_the_message(self):
+        """Each commits in bash 5.3: the slash of a path reaches the same git from the "(" and from inside."""
+        for command, quiet in (('(/usr/bin/git commit --date=`echo a | cat` -m "fix: x")', False),
+                               ('$(/usr/bin/git commit --date=`echo a | cat` -m "fix: x")', False),
+                               ('(/usr/bin/git commit --date=`echo a; echo b` -qm "fix: x")', True)):
+            with self.subTest(command=command):
+                self.assertTrue(fas.is_fix_commit(command))
+                self.assertEqual(fas._quiet_commit(command), quiet)
 
     def test_a_quoted_mention_beside_such_a_command_is_no_commit(self):
         for command in ("""x="${ echo hi; } git commit -m 'fix: x'" """, """x="${ echo 'git commit -m fix'; }" """,
@@ -1704,9 +1722,13 @@ class LeftByTheReviewOf172(unittest.TestCase):
             start = time.monotonic()
             self.assertFalse(fas.is_fix_commit(command))
             self.assertLess(time.monotonic() - start, 1.0)
+        for command in ('"${ ' + "x=${ " * 12_000 + " commit", "x=${ " * 12_000 + " commit", "x=1 " * 15_000 + " commit"):
+            start = time.monotonic()
+            self.assertFalse(fas.is_fix_commit(command))
+            self.assertLess(time.monotonic() - start, 3.0)
 
     def test_a_trigger_whose_uuid_is_no_string_still_blocks_once(self):
-        for odd in (7, ["a"], {"a": 1}, True):
+        for odd in (7, ["a"], {"a": 1}, True, "a" * 5000):
             for entry in (_bash_call(FIX_COMMITS[0], odd, "c1"), _user("From now on, fix it at the source.", odd)):
                 with self.subTest(odd=odd, kind=entry["type"]), tempfile.TemporaryDirectory() as d:
                     event = {"hook_event_name": "Stop", "session_id": "s", "transcript_path": _transcript([entry]),
