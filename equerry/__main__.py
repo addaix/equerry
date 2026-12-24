@@ -56,6 +56,16 @@ def main(argv=None) -> int:
 
         return projects_main(argv[1:])
 
+    if argv[:1] == ["client"]:  # a client team's repository: scaffold and check
+        from equerry.client import main as client_main
+
+        return client_main(argv[1:])
+
+    if argv[:1] == ["walls"]:  # also run by its path, as a hook, where equerry is not installed
+        from equerry.walls import main as walls_main
+
+        return walls_main(argv[1:])
+
     import dataclasses
 
     import cw

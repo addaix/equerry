@@ -1,0 +1,16 @@
+{
+  "agent": "team-lead",
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/file_before_stop.py\" || true",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,11 @@
+# What the {{team}} team uses for this client. Format: equerry-team/references/team-files.md.
+- id: {{team}}/lead
+  kind: subagent
+  class: mechanic
+  where: .claude/agents/{{team}}-lead.md
+  status: active
+- id: {{team}}/domain-skill
+  kind: skill
+  class: mechanic
+  where: .claude/skills/equerry-{{team}}/SKILL.md
+  status: active
