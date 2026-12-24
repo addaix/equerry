@@ -18,7 +18,7 @@ from .checks import run_checks
 from .release import build_release, write_release
 from .verify import sign_release
 from .update import (DEFAULT_REF, DEFAULT_URL, accept, decline, optional_components, rollback, run_selfcheck,
-                     run_update, set_paused)
+                     run_update, running_generation, set_paused)
 from .regions import BLOCK_MODES
 
 BAD_STATUSES = frozenset({"error", "refused", "rolled-back", "not-installed"})
@@ -33,6 +33,16 @@ def status_report(home=None) -> dict:
             "last_good": st.link_generation(lay.last_good), "generations": st.generation_numbers(lay),
             "release": state.get("release"), "paused": state["paused"], "held": state["held"],
             "declined": state["declined"], "last_change": ledger[-1] if ledger else None}
+
+
+def _exit_code(command: str, status: str) -> int:
+    """Nonzero when ``command`` failed, refused or rolled back. One exception: the ``update`` that a generation's
+    own code runs. Only the bootstrap starts that one, and it reads a nonzero exit as an updater that does not
+    work, and goes back to ``last-good``. An updater that reached any outcome works (no network, a release it
+    refused or undid itself), so it exits 0 and leaves what is live to the self-check."""
+    if command == "update" and running_generation() is not None:
+        return 0
+    return 1 if status in BAD_STATUSES else 0
 
 
 def _check(home) -> list[str]:
@@ -74,7 +84,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv=None) -> int:
-    """Run one command; the exit status is nonzero when it failed, refused or rolled back."""
+    """Run one command; the exit status is nonzero when it failed, refused or rolled back (see :func:`_exit_code`)."""
     args = build_parser().parse_args(argv)
     home = args.home
     if args.command == "status":
@@ -108,7 +118,7 @@ def main(argv=None) -> int:
         "uninstall": lambda: run_uninstall(home=home),
     }[args.command]()
     print(f"{outcome.status}: {outcome.message}")
-    return 1 if outcome.status in BAD_STATUSES else 0
+    return _exit_code(args.command, outcome.status)
 
 
 def _status_text(report: dict) -> str:

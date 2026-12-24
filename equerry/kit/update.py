@@ -108,10 +108,14 @@ def hold(lay: st.Layout, item: str, reason: str, **extra) -> None:
 
 def fetch_source(url: str, ref: str, dest: Path) -> Path:
     """Clone ``url`` at ``ref`` into ``dest``, with its history (adopt needs earlier shipped versions)."""
-    run = subprocess.run(["git", "clone", "--quiet", "--branch", ref, url, str(dest)],
-                         capture_output=True, text=True, timeout=CLONE_TIMEOUT_S)
+    problem = "could not fetch the release source"
+    try:
+        run = subprocess.run(["git", "clone", "--quiet", "--branch", ref, url, str(dest)],
+                             capture_output=True, text=True, timeout=CLONE_TIMEOUT_S)
+    except (OSError, subprocess.SubprocessError) as exc:  # no git on this machine, or a clone that never ends
+        raise RuntimeError(problem) from exc
     if run.returncode != 0:
-        raise RuntimeError("could not fetch the release source")
+        raise RuntimeError(problem)
     return dest
 
 
@@ -183,9 +187,11 @@ def session_health(lay: st.Layout, *, health: HealthCheck) -> list[str]:
 
 def sync_regions(lay: st.Layout, release: dict, *, block_mode: str) -> None:
     """Bring the links, the shared regions and the bootstrap in line with the live release, under the
-    conffile rule; edited ones are held with the shipped text staged under ``pending/``.
+    conffile rule; edited ones are held with the shipped text staged under ``pending/``, and staged
+    again from the live release when another generation was live before.
 
     Safe to run any number of times. May raise :class:`regions.Conflict` (see :func:`settle`)."""
+    _restage_held(lay, release)
     state = st.load_state(lay)
     skip = optional_components(state)
     base = lay.current
@@ -209,13 +215,35 @@ def sync_regions(lay: st.Layout, release: dict, *, block_mode: str) -> None:
     refresh_bootstrap(lay, state)
 
 
-def _stage_pending(lay: st.Layout, release: dict, item: str, number: int) -> None:
-    comp = next(c for c in release["components"] if c["id"] == item)
+def _copy_pending(lay: st.Layout, comp: dict, number: int) -> Path:
+    """The shipped version of ``comp`` under generation ``number``'s ``pending/``; written if it is not there yet."""
     pending = lay.generation(number) / "pending" / target_prefix(comp)
-    src = lay.current / target_prefix(comp)
+    src = lay.generation(number) / target_prefix(comp)
     if src.exists() and not pending.exists():
         pending.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src, pending) if src.is_file() else shutil.copytree(src, pending)
+    return pending
+
+
+def _restage_held(lay: st.Layout, release: dict) -> None:
+    """Point each held item at the live generation, so that ``accept`` installs what is live; the person's
+    version is not touched. An item the live release does not ship has nothing to accept: its hold ends."""
+    number = st.link_generation(lay.current)
+    shipped = {c["id"]: c for c in release["components"]}
+    for held in st.load_state(lay)["held"]:
+        item = held["item"]
+        if held.get("generation", number) == number:  # a held release, or the bootstrap's entry, has none
+            continue
+        if item in shipped:
+            pending = st.home_relative(lay, _copy_pending(lay, shipped[item], number))
+            hold(lay, item, held["reason"], generation=number, pending=pending)
+        else:
+            st.edit_state(lay, lambda s, i=item: s.update(held=[h for h in s["held"] if h["item"] != i]))
+        st.log(lay, "restaged" if item in shipped else "no-longer-shipped", item=item, generation=number)
+
+
+def _stage_pending(lay: st.Layout, release: dict, item: str, number: int) -> None:
+    pending = _copy_pending(lay, next(c for c in release["components"] if c["id"] == item), number)
     if not any(h["item"] == item for h in st.load_state(lay)["held"]):
         hold(lay, item, "edited by the person; the shipped version is staged", generation=number,
              pending=st.home_relative(lay, pending))
@@ -308,6 +336,8 @@ def run_update(*, home: str | Path | None = None, source: str | Path | None = No
     lay = st.layout(home)
     if st.link_generation(lay.current) is None:
         return Outcome("not-installed", "nothing is adopted yet; run `equerry kit adopt`")
+    if st.load_state(lay)["uninstalled"]:
+        return Outcome("not-installed", "the kit was uninstalled; run `equerry kit adopt` to install it again")
     session_health(lay, health=health)
     state = st.load_state(lay)
     if state["paused"] and not yes:
@@ -318,7 +348,7 @@ def run_update(*, home: str | Path | None = None, source: str | Path | None = No
     with tempfile.TemporaryDirectory(prefix="equerry-kit-source-") as tmp:
         try:
             src = Path(source) if source else fetch_source(url, ref, Path(tmp) / "src")
-        except (RuntimeError, subprocess.SubprocessError) as exc:
+        except RuntimeError as exc:
             st.log(lay, "error", why=str(exc))
             return Outcome("error", str(exc))
         return _apply(lay, src, state, yes=yes, block_mode=block_mode or state["block_mode"], health=health,
@@ -458,11 +488,11 @@ def _trash_text(lay: st.Layout, name: str, text: str) -> None:
 def _promote_pending(lay: st.Layout, held: dict, *, block_mode: str) -> None:
     """Take the person's yes for a held skill, hook, block or settings item: their version goes to the
     trash, the shipped one (staged under ``pending/``) is put in place."""
+    if st.link_generation(lay.current) != held["generation"]:
+        raise RuntimeError("the staged version belongs to an older generation; run `update` first")
     gen = lay.generation(held["generation"])
     release = load_release(gen)
     comp = next(c for c in release["components"] if c["id"] == held["item"])
-    if st.link_generation(lay.current) != held["generation"]:
-        raise RuntimeError("the staged version belongs to an older generation; run `update` first")
     placement = comp["placement"]
     if comp["kind"] in ("skill", "hook"):
         live = lay.home / placement["live"]
@@ -487,8 +517,8 @@ def _promote_pending(lay: st.Layout, held: dict, *, block_mode: str) -> None:
         if gone:
             _trash_text(lay, comp["id"], json.dumps(gone, indent=2, ensure_ascii=False) + "\n")
     pending = gen / "pending" / placement["target"]
-    if pending.exists():
-        dest = gen / placement["target"]
+    dest = gen / placement["target"]
+    if pending.exists() and not dest.exists():  # only adopt stages an item the generation itself does not hold
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.move(str(pending), str(dest))
     others = frozenset(c["id"] for c in release["components"] if c["id"] != comp["id"])

@@ -12,7 +12,9 @@ bootstrap and its one SessionStart entry.
 
 ``run_uninstall`` is the way back: plain copies of generation 0 (else of ``last-good``) replace the
 links, the block is removed only if it still matches what was written, and the bootstrap entry is
-removed. The data folder stays.
+removed. The data folder stays, and the state says ``uninstalled``. An adopt after that is a new
+install: once its release is verified, the generations of the one before go to the trash folder and
+the state starts afresh (:func:`_retire`).
 """
 
 from __future__ import annotations
@@ -24,8 +26,8 @@ from pathlib import Path
 
 from . import regions, state as st
 from .hashing import text_hash, tree_hash
-from .place import (BOOTSTRAP_ID, bootstrap_entry, hook_entries, is_ours, live_path, place_release,
-                    switch_generation)
+from .place import (BOOTSTRAP_ID, bootstrap_entry, hook_entries, is_ours, live_path, move_to_trash,
+                    place_release, switch_generation)
 from .release import (BOOTSTRAP_REL, RELEASE_FILE, _kit_root, build_release, component, load_release,
                       target_prefix)
 from .update import (DEFAULT_REF, DEFAULT_URL, Outcome, copy_component, fetch_source, install_bootstrap,
@@ -88,8 +90,10 @@ def run_adopt(*, home: str | Path | None = None, source: str | Path | None = Non
               ref: str | None = None, block_mode: str = "import", allowed_signers: str | Path | None = None) -> Outcome:
     """Take over an existing install (or install) from the release in ``source``; resumes an interrupted adopt.
 
-    The repository and channel it was given (``url``, ``ref``) are saved, so later updates follow them."""
-    url, ref = url or DEFAULT_URL, ref or DEFAULT_REF
+    The repository and channel it was given (``url``, ``ref``; default: the saved ones, which an uninstall
+    keeps) are saved, so later updates follow them."""
+    saved = st.load_state(st.layout(home))
+    url, ref = url or saved["source_url"] or DEFAULT_URL, ref or saved["channel"] or DEFAULT_REF
     outcome = _adopt_release(home=home, source=source, url=url, ref=ref, block_mode=block_mode, allowed_signers=allowed_signers)
     if outcome.status == "applied":
         st.edit_state(st.layout(home), lambda state: state.update(channel=ref, source_url=url))
@@ -99,7 +103,8 @@ def run_adopt(*, home: str | Path | None = None, source: str | Path | None = Non
 def _adopt_release(*, home, source, url: str, ref: str, block_mode: str, allowed_signers) -> Outcome:
     """The adoption itself (see :func:`run_adopt`)."""
     lay = st.layout(home)
-    if st.link_generation(lay.current) is not None and st.load_state(lay)["accepted"] is not None:
+    state = st.load_state(lay)
+    if st.link_generation(lay.current) is not None and state["accepted"] is not None and not state["uninstalled"]:
         return Outcome("up-to-date", "already adopted")
     with tempfile.TemporaryDirectory(prefix="equerry-kit-source-") as tmp:
         try:
@@ -109,7 +114,22 @@ def _adopt_release(*, home, source, url: str, ref: str, block_mode: str, allowed
             caps = check_release(src, release, built_locally=built_locally)
         except (RuntimeError, VerificationError, OSError, KeyError, ValueError) as exc:
             return Outcome("error", str(exc))
+        if state["uninstalled"]:
+            _retire(lay)
         return _adopt(lay, src, release, caps, block_mode=block_mode, allowed_signers=allowed_signers)
+
+
+def _retire(lay: st.Layout) -> None:
+    """Put an uninstalled install aside, so that adopt starts afresh: its generations go to the trash folder,
+    and of its state only the repository and the channel stay. A crash in between is taken up by the next adopt."""
+    if lay.source_dir.exists():
+        move_to_trash(lay, lay.source_dir, reason="uninstalled")
+
+    def change(state):
+        kept = {key: state[key] for key in ("source_url", "channel")}
+        state.clear()
+        state.update(st.default_state(), **kept)
+    st.edit_state(lay, change)
 
 
 def _build_gen0(lay: st.Layout, src: Path, release: dict) -> None:
@@ -117,7 +137,6 @@ def _build_gen0(lay: st.Layout, src: Path, release: dict) -> None:
     gen = lay.generations_dir / STAGING
     lay.generations_dir.mkdir(parents=True, exist_ok=True)
     if gen.exists():
-        from .place import move_to_trash
         move_to_trash(lay, gen, reason="stale-staging")
     for comp in release["components"]:
         action, _ = _classify(lay, comp)
@@ -125,7 +144,10 @@ def _build_gen0(lay: st.Layout, src: Path, release: dict) -> None:
             action = "hold"
         dest = gen / comp["placement"]["target"] if comp["placement"] else None
         if action == "hold":
-            copy_component(src, comp, gen if comp["kind"] == "settings" else gen / PENDING)
+            if comp["kind"] in ("settings", "instruction"):  # an edited block may import the generation's own file
+                copy_component(src, comp, gen)
+            if comp["kind"] != "settings":
+                copy_component(src, comp, gen / PENDING)
         elif action == "adopt" and comp["kind"] in ("skill", "hook"):
             live = live_path(lay.home, comp)
             dest.parent.mkdir(parents=True, exist_ok=True)
@@ -215,7 +237,7 @@ def run_uninstall(*, home: str | Path | None = None) -> Outcome:
         return Outcome("not-installed", "nothing is adopted")
     state = st.load_state(lay)
     release = load_release(lay.current)
-    sources = [lay.generation(n) for n in (0, st.link_generation(lay.last_good))
+    sources = [lay.generation(n) for n in (0, st.link_generation(lay.last_good), now)
                if n is not None and lay.generation(n).is_dir()]
     restored, kept = [], []
     for comp in component(release, "skill") + component(release, "hook"):
@@ -234,6 +256,6 @@ def run_uninstall(*, home: str | Path | None = None) -> Outcome:
         (restored if status == "removed" else kept).append(comp["id"])
     status, _ = regions.write_settings(lay.settings_file, [], old=[bootstrap_entry(lay)],
                                        recorded=state["regions"].get(BOOTSTRAP_ID))
-    st.edit_state(lay, lambda s: s.update(paused=True))
+    st.edit_state(lay, lambda s: s.update(paused=True, uninstalled=True))
     st.log(lay, "uninstalled", restored=restored, kept=kept, bootstrap=status)
     return Outcome("applied", f"restored {len(restored)} item(s); kept {len(kept)} edited; the data folder stays")
