@@ -1685,7 +1685,9 @@ class LeftByTheReviewOf172(unittest.TestCase):
         """Each commits in bash 5.3: the slash of a path reaches the same git from the "(" and from inside."""
         for command, quiet in (('(/usr/bin/git commit --date=`echo a | cat` -m "fix: x")', False),
                                ('$(/usr/bin/git commit --date=`echo a | cat` -m "fix: x")', False),
-                               ('(/usr/bin/git commit --date=`echo a; echo b` -qm "fix: x")', True)):
+                               ('(/usr/bin/git commit --date=`echo a; echo b` -qm "fix: x")', True),
+                               ('(/usr/bin/git commit -m "fix: x" --date=`echo now; true` -q -a)', True),
+                               ('$(/usr/bin/git commit -m "fix: x" --date=`echo now | cat` -q -a)', True)):
             with self.subTest(command=command):
                 self.assertTrue(fas.is_fix_commit(command))
                 self.assertEqual(fas._quiet_commit(command), quiet)
@@ -1736,6 +1738,15 @@ class LeftByTheReviewOf172(unittest.TestCase):
                     said = [fas.handle(event, settings=fas.load_settings(), state_dir=d, log_file=os.path.join(d, "log"))
                             for _ in range(2)]
                     self.assertEqual([bool(s) for s in said], [True, False])
+
+    def test_two_long_uuids_are_two_triggers(self):
+        with tempfile.TemporaryDirectory() as d:
+            for uuid in ("0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0", "0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f1"):
+                self.assertTrue(fas._claim({"session_id": "s"}, "stop-" + uuid, state_dir=d))
+                self.assertFalse(fas._claim({"session_id": "s"}, "stop-" + uuid, state_dir=d))
+
+    def test_a_commit_behind_many_assignments_is_seen(self):
+        self.assertTrue(fas.is_fix_commit("X=1 " * 90 + self.COMMIT))
 
     def test_a_malformed_block_hides_no_block_beside_it(self):
         commit = {"type": "tool_use", "name": "Bash", "id": "c1", "input": {"command": FIX_COMMITS[0]}}

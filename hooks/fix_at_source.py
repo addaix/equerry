@@ -575,7 +575,10 @@ def _calls_in(command, **reading):
         heredoc_subject = len(messages) > 1 and _HEREDOC_NEXT.match(command, messages[0].end())
         if not FIX_SUBJECT.match(command, messages[1 if heredoc_subject else 0].end()):
             continue
-        out[call.start()] = plain[call.end():span_end].replace("\0", " ")
+        options = plain[call.end():span_end].replace("\0", " ")
+        if call.start() in out and options.count("`") % 2:
+            continue  # the nearer one ends inside a `...`, which is not read: the arguments go on
+        out[call.start()] = options
     return list(out.values())
 
 
