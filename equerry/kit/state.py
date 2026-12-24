@@ -32,12 +32,12 @@ from ._atomic import atomic_write, file_lock
 SOURCE = "equerry"
 CLAUDE_REL = ".claude"
 DATA_REL = ".local/share/equerry-kit"
-STATE_SCHEMA = 1
+STATE_SCHEMA = 2
 DEFAULT_URL = "https://github.com/addaix/equerry"
 #: The branch or tag an install follows unless told otherwise. ``main``, until there are signed releases for a ref to name.
 DEFAULT_REF = "main"
-#: The default that earlier installs saved. DEFAULT_URL has no such ref, so a state that holds it follows DEFAULT_REF.
-UNPUBLISHED_REF = "stable"
+#: The default that a state of schema 1 saved, a ref DEFAULT_URL did not have: such a state follows DEFAULT_REF.
+SCHEMA_1_REF = "stable"
 KEEP_GENERATIONS = 3
 ONE_DAY_S = 24 * 3600
 #: What the ledger keeps: a line goes when it is beyond either.
@@ -151,8 +151,10 @@ def load_state(lay: Layout) -> dict:
         state = {**default_state(), **json.loads(lay.state_file.read_text())}
     except FileNotFoundError:
         return default_state()
-    if state["channel"] == UNPUBLISHED_REF and state["source_url"] in (None, DEFAULT_URL):
+    from_default = str(state["source_url"] or DEFAULT_URL).rstrip("/").removesuffix(".git") == DEFAULT_URL
+    if not state["channel"] or (state["schema"] == 1 and state["channel"] == SCHEMA_1_REF and from_default):
         state["channel"] = DEFAULT_REF
+    state["schema"] = STATE_SCHEMA
     return state
 
 
