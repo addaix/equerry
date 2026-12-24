@@ -6,7 +6,7 @@ import pytest
 import yaml
 
 from equerry import consent, tools
-from equerry.saved_rules import NOT_DRAFTED, TARGET_FACTS, draft_rule
+from equerry.saved_rules import NOT_DRAFTED, PUBLISHES_NOTHING, TARGET_FACTS, draft_rule
 
 FACTS = {"owner": "Acme", "repo": "Acme/Docs", "visibility": "public"}
 DAY = date(2026, 1, 10)
@@ -255,17 +255,19 @@ def out_reason():
     return "no resolved fact names the target (repo, recipient, target), so a rule would cover all of publish"
 
 
-@pytest.mark.parametrize("egress", ["hold", "HOLD", " hold ", "unsure", ["pass"], 1, True])
+@pytest.mark.parametrize("egress", ["hold", "HOLD", " hold ", "unsure", ["pass"], [], 1, 0, True, False])
 @pytest.mark.parametrize("action, facts", [("release", FACTS), ("send_message", {"recipient": "alice"})])
 def test_a_rule_is_drafted_only_from_a_passed_publication_check(action, facts, egress):
     with pytest.raises(consent.ConsentError, match="publication check did not pass") as caught:
         draft_rule(action, facts={**facts, "egress": egress})
-    assert str(egress) not in str(caught.value)
+    assert "unsure" not in str(caught.value)
 
 
-def test_a_rule_from_a_passed_check_asks_for_one(tmp_path):
-    draft = draft_rule("release", facts={**FACTS, "egress": "Pass"})
-    assert "egress == 'pass'" in draft["rule"]["match"] and draft["leaves_open"] == []
+@pytest.mark.parametrize("passed", ["pass", "Pass", " pass "])
+def test_a_rule_from_a_passed_check_asks_for_one(tmp_path, passed):
+    draft = draft_rule("release", facts={**FACTS, "egress": passed})
+    assert draft["rule"]["note"].endswith("that the publication check passes")
+    assert "egress == " in draft["rule"]["match"] and draft["leaves_open"] == []
     later = '- {id: mine, class: publish, match: "egress == \'hold\'", setting: "off"}\n'
     for table in (_file(tmp_path, draft["yaml"]), _file(tmp_path, draft["yaml"], later)):
         assert consent.decide("release", facts={**FACTS, "egress": "pass"}, table=table).setting == "allowed"
@@ -275,7 +277,7 @@ def test_a_rule_from_a_passed_check_asks_for_one(tmp_path):
 
 @pytest.mark.parametrize("action, facts, table", [
     ("release", FACTS, None), ("release", {**FACTS, "egress": " "}, None), ("send_message", {"recipient": "alice"}, None),
-    ("open_pr", FACTS, "tight")])
+    ("open_pr", FACTS, "tight"), ("merge_pr", FACTS, None), ("schedule_job", {"target": "nightly"}, None)])
 def test_a_draft_without_that_fact_says_what_it_leaves_open(action, facts, table):
     draft = draft_rule(action, facts=facts, table=table and _tight())
     (said,) = draft["leaves_open"]
@@ -284,5 +286,28 @@ def test_a_draft_without_that_fact_says_what_it_leaves_open(action, facts, table
 
 
 def test_a_draft_for_what_publishes_nothing_leaves_nothing_open():
-    draft = draft_rule("schedule_job", facts={"target": "nightly"})
+    draft = draft_rule("read_field", facts={"target": "a-record", "label": "amber"})
     assert draft["leaves_open"] == [] and "check" not in draft["rule"]["note"]
+
+
+def test_every_class_that_can_be_drafted_speaks_of_the_check_or_is_named_as_publishing_nothing():
+    drafted = set(consent.action_classes()) - set(NOT_DRAFTED)
+    assert set(PUBLISHES_NOTHING) <= drafted
+    for cls in drafted - set(PUBLISHES_NOTHING):
+        action = next(r["action"] for r in consent.default_table().classify if r["class"] == cls)
+        table = consent.table_from({"version": 1, "classes": {cls: "ask_first"},
+                                    "classify": [{"id": "x", "action": action, "class": cls}]}, base=consent.default_table())
+        assert draft_rule(action, facts=FACTS, table=table)["leaves_open"], cls
+
+
+@pytest.mark.parametrize("name", [" egress", "Egress", "EGRESS", "egress "])
+def test_a_fact_named_almost_like_that_one_is_refused(name):
+    table = consent.table_from({"version": 1, "facts": [name]}, base=consent.default_table())
+    with pytest.raises(consent.ConsentError, match="almost like egress"):
+        draft_rule("release", facts={**FACTS, name: "hold"}, table=table)
+
+
+def test_the_command_says_the_same(tmp_path):
+    held = tools.consent_rule("release", table="default", facts={**FACTS, "egress": "hold"})
+    assert not held["ok"] and "publication check" in held["error"]
+    assert tools.consent_rule("release", table="default", facts=FACTS)["leaves_open"]
