@@ -25,7 +25,7 @@ A team dedicated to one client, whose name and content stay inside it. It is a [
 
 Outside the client's repository the client is its code name. The registry entry says `confidential: true` and may hold a name and a status, nothing else (the loader refuses a repository, a path, an alias or a summary). `projects resolve` finds the checkout by reading the cards under `$PP/projects`, so only the client's own card links the two.
 
-A page that covers many projects (a brief, a report) passes its text through `equerry.walls.neutralise` before writing it: names become the code name, and links whose address holds a name lose the address.
+A page that covers many projects (a brief, a report) passes its text through `equerry.walls.neutralise` before writing it: names become the code name (one of three letters or fewer only where it stands alone), and links whose address holds a name lose the address.
 
 ## The wall
 
@@ -34,8 +34,8 @@ A page that covers many projects (a brief, a report) passes its text through `eq
 | | |
 |---|---|
 | **Stopped** | reading, writing, searching or listing a walled folder (or a git worktree of the project) by its path, absolute, relative or through `~`, `$HOME`, `$PP`; working from inside it; naming a walled repository to `gh`, `git`, a fetch or an MCP tool |
-| **Not stopped** | a search that starts above the folder and does not name it (`rg x $PP`), a wildcard path, a path a script builds, a second clone kept elsewhere, content already copied (search indexes, transcripts, old logs), a session that takes an allowed session's name, other programs, other machines, people |
-| **Refused without need** | a command run from the folder that holds the project and that says the project folder's bare name, even inside a commit message |
+| **Not stopped** | a search that starts above the folder and does not name it (`rg x $PP`), a wildcard path, a path a script builds or takes from a variable of its own, a repository whose owner and name are given apart to `gh api`, a second clone kept elsewhere, content already copied (search indexes, transcripts, old logs), a session that takes an allowed session's name, other programs, other machines, people |
+| **Refused without need** | a command run from the folder that holds the project and that says the project folder's bare name, even inside a commit message; a text that gives the walled repository's full name |
 | **Only an instruction** | using the code name in titles, ledgers and pages; not carrying client facts to expert repositories |
 | **When it breaks** | the call goes through and a line is written to stderr: a bug here would otherwise stop every session on the machine. A wall file that is malformed opens that wall: `client check` and `walls status` say so |
 

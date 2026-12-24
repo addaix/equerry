@@ -67,14 +67,13 @@ FILE_TOOLS = ("Read", "Edit", "MultiEdit", "Write", "NotebookEdit", "Grep", "Glo
 SHELL_TOOLS = ("Bash", "Monitor", "PowerShell")
 MATCHER = "|".join((*FILE_TOOLS, *SHELL_TOOLS, "WebFetch", "mcp__.*"))
 HOOK_TIMEOUT_S = 10
-#: Above this many words (a heredoc) a repeated word is looked at once.
-MANY_WORDS = 2000
-_SPLIT = re.compile(r"[\s;&|<>()`\"',=]+")
+_SPLIT = re.compile(r"[\s;&|<>()`\"',=:@{}]+")
+_SEPARATOR = re.compile(r"[;&|()<>]+")
 _LINK = re.compile(r"\[([^\]\n]*)\]\(([^)\s]*)[^)\n]*\)")
 _URL = re.compile(r"https?://[^\s)>\]\"'<|`]+")
 _REPO = re.compile(r"[\w.-]+/[\w.-]+")
 #: A name this short is replaced only where it stands alone.
-SHORT_NAME = 4
+SHORT_NAME = 3
 
 
 @dataclass(frozen=True)
@@ -103,13 +102,12 @@ def _strings(doc: Mapping, key: str) -> list[str]:
 
 
 def _pattern(name: str) -> str:
-    """``name`` when it is a regular expression, else the text itself, so that a name like
-    ``C++ Corp`` is still hidden and never takes the wall down with it."""
+    """``name`` when it is a regular expression that needs at least one letter, else the text
+    itself, so that a name like ``C++ Corp`` is still hidden and never takes the wall down."""
     try:
-        re.compile(name)
+        return re.escape(name) if re.compile(name).search("") else name
     except re.error:
         return re.escape(name)
-    return name
 
 
 def _worktrees(root: str) -> list[str]:
@@ -203,43 +201,60 @@ def _expand(token: str, variables: Mapping[str, str]) -> str:
     return token
 
 
-def _words(command: str) -> Iterable[list[str]]:
+def _words(command: str, variables: Mapping[str, str]) -> Iterable[list[str]]:
     """The command cut two ways: as a shell reads it (a quoted path with a space is one word),
     and at every separator, which also sees into ``bash -c "..."`` and ``--file=...``."""
     lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
     lexer.whitespace_split = True
     lexer.commenters = ""
     try:
-        yield list(lexer)
+        yield [_expand(w, variables) for w in lexer]
     except ValueError:  # an unbalanced quote, as in many heredocs
         pass
-    yield [w for w in _SPLIT.split(command) if w]
+    yield [w for w in _SPLIT.split(_expand(command, variables)) if w]
 
 
-def _walk(words: Sequence[str], cwd: str, variables: Mapping[str, str]) -> Iterable[str]:
-    """Every path the words of a command could name, following ``cd`` and ``-C``."""
+def _join(word: str, base: str) -> str:
+    """``_real(word, base)`` for an already real ``base``, quick for a plain name."""
+    path = f"{base}/{word}"
+    plain = "/" not in word and word not in (".", "..") and word[:1] != "~" and "\0" not in word
+    return path if plain and not os.path.islink(path) else _real(word, base)
+
+
+def _walk(words: Sequence[str], cwd: str) -> Iterable[str]:
+    """Every path the words of a command could name, following ``cd`` and ``-C``.
+
+    A word with a slash is also read from the starting folder: a ``cd`` in brackets, or one
+    that fails, leaves the shell there.
+    """
+    start = here = _real(cwd)
     if words[:1] not in (["cd"], ["pushd"]):
-        yield _real(cwd)
-    moving = pointing = False
-    beside: list[str] = []  # folders given with -C, from which later words may start
-    for word in dict.fromkeys(words) if len(words) > MANY_WORDS else words:
-        word = _expand(word, variables)
-        if word.startswith("-C") and len(word) > 2:  # make -C/folder
-            word, pointing = word[2:], True
-        if word in ("cd", "pushd"):
-            moving = True
+        yield here
+    pointed = ""  # the last folder given with -C, from which later words may start
+    after = ""  # "cd" or "-C", when the next word is its folder
+    for word in words:
+        if after == "cd" and _SEPARATOR.fullmatch(word):
+            here, after = _real("~"), ""
+        elif word in ("cd", "pushd"):
+            after = "cd"
         elif word == "-C":
-            pointing = True
+            after = "-C"
         elif word.startswith("-"):
-            continue
-        elif moving:
-            cwd, moving = _real(word, cwd), False
-            yield cwd
+            attached = word[2:]  # make -C/folder, clang -I/folder
+            if "/" in attached and not word.startswith("--"):
+                yield _join(attached, here)
+                pointed = _join(attached, here) if word.startswith("-C") else pointed
+        elif after == "cd":
+            yield (moved := _join(word, here))
+            if "/" in word:
+                yield _join(word, start)
+            here, after = moved, ""
         else:
-            found = [_real(word, base) for base in (cwd, *beside)]
-            yield from found
-            if pointing:
-                beside, pointing = [*beside, *found], False
+            bases = {here, pointed or here} | ({start} if "/" in word else set())
+            yield from (_join(word, base) for base in bases)
+            if after == "-C" and not word.isdigit():  # grep -C 3
+                pointed = _join(word, here)
+            after = ""
 
 
 def _paths(call: Mapping, variables: Mapping[str, str]) -> set[str]:
@@ -254,7 +269,8 @@ def _paths(call: Mapping, variables: Mapping[str, str]) -> set[str]:
             named += [_real(_expand(str(within), variables), named[0])] if within else []
         return set(named)
     if tool in SHELL_TOOLS:
-        return {path for words in _words(str(args.get("command") or "")) for path in _walk(words, cwd, variables)}
+        return {path for words in _words(str(args.get("command") or ""), {"PWD": cwd, **variables})
+                for path in _walk(words, cwd)}
     named = [re.sub(r"^file://", "", t) for t in _texts(args) if "/" in t and "\n" not in t]
     named = [re.sub(r"^PP/", "$PP/", n) for n in named if "://" not in n]  # a connector's way to write $PP
     return {_real(_expand(n, variables), cwd) for n in named}
@@ -343,20 +359,24 @@ def hook(stdin=None) -> int:
 # ------------------------------------------------------------------ the neutraliser
 
 
-def _hidden(wall: Wall) -> re.Pattern | None:
-    """One expression for everything of a wall that must not be read in a shared page."""
+def _hidden(wall: Wall) -> list[re.Pattern]:
+    """What of a wall must not be read in a shared page. One expression each: joined, one
+    could change what another means."""
+    def alone(pattern: str) -> str:  # not inside a longer word; an underscore ends a word here
+        return rf"(?<![^\W_])(?:{pattern})(?![^\W_])"
+
     def loose(name: str) -> str:
-        name = unicodedata.normalize("NFC", name)
-        if re.fullmatch(r"\w{1,%d}" % SHORT_NAME, name):
-            return r"\b%s\b" % name
-        if re.fullmatch(r"[\w ]+", name):  # words: Jo Field, Jo-Field, jo_field, JoField
-            return r"(?:[\s_-]|%20)*".join(name.split())
-        return f"{name}|{re.escape(name)}"  # as an expression, and as written: C++ Corp is both
+        words = [re.escape(w) for w in re.split(r"[\s_-]+", name) if w]
+        if not words or not re.fullmatch(r"[\w\s-]+", name):
+            return name
+        pattern = r"(?:[\s_-]|%20)*".join(words)  # Jo Field, Jo-Field, jo_field, JoField
+        return alone(pattern) if len(name) <= SHORT_NAME else pattern
 
     own = [*(r.split("/")[1] for r in wall.repos), *(os.path.basename(f) for f in wall.folders[:1])]
-    parts = [*(re.escape(r) for r in wall.repos), *(loose(n) for n in wall.names if n),
-             *(r"\b%s\b" % re.escape(o) for o in own if len(o) > SHORT_NAME)]
-    return re.compile("|".join(f"(?:{p})" for p in parts), re.IGNORECASE) if parts else None
+    names = [unicodedata.normalize("NFC", n) for n in wall.names if n]
+    signs = [re.escape(n) for n in names if not re.fullmatch(r"[\w\s-]+", n)]  # as written: C++ Corp
+    return [re.compile(p, re.IGNORECASE) for p in dict.fromkeys(
+        [*map(re.escape, wall.repos), *map(loose, names), *signs, *(alone(loose(o)) for o in own if len(o) > SHORT_NAME)])]
 
 
 def neutralise(text: str, walls: Sequence[Wall]) -> str:
@@ -364,16 +384,22 @@ def neutralise(text: str, walls: Sequence[Wall]) -> str:
 
     A link whose address holds a name keeps its words and loses its address (a rewritten
     address would lead nowhere); a bare address that holds one is withheld. A name written in
-    another way (without its accents, abbreviated) is found only when the wall lists it.
+    another way (without its accents, abbreviated) is found only when the wall lists it, and one
+    of three letters or fewer only where it stands alone.
     """
     for wall in walls:
-        name = _hidden(wall)
-        if name is None:
+        hidden = _hidden(wall)
+
+        def named(part: str, hidden=hidden) -> bool:
+            return any(h.search(part) for h in hidden)
+
+        if not hidden:
             continue
         text = unicodedata.normalize("NFC", text)
-        text = _LINK.sub(lambda m: m[1] if name.search(m[2]) else m[0], text)
-        text = _URL.sub(lambda m: f"(link withheld: {wall.code})" if name.search(m[0]) else m[0], text)
-        text = name.sub(wall.code, text)
+        text = _LINK.sub(lambda m: m[1] if named(m[2]) else m[0], text)
+        text = _URL.sub(lambda m: f"(link withheld: {wall.code})" if named(m[0]) else m[0], text)
+        for name in hidden:
+            text = name.sub(lambda _m: wall.code, text)
     return text
 
 
@@ -384,11 +410,15 @@ def _replace(path: Path, text: str) -> None:
     """Write ``text`` in one step, so no session reads half a file; the file keeps its mode."""
     path = path.resolve()
     handle, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
-    with os.fdopen(handle, "w", encoding="utf-8") as out:
-        out.write(text)
-    if path.exists():
-        shutil.copymode(path, temporary)
-    os.replace(temporary, path)
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8") as out:
+            out.write(text)
+        if path.exists():
+            shutil.copymode(path, temporary)
+        os.replace(temporary, path)
+    except BaseException:
+        os.unlink(temporary)
+        raise
 
 
 def _write_config(**changes) -> None:
@@ -402,39 +432,55 @@ def hook_command() -> str:
     return f"if [ -f {here} ]; then /usr/bin/python3 {here} hook; else echo 'walls: the guard is missing' >&2; fi"
 
 
-def _registered(doc: Mapping) -> list[dict]:
-    """The hook's entries in a settings document."""
-    return [h for e in (doc.get("hooks") or {}).get("PreToolUse") or [] for h in e.get("hooks") or []
-            if "walls/wall.py" in str(h.get("command"))]
+def _entries(doc: object) -> list[dict]:
+    """The ``PreToolUse`` entries of a settings document, or ``ValueError`` for an odd shape."""
+    hooks = doc.get("hooks", {}) if isinstance(doc, dict) else None
+    entries = hooks.get("PreToolUse", []) if isinstance(hooks, dict) else None
+    if not isinstance(entries, list) or not all(
+            isinstance(e, dict) and isinstance(e.get("hooks", []), list)
+            and all(isinstance(h, dict) for h in e.get("hooks", [])) for e in entries):
+        raise ValueError("not the shape of a settings file")
+    return entries
+
+
+def _ours(hook: Mapping) -> bool:
+    return "walls/wall.py" in str(hook.get("command"))
+
+
+def _entry() -> dict:
+    return {"matcher": MATCHER, "hooks": [{"type": "command", "command": hook_command(), "timeout": HOOK_TIMEOUT_S}]}
 
 
 def register(settings: str | Path) -> str:
     """Put the hook in one settings file, once, keeping a dated copy: what was done, in words."""
     path = Path(settings).expanduser()
     doc = json.loads(path.read_text(encoding="utf-8"))
-    ours = _registered(doc)
-    if ours and all(h["command"] == hook_command() for h in ours):
+    entries = _entries(doc)
+    present = [e for e in entries if any(map(_ours, e.get("hooks", [])))]
+    if present == [_entry()]:
         return "already registered"
-    for entry in ours:
-        entry["command"] = hook_command()
-    if not ours:
-        doc.setdefault("hooks", {}).setdefault("PreToolUse", []).append({"matcher": MATCHER, "hooks": [
-            {"type": "command", "command": hook_command(), "timeout": HOOK_TIMEOUT_S}]})
+    kept = [e if e not in present else {**e, "hooks": [h for h in e["hooks"] if not _ours(h)]} for e in entries]
+    doc.setdefault("hooks", {})["PreToolUse"] = [
+        *(e for e, was in zip(kept, entries) if e.get("hooks") or was not in present), _entry()]
+    text = json.dumps(doc, indent=2, ensure_ascii=False) + "\n"
     shutil.copy2(path, path.with_name(f"{path.name}.bak-walls-{time.strftime('%Y%m%dT%H%M%S')}"))
-    _replace(path, json.dumps(doc, indent=2, ensure_ascii=False) + "\n")
-    return "now points to this copy" if ours else "registered"
+    _replace(path, text)
+    return "now points to this copy" if present else "registered"
 
 
 def registration(settings: str | Path) -> str:
     """Whether the hook in one settings file is there and would run, in words."""
     try:
-        commands = [str(h["command"]) for h in _registered(json.loads(Path(settings).read_text(encoding="utf-8")))]
+        entries = _entries(json.loads(Path(settings).read_text(encoding="utf-8")))
+        present = [(e.get("matcher"), str(h["command"])) for e in entries for h in e.get("hooks", []) if _ours(h)]
+        scripts = [w for _, c in present for w in shlex.split(c) if w.endswith("walls/wall.py")]
     except (OSError, ValueError):
         return "cannot be read"
-    if not commands:
+    if not present:
         return "not registered"
-    scripts = [w for c in commands for w in _SPLIT.split(c) if w.endswith("walls/wall.py")]
-    return "registered" if all(map(os.path.isfile, scripts)) else "registered, but its file is gone: run install again"
+    if not all(map(os.path.isfile, scripts)):
+        return "registered, but its file is gone: run install again"
+    return "registered" if all(m == MATCHER for m, _ in present) else "registered for some tools only: run install again"
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -460,7 +506,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         for path in settings:
             try:
                 print(f"{path}: {register(path)}")
-            except (OSError, ValueError, AttributeError) as exc:
+            except (OSError, ValueError) as exc:
                 failed = True
                 print(f"{path}: left as it was ({type(exc).__name__})", file=sys.stderr)
     elif args.command in ("on", "off"):

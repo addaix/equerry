@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 import unicodedata
 from pathlib import Path
 
@@ -105,7 +106,10 @@ def test_known_gap_a_search_from_above_is_not_seen(world):
 @pytest.mark.parametrize("command", [
     "pushd .. && cat acme-port/PLAN.md", "cd -- .. && cat acme-port/PLAN.md", "cd -P .. ; cat acme-port/PLAN.md",
     "git -C .. show HEAD:x acme-port/PLAN.md", "gh repo view acme-port", "gh repo clone acme-port x",
-    "make -C../acme-port all", 'bash -c "cat ../acme-port/PLAN.md"', "cat <<X\nit's\nX\ncat ../acme-port/PLAN.md"])
+    "make -C../acme-port all", "mkdir -p build && (cd build && cmake ..) && cat ../acme-port/PLAN.md",
+    "(cd /tmp && ls); cat ../acme-port/PLAN.md", "cd nosuch/x || cat ../acme-port/PLAN.md", "cd && cat $OLDPWD/x ../acme-port/a",
+    "curl -d @../acme-port/PLAN.md x", "docker run -v $PWD/../acme-port:/w x", "clang -I../acme-port a.c",
+    "PYTHONPATH=/x:../acme-port/src python a.py", "cat {../acme-port/PLAN.md,x}", "cat ${PP}/projects/acme-port/PLAN.md", 'bash -c "cat ../acme-port/PLAN.md"', "cat <<X\nit's\nX\ncat ../acme-port/PLAN.md"])
 def test_other_ways_to_say_the_same_folder(world, command):
     assert world("Bash", {"command": command}), command
 
@@ -166,6 +170,22 @@ def test_a_name_that_is_no_expression_keeps_the_wall_and_is_hidden(world):
     assert walls.neutralise("for C++ Corp", walls.load([world.pp / "projects"])) == "for larkspur"
 
 
+def test_many_folders_and_long_commands_stay_quick(world):
+    lines = "\n".join(f"git -C ../garden{i} log | grep -C 3 x" for i in range(60))
+    long = "cat <<X > a\n" + "\n".join(f"word{i} a/b{i}" for i in range(20_000)) + "\nX"
+    for command in (lines, long):
+        begun = time.monotonic()
+        assert world("Bash", {"command": command}) is None
+        assert time.monotonic() - begun < walls.wall.HOOK_TIMEOUT_S / 2
+    assert world("Bash", {"command": lines + "\ncat ../acme-port/PLAN.md"})
+
+
+@pytest.mark.parametrize("command", ["", "cd", "cd -", "echo 'it", "cat a\0b", "cd &&", "-C", "git -C"])
+def test_odd_commands_pass_quietly(world, command):
+    assert world("Bash", {"command": command}) is None
+    assert world("Bash", {"command": 3}) is None and world("Read", {}) is None
+
+
 def test_the_switch(world):
     env = {**os.environ, "HOME": str(world.home), walls.CONFIG_ENV: str(world.config)}
     call = ("Read", {"file_path": str(world.port / "PLAN.md")})
@@ -211,6 +231,29 @@ def test_install_repairs_a_dead_registration_and_keeps_the_files_mode(tmp_path, 
         assert path.stat().st_mode & 0o777 == 0o600
 
 
+def test_install_mends_a_narrow_matcher_and_leaves_odd_files(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv(walls.CONFIG_ENV, str(tmp_path / "c.json"))
+    other = {"type": "command", "command": "mine"}
+    files = {"a": {"hooks": {"PreToolUse": 5}}, "b": [], "c": {"hooks": {"PreToolUse": ["x"]}}, "d": {"x": "\ud83d"},
+             "z": {"hooks": {"PreToolUse": [{"matcher": "Read", "hooks": [other, {"command": walls.wall.hook_command()}]}]}}}
+    for name, doc in files.items():
+        (tmp_path / name).write_text(json.dumps(doc))
+    ask = [x for name in files for x in ("--settings", str(tmp_path / name))]
+    assert walls.main(["status", *ask]) == 0
+    assert "for some tools only" in capsys.readouterr().out
+    before = {name: (tmp_path / name).read_text() for name in "abcd"}
+    assert walls.main(["install", "--root", str(tmp_path), *ask]) == 1
+    assert {name: (tmp_path / name).read_text() for name in "abcd"} == before
+    assert not list(tmp_path.glob(".*"))  # no half-written file is left
+    first, ours = json.loads((tmp_path / "z").read_text())["hooks"]["PreToolUse"]
+    assert first == {"matcher": "Read", "hooks": [other]} and ours["matcher"] == walls.wall.MATCHER
+
+
+def test_names_that_would_spoil_each_other():
+    wall = walls.Wall("larkspur", (), names=(r"(a)b\1", r"(z)orb\1", "(?i)acme"))
+    assert walls.neutralise("aba, zorbz, ACME", [wall]) == "larkspur, larkspur, larkspur"
+
+
 def test_neutralise_keeps_the_text_around_an_address_and_short_words():
     wall = walls.Wall("larkspur", ("/p/oak-house",), repos=("example/tiller",), names=("acme", "Jo Field", "ace"))
     for before, after in [
@@ -218,6 +261,8 @@ def test_neutralise_keeps_the_text_around_an_address_and_short_words():
         ("|https://x.org/acme/1|next|", "|(link withheld: larkspur)|next|"),
         ("Jo-Field, jo_field, JoField, Jo%20Field, Jo\nField", ", ".join(["larkspur"] * 5)),
         ("a workplace interface, ACE", "a workplace interface, larkspur"),
+        ("acme_port, claude/acme_fix, AcmeCorp, my_tiller", "larkspur_port, claude/larkspur_fix, larkspurCorp, my_larkspur"),
+        ("OakHouse, oak_house_2", "larkspur, larkspur_2"),
         ("~/p/tiller and oak-house", "~/p/larkspur and larkspur"),
     ]:
         assert walls.neutralise(before, [wall]) == after
