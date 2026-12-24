@@ -691,7 +691,7 @@ _ANSWERABLE: dict[str, Callable[[Any], bool]] = {
     "state": lambda v: isinstance(v, str),
     "revision": lambda v: isinstance(v, int) or (isinstance(v, float) and v.is_integer()),  # as JSON Schema's integer
     "last_response": lambda v: not v or isinstance(v, dict),
-    "owner": lambda v: v is None or isinstance(v, str),
+    "owner": lambda v: not isinstance(v, (list, dict)),
 }
 
 
@@ -705,7 +705,7 @@ def _stored_item(desk: Desk, item_id: str) -> tuple[dict[str, Any], str]:
     except RecursionError:
         raise ValueError(f"the item {item_id!r} is nested too deep") from None
     if (not isinstance(item, dict) or not all(ok(item.get(k)) for k, ok in _ANSWERABLE.items())
-            or not isinstance(item.get("allowed_responses", []), list)):
+            or not isinstance(item.get("allowed_responses", []), (list, str, dict))):
         raise ValueError(f"the item {item_id!r} is not an item")
     return item, version
 
@@ -886,7 +886,7 @@ def _attach_expectations(desk: Desk, log: EventLog, now: str) -> list[dict[str, 
             settle(key, "later")
             continue
         expectation = {"text": expect["text"], "check_at": expect["check_at"], "key": key,
-                       "revision": last["revision"], "by": last["by"], "at": last["at"]}
+                       "revision": last.get("revision"), "by": last.get("by"), "at": last.get("at")}
         new = {**item, "expectation": expectation, "updated": now}
         if problems := errors(new, "Item"):
             events += _refuse_expectation(desk, key, expect["item"], last, problems[0], log, now)

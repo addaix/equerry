@@ -80,7 +80,8 @@ def test_its_answer_waits_and_applies_once_the_file_reads_again(desk, content):
     assert get_item(desk, item["id"])["state"] == "completed"
 
 
-@pytest.mark.parametrize("odd", [{"revision": 1.0}, {"last_response": None}, {"last_response": []}, {"owner": None}, {"id": None},
+@pytest.mark.parametrize("odd", [{"revision": 1.0}, {"last_response": None}, {"last_response": []}, {"owner": None}, {"owner": 3}, {"owner": True},
+                                 {"allowed_responses": "accept"}, {"allowed_responses": {"accept": 1}}, {"id": None},
                                  {"expectation": None}, {"expectation": "soon"}], ids=str)
 def test_an_odd_item_that_can_still_be_answered_is(desk, odd):
     """What a hand edit or another program may write, and an answer never needed otherwise."""
@@ -92,6 +93,43 @@ def test_an_odd_item_that_can_still_be_answered_is(desk, odd):
     after = json.loads(path.read_text())
     assert after["state"] == "completed"
     assert apply(desk, machine="m1", now=NOW)["waiting"] == []
+
+
+def _damage(desk, item, **odd):
+    path = desk.items.rootdir / file_name(item["id"])
+    doc = {**json.loads(path.read_text()), **odd}
+    path.write_text(json.dumps({k: v for k, v in doc.items() if v != "absent"}))
+    return path
+
+
+@pytest.mark.parametrize("lost", ["revision", "by", "at"])
+def test_an_answer_that_lost_a_field_on_its_item_stops_no_other_expectation(desk, lost):
+    expect = {"text": "It builds.", "check_at": "2026-12-08T06:00:00Z"}
+    odd, good = _raise(desk, "a"), _raise(desk, "b")
+    for item in (odd, good):
+        respond(desk, _answer(item), machine="m1", now=NOW)
+    last = get_item(desk, odd["id"])["last_response"]
+    _damage(desk, odd, last_response={k: v for k, v in last.items() if k != lost})
+    for item in (odd, good):
+        record(desk, _answer(item, expect=expect), machine="m1")
+    apply(desk, machine="m1", now=NOW)
+    apply(desk, machine="m1", now=NOW)
+    assert get_item(desk, good["id"])["expectation"]["text"] == "It builds."
+    assert len(_refusals(desk)) == 1  # said once
+
+
+@pytest.mark.parametrize("odd, attached", [({"id": "itm-other"}, True), ({"expectation": "soon"}, True), ({"expectation": ["x"]}, True),
+                                           ({"id": "absent"}, False), ({"id": None}, False)], ids=str)
+def test_an_expectation_goes_to_the_item_its_answer_names(desk, odd, attached):
+    item = _raise(desk)
+    respond(desk, _answer(item), machine="m1", now=NOW)
+    path = _damage(desk, item, **odd)
+    record(desk, _answer(item, expect={"text": "It builds.", "check_at": "2026-12-08T06:00:00Z"}), machine="m1")
+    [event] = apply(desk, machine="m1", now=NOW)["events"]
+    assert event["subject"] == item["id"]
+    assert event["type"] == ("equerry.item.annotated" if attached else "equerry.item.refused")
+    after = json.loads(path.read_text()).get("expectation")
+    assert (isinstance(after, dict) and after["text"] == "It builds.") is attached
 
 
 def test_an_item_file_that_cannot_be_opened_waits_too(desk):
