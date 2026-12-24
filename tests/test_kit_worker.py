@@ -1,6 +1,8 @@
 """The daily worker, when the updater ran but there was nothing it could apply: what is live stays."""
 
+import json
 import os
+import re
 import shutil
 import subprocess
 
@@ -121,4 +123,36 @@ def test_an_updater_that_can_apply_nothing_gives_way_to_the_one_before(updated):
     ran = []
     bootstrap.worker(home, runner=_runner("--source", str(_refused_release(tmp)), ran=ran))
     assert ran == [("update", 1), ("update", 1)]  # generation 1's, then generation 0's
+    assert _links(home) == (1, 1)
+
+
+@pytest.mark.parametrize("bad", ["version", "files", "timeout"])
+def test_a_release_with_a_value_of_another_type_is_refused_and_not_kept(updated, bad):
+    home, tmp = updated
+    source = make_source(tmp / "v3", tag="3", version="1.0.2")
+    if bad == "timeout":
+        rows = source / "hooks/registrations.json"
+        rows.write_text(re.sub(r'"timeout": *\d+', '"timeout": "soon"', rows.read_text()))
+        assert "soon" in rows.read_text()
+    write_release(source)
+    manifest = json.loads((source / "release.json").read_text())
+    if bad == "version":
+        manifest["version"] = 2
+    elif bad == "files":
+        next(c for c in manifest["components"] if c["kind"] == "instruction")["files"] = []
+    (source / "release.json").write_text(json.dumps(manifest))
+    assert run_update(home=home, source=source, yes=True).status == "refused"
+    assert _links(home) == (1, 0) and st.generation_numbers(st.layout(home)) == [0, 1]
+
+
+def test_a_self_check_that_stops_halfway_is_run_again(updated, monkeypatch):
+    home, tmp = updated
+
+    def stop(*args, **kw):
+        raise KeyboardInterrupt
+    with monkeypatch.context() as patch:
+        patch.setattr(up, "switch_generation", stop)
+        with pytest.raises(KeyboardInterrupt):
+            up.run_selfcheck(home=home, number=1)
+    bootstrap.worker(home, runner=_runner("--url", str(tmp / "nothing")))
     assert _links(home) == (1, 1)

@@ -1,5 +1,7 @@
 """A held item after an update: what waits for the person's yes is what the live release ships."""
 
+import json
+
 import pytest
 
 from equerry.kit import state as st, update as up
@@ -178,3 +180,84 @@ def test_a_held_item_the_new_release_no_longer_ships_waits_for_nothing(tmp_path,
     assert run_update(home=home, source=v3, yes=True).status == "applied"
     assert set(_held(home)) == {"skill:extra"} and mine.read_text() == "not even frontmatter\n"
     assert up.session_health(st.layout(home), health=up.run_checks) == []
+
+
+@pytest.fixture
+def occupied(tmp_path, monkeypatch):
+    """A release that ships ``extra`` is about to be applied where the person has an ``extra`` of their own."""
+    v1 = make_source(tmp_path / "v1", tag="1")
+    home = make_home(tmp_path)
+    run_adopt(home=home, source=v1)
+    mine = home / ".claude/skills/extra/SKILL.md"
+    mine.parent.mkdir()
+    mine.write_text("not even frontmatter\n")
+    monkeypatch.setattr("equerry.kit.release.SHIPPED_SKILLS", ("fix-at-source", "equerry-project", "extra"))
+    source = make_source(tmp_path / "v2", tag="2", version="1.0.2", extra_skill="extra")
+    run_update(home=home, source=source, yes=True)
+    accept("1.0.2", home=home)  # it ships one skill more than was accepted
+    return home, source, mine
+
+
+def test_what_the_person_has_at_a_new_path_is_held_before_anything_else_can_fail(occupied, monkeypatch):
+    home, source, mine = occupied
+
+    def busy(*args, **kw):
+        raise KeyboardInterrupt
+    calls, real = [], up.settle
+    monkeypatch.setattr(up, "settle", lambda *a, **kw: busy() if _current(home) == 1 else calls.append(1) or real(*a, **kw))
+    with pytest.raises(KeyboardInterrupt):
+        run_update(home=home, source=source, yes=True)
+    monkeypatch.setattr(up, "settle", real)
+    assert _current(home) == 1 and _held(home)["skill:extra"]["generation"] == 1
+    assert up.run_selfcheck(home=home, number=1).status == "up-to-date"  # not undone
+    assert mine.read_text() == "not even frontmatter\n"
+
+
+def test_a_health_problem_of_the_kits_own_link_still_undoes_the_release(occupied):
+    home, source, _ = occupied
+
+    def health(**kw):
+        return ["skill:fix-at-source: broken"] if "skill:fix-at-source" not in kw.get("optional", ()) else []
+    assert run_update(home=home, source=source, yes=True, health=health).status == "rolled-back"
+    assert _current(home) == 0
+
+
+def test_a_script_of_the_persons_at_a_new_hooks_path_undoes_the_release(tmp_path):
+    """Held and applied, its settings entry would run what the person has there."""
+    v1 = make_source(tmp_path / "v1", tag="1")
+    home = make_home(tmp_path)
+    run_adopt(home=home, source=v1)
+    mine = home / ".claude/hooks/another.py"
+    mine.write_text("import sys\nsys.exit(3)  # a tool of mine\n")
+    source = make_source(tmp_path / "v2", tag="2", version="1.0.2")
+    (source / "hooks/another.py").write_text("import json, sys\njson.load(sys.stdin)\nsys.exit(0)\n")
+    rows = json.loads((source / "hooks/registrations.json").read_text())
+    rows["hooks"].append({"file": "another.py", "event": "Stop", "timeout": 10})
+    (source / "hooks/registrations.json").write_text(json.dumps(rows))
+    run_update(home=home, source=source, yes=True)
+    assert accept("1.0.2", home=home).status == "applied"
+    assert run_update(home=home, source=source, yes=True).status == "rolled-back"
+    assert _current(home) == 0 and "a tool of mine" in mine.read_text()
+    assert "another.py" not in (home / ".claude/settings.json").read_text()
+
+
+@pytest.mark.parametrize("item", ["skill:fix-at-source", "hook:fix_at_source.py"])
+@pytest.mark.parametrize("at", ["staged copy", "link"])
+def test_an_accept_that_fails_midway_never_leaves_the_path_empty_for_good(edited, monkeypatch, item, at):
+    home, tmp, before = edited
+
+    def full(*args, **kw):
+        raise OSError(28, "No space left on device")
+    with monkeypatch.context() as patch:
+        if at == "link":
+            patch.setattr(up, "place_links", full)
+        else:
+            real = up.shutil.move
+            patch.setattr(up.shutil, "move", lambda a, b: full() if "pending" in str(a) else real(a, b))
+        assert accept(item, home=home).status == "error"
+    if at == "staged copy":
+        assert _paths(home)[item].read_text() == before[item]  # nothing of theirs moved yet
+    assert _update(home, tmp, 3).status == "applied"
+    assert _paths(home)[item].is_file()
+    if at == "link":
+        assert item not in _held(home) and "3" in _paths(home)[item].read_text()

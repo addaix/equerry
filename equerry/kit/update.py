@@ -188,10 +188,12 @@ def session_health(lay: st.Layout, *, health: HealthCheck) -> list[str]:
 def sync_regions(lay: st.Layout, release: dict, *, block_mode: str) -> None:
     """Bring the links, the shared regions and the bootstrap in line with the live release, under the
     conffile rule; edited ones are held with the shipped text staged under ``pending/``, and staged
-    again from the live release when another generation was live before.
+    again from the live release when another generation was live before. A held skill or hook whose live path
+    is empty waits for nothing (an ``accept`` that stopped midway): the shipped one is put there.
 
     Safe to run any number of times. May raise :class:`regions.Conflict` (see :func:`settle`)."""
     _restage_held(lay, release)
+    _place_held_and_gone(lay, release)
     state = st.load_state(lay)
     skip = optional_components(state)
     base = lay.current
@@ -223,6 +225,28 @@ def copy_pending(lay: st.Layout, comp: dict, number: int) -> Path:
         pending.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src, pending) if src.is_file() else shutil.copytree(src, pending)
     return pending
+
+
+def _fill_generations(lay: st.Layout, placement: dict) -> None:
+    """Move an item staged under ``pending/`` to its place, in every generation that lacks it there (only adopt
+    leaves one so): any of them may be live again, and the link goes through ``current``."""
+    for number in st.generation_numbers(lay):
+        pending = lay.generation(number) / "pending" / placement["target"]
+        dest = lay.generation(number) / placement["target"]
+        if pending.exists() and not dest.exists():
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(pending), str(dest))
+
+
+def _place_held_and_gone(lay: st.Layout, release: dict) -> None:
+    """End the hold of each skill or hook with nothing at its live path, so that it is linked like the others."""
+    held = {h["item"] for h in st.load_state(lay)["held"]}
+    for comp in component(release, "skill") + component(release, "hook"):
+        live = lay.home / comp["placement"]["live"]
+        if comp["id"] in held and not (live.exists() or live.is_symlink()):
+            _fill_generations(lay, comp["placement"])
+            st.edit_state(lay, lambda s, i=comp["id"]: s.update(held=[h for h in s["held"] if h["item"] != i]))
+            st.log(lay, "nothing-held", item=comp["id"])
 
 
 def _restage_held(lay: st.Layout, release: dict) -> None:
@@ -304,10 +328,10 @@ def running_generation() -> int | None:
 
 def mark_verified(lay: st.Layout, number: int) -> None:
     """Record that generation ``number``'s updater completed a run, and make it ``last-good`` if it is live."""
+    if st.link_generation(lay.current) == number:  # first: stopped in between, the self-check is run again
+        switch_generation(lay, lay.last_good, number)
     st.edit_state(lay, lambda s: s["kit_code_verified"].__setitem__(
         slice(None), sorted(set(s["kit_code_verified"]) | {number})))
-    if st.link_generation(lay.current) == number:
-        switch_generation(lay, lay.last_good, number)
     st.log(lay, "verified", generation=number)
 
 
@@ -407,7 +431,10 @@ def _stage_and_switch(lay: st.Layout, src: Path, release: dict, caps: dict, labe
                       health: HealthCheck) -> Outcome:
     shown = st.safe_text(label)
     number = stage_release(lay, release, src)
-    problems = preflight(lay, lay.generation(number), release, block_mode=block_mode)
+    try:
+        problems = preflight(lay, lay.generation(number), release, block_mode=block_mode)
+    except (VerificationError, *UNREADABLE) as exc:  # its files are not what a release's are
+        problems = [f"it could not be tried ({type(exc).__name__})"]
     if problems:
         move_to_trash(lay, lay.generation(number), reason="refused")
         return _refuse(lay, label, "preflight failed: " + "; ".join(problems))
@@ -416,7 +443,8 @@ def _stage_and_switch(lay: st.Layout, src: Path, release: dict, caps: dict, labe
         switch_generation(lay, lay.current, number)
         optional = optional_components(st.load_state(lay))
         links, created = place_links(lay, release, base=lay.current, skip=optional)
-        theirs = {item for item, (status, _) in links.items() if status == "held"}  # settle records the hold
+        # not a hook: its settings entry would run what the person has there
+        theirs = {i for i, (status, _) in links.items() if status == "held" and i.startswith("skill:")}
         problems = health(home=lay.home, base=lay.current, release=release, settled=False, optional=optional | theirs)
         if problems:
             switch_generation(lay, lay.current, previous)
@@ -429,6 +457,8 @@ def _stage_and_switch(lay: st.Layout, src: Path, release: dict, caps: dict, labe
         st.notify(lay, f"equerry kit: release {shown} failed its health check and was undone.")
         hold(lay, f"release:{label}", reason)
         return Outcome("rolled-back", reason, previous)
+    for item in sorted(theirs):
+        _stage_pending(lay, release, item, number)
     settle(lay, block_mode=block_mode)
     moved = prune_generations(lay)
     st.edit_state(lay, lambda s: s.update(release={"version": release["version"], "commit": release["commit"]},
@@ -497,6 +527,7 @@ def _promote_pending(lay: st.Layout, held: dict, *, block_mode: str) -> None:
     comp = next(c for c in release["components"] if c["id"] == held["item"])
     placement = comp["placement"]
     if comp["kind"] in ("skill", "hook"):
+        _fill_generations(lay, placement)  # before theirs is moved: this can fail (a full disk)
         live = lay.home / placement["live"]
         if (live.exists() or live.is_symlink()) and not is_ours(lay, live):
             move_to_trash(lay, live, reason="replaced")
@@ -518,12 +549,6 @@ def _promote_pending(lay: st.Layout, held: dict, *, block_mode: str) -> None:
         gone = regions.remove_commands(path, known | odd)
         if gone:
             _trash_text(lay, comp["id"], json.dumps(gone, indent=2, ensure_ascii=False) + "\n")
-    for number in st.generation_numbers(lay):  # any of them may be live again, and the link goes through `current`
-        pending = lay.generation(number) / "pending" / placement["target"]
-        dest = lay.generation(number) / placement["target"]
-        if pending.exists() and not dest.exists():  # only adopt stages an item the generation itself does not hold
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            shutil.move(str(pending), str(dest))
     others = frozenset(c["id"] for c in release["components"] if c["id"] != comp["id"])
     place_links(lay, release, base=lay.current, skip=others)
     written = place_regions(lay, release, base=lay.current, recorded={}, block_mode=block_mode, skip=others,

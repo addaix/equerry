@@ -351,9 +351,9 @@ def validate_release(release: dict) -> dict:
     """Check a manifest's shape, versions, ids, paths and placements; returns it, or raises
     :class:`VerificationError`. Called on every load, before anything is staged or placed."""
     try:
-        if release.get("schema") != SCHEMA or not _VERSION.match(str(release["version"])):
+        if release.get("schema") != SCHEMA or not _VERSION.match(release["version"]):
             raise VerificationError("unsupported manifest or unsafe version")
-        if release["commit"] is not None and not _COMMIT.match(str(release["commit"])):
+        if release["commit"] is not None and not _COMMIT.match(release["commit"]):
             raise VerificationError("unsafe commit id")
         seen = set()
         for comp in release["components"]:
