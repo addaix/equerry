@@ -351,6 +351,36 @@ def test_a_link_to_nothing_in_an_edited_skill_stops_no_adopt(tmp_path, monkeypat
     assert run_uninstall(home=home).status == "applied"
 
 
+def test_a_link_to_nothing_in_a_skill_stops_no_staging(tmp_path, monkeypatch):
+    home, v1 = make_home(tmp_path), make_source(tmp_path / "v1", tag="1")
+    _interrupt(monkeypatch, home, v1)
+    live = home / SKILL
+    (live / ".#SKILL.md").symlink_to("someone@somewhere.123")
+    live.unlink()
+    live.mkdir()
+    (live / "SKILL.md").write_text("---\nname: fix-at-source\ndescription: mine\n---\nMine.\n")
+    assert run_adopt(home=home, source=v1).status == "applied" and _held(home) == ["skill:fix-at-source"]
+
+
+def test_a_link_to_nothing_in_a_copied_skill_stops_no_adopt(tmp_path):
+    home, v1 = make_home(tmp_path), make_source(tmp_path / "v1", tag="1")
+    copy_install(home, v1)
+    (home / SKILL / ".#SKILL.md").symlink_to("someone@somewhere.123")
+    assert run_adopt(home=home, source=v1).status == "applied"
+    assert "Body 1" in (home / SKILL / "SKILL.md").read_text()
+
+
+@pytest.mark.parametrize("state", ["", "{", "[]", '{"declined": null}'])
+def test_going_back_does_not_need_a_whole_state(tmp_path, state):
+    home, lay = make_home(tmp_path), st.layout(tmp_path / "home")
+    run_adopt(home=home, source=make_source(tmp_path / "v1", tag="1"))
+    run_update(home=home, source=make_source(tmp_path / "v2", tag="2", version="1.0.1"), yes=True)
+    lay.state_file.write_text(state)
+    with contextlib.suppress(Exception):  # what cannot be written down is said as before
+        rollback(home=home)
+    assert st.link_generation(lay.current) == 0
+
+
 def test_an_edit_in_a_generation_whose_manifest_is_damaged_is_held(tmp_path, monkeypatch):
     home = make_home(tmp_path)
     _interrupt(monkeypatch, home, make_source(tmp_path / "v1", tag="1"))
@@ -370,12 +400,16 @@ def test_entries_of_another_form_stop_no_adopt(tmp_path, entries):
     assert run_adopt(home=home, source=v1).status == "applied"
 
 
-def test_an_uninstall_of_an_adopt_cut_short_says_so(tmp_path):
+@pytest.mark.parametrize("finished", [False, True])
+def test_an_uninstall_without_its_live_generation_says_what_to_do(tmp_path, monkeypatch, finished):
     home, v1 = make_home(tmp_path), make_source(tmp_path / "v1", tag="1")
-    run_adopt(home=home, source=v1)
+    _interrupt(monkeypatch, home, v1)
+    if finished:
+        run_adopt(home=home, source=v1)
     lay = st.layout(home)
     lay.generation(0).rename(tmp_path / "away")
-    assert run_uninstall(home=home).status == "error"
+    said = run_uninstall(home=home)
+    assert said.status == "error" and ("put it back" if finished else "run `adopt` first") in said.message
     (tmp_path / "away").rename(lay.generation(0))
     assert run_uninstall(home=home).status == "applied"
 

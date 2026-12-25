@@ -245,7 +245,7 @@ def _build_gen0(lay: st.Layout, src: Path, release: dict, left: dict | None = No
         elif action == "adopt" and comp["kind"] in ("skill", "hook"):
             live = live_path(lay.home, comp)
             dest.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copytree(live, dest) if live.is_dir() else shutil.copy2(live, dest)
+            shutil.copytree(live, dest, ignore_dangling_symlinks=True) if live.is_dir() else shutil.copy2(live, dest)
             copied[comp["id"]] = digest
         elif action == "adopt":  # a block: keep the old text as the generation's file
             found = regions.find_region(_read_claude_md(lay), comp["placement"]["region"])
@@ -293,7 +293,7 @@ def _keep_edits(lay: st.Layout, gen: Path) -> None:
     except (VerificationError, *UNREADABLE):
         for folder in ("skills", "hooks"):
             for origin in sorted((gen / folder).iterdir()) if (gen / folder).is_dir() else ():
-                _put_back(lay, lay.claude_dir / folder / origin.name, origin)
+                _put_back(lay, lay.claude_dir / folder / origin.name, origin if origin.exists() else None)
         return
     for comp in component(release, "skill") + component(release, "hook"):
         origin = gen / comp["placement"]["target"]
@@ -392,9 +392,10 @@ def run_uninstall(*, home: str | Path | None = None) -> Outcome:
     now = st.link_generation(lay.current)
     if now is None:
         return Outcome("not-installed", "nothing is adopted")
-    if not lay.current.exists():
-        return Outcome("error", "an adopt was cut short; run `adopt` first, then `uninstall`")
     state = st.load_state(lay)
+    if not lay.current.exists():
+        return Outcome("error", "an adopt was cut short; run `adopt` first, then `uninstall`" if state["accepted"] is None
+                       else f"the live generation, ~/{st.home_relative(lay, lay.generation(now))}, is missing; put it back first")
     release = load_release(lay.current)
     sources = [lay.generation(n) for n in (0, st.link_generation(lay.last_good), now)
                if n is not None and lay.generation(n).is_dir()]

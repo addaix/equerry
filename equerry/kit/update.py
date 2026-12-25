@@ -230,7 +230,7 @@ def copy_pending(lay: st.Layout, comp: dict, number: int) -> Path:
     for old in (tmp, pending):
         if old.exists():
             move_to_trash(lay, old, reason="unfinished")
-    shutil.copy2(src, tmp) if src.is_file() else shutil.copytree(src, tmp)
+    shutil.copy2(src, tmp) if src.is_file() else shutil.copytree(src, tmp, ignore_dangling_symlinks=True)
     tmp.rename(pending)
     return pending
 
@@ -500,7 +500,11 @@ def rollback(*, home: str | Path | None = None) -> Outcome:
     now = st.link_generation(lay.current)
     if now is None:
         return Outcome("not-installed", "nothing is adopted yet")
-    if st.load_state(lay)["uninstalled"]:
+    try:
+        uninstalled = st.load_state(lay)["uninstalled"]
+    except UNREADABLE:  # not a state: what is live can still go back
+        uninstalled = False
+    if uninstalled:
         return Outcome("error", "uninstalled: run `adopt` to install again")
     left = release_label(load_release(lay.current))
     if not rollback_to_last_good(lay, why="requested"):
@@ -513,7 +517,7 @@ def rollback(*, home: str | Path | None = None) -> Outcome:
     hold(lay, f"release:{left}", "rolled back at your request")
     try:  # the link of an item the release left had dropped; should it fail, the next run places it
         place_links(lay, load_release(lay.current), base=lay.current, skip=optional_components(st.load_state(lay)))
-    except (OSError, VerificationError, PlacementError) as exc:
+    except (VerificationError, PlacementError, *UNREADABLE) as exc:
         st.log(lay, "sync-failed", why=type(exc).__name__)
     return Outcome("rolled-back", f"current is generation {st.link_generation(lay.current)}",
                    st.link_generation(lay.current))
