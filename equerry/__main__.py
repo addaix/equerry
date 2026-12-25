@@ -35,6 +35,9 @@ def decode_hint(param, hint):
 REFUSING = frozenset({"attempt", "record-outcome"})
 REFUSED_EXIT = 3
 
+#: What to install for the commands that are not one of ``main``'s stdlib ones, in double quotes, which every shell takes.
+CLI_INSTALL = '"equerry[cli] @ git+https://github.com/addaix/equerry"'
+
 
 def main(argv=None) -> int:
     """Dispatch the functions of :mod:`equerry.tools` as subcommands, printing JSON."""
@@ -73,8 +76,15 @@ def main(argv=None) -> int:
 
     import dataclasses
 
-    import cw
-    from cw.egress import json_egress
+    try:
+        import cw
+        from cw.egress import json_egress
+    except ModuleNotFoundError as exc:
+        if (exc.name or "").partition(".")[0] != "cw":
+            raise
+        print(f"equerry: this needs the cli extra (kit, ask, projects, client, walls and catalogue do not): "
+              f"pip install {CLI_INSTALL}, or uv tool install with the same", file=sys.stderr)
+        return 1
 
     from equerry.tools import TOOLS
 
