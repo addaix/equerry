@@ -234,7 +234,8 @@ Known = dict[str, tuple[str, bool]]
 
 def _join(word: str, base: str, known: Known) -> str:
     """``_real(word, base)`` for an already real ``base``, asking the disk once for each part
-    of a path, and not at all for what is below a folder that does not exist."""
+    of a path (again for the parts of where a link leads), and not at all for what is below
+    a folder that does not exist."""
     if os.sep != "/" or "\0" in word:
         return _real(word, base)
     word = os.path.expanduser(word)
@@ -252,11 +253,11 @@ def _join(word: str, base: str, known: Known) -> str:
         if path not in known:
             try:
                 link = stat.S_ISLNK(os.lstat(path).st_mode)
-            except OSError:
+            except (OSError, ValueError):  # not there, or no name a file can have
                 known[path] = (path, False)
             else:
                 real = os.path.realpath(path) if link else path
-                # of links that lead to each other, one is left: it opens nothing
+                # still a link: of links that lead to each other, which open nothing
                 known[path] = (real, not (link and os.path.islink(real)))
         here, there = known[path]
     return here

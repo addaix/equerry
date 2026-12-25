@@ -197,12 +197,24 @@ def test_the_disk_is_asked_about_each_part_of_a_path_once(world, monkeypatch):
     assert asked <= few + 500 + 2
 
 
-def test_a_path_through_links_is_where_they_lead(world, monkeypatch):
+@pytest.mark.parametrize("odd", ["\ud83d", "a/\ud83d", "x" * 300, "é/ü"])
+def test_a_word_that_is_no_file_name_leaves_the_wall_up(world, odd):
+    assert world("Bash", {"command": f"cat {world.port}/PLAN.md; echo {odd}"})
+    assert world("Bash", {"command": f"cd {world.port} && git commit -m 'fix {odd}'"})
+    assert world("Bash", {"command": f"echo {odd}"}) is None
+
+
+def test_only_a_folder_given_with_big_c_is_where_later_words_start(world):
+    assert world("Bash", {"command": "make -C/" + str(world.port.parent).lstrip("/") + " acme-port"})
+    assert world("Bash", {"command": "clang -I/" + str(world.port.parent).lstrip("/") + " acme-port"}) is None
+
+
+def test_a_path_through_links_is_where_they_lead(world):
     here = world.other
     for name, to in {"up": "..", "in": "../acme-port", "chain": "in", "one": "two", "two": "one", "file": "a"}.items():
         (here / name).symlink_to(to)
     (here / "a").write_text("x")
-    words = ["up/acme-port/x", "chain/../garden/a", "none/../in", "in/none/..", "./file", "file/x", "one/x", "one/../in",
+    words = ["up/acme-port/x", "up/garden/in/x", "chain/../garden/a", "none/../in", "in/none/..", "./file", "file/x", "one/x", "one/../in",
              "~/x", "/", "//", "..", "", "in//.//x", f"{here}/up/up", "PLAN.md"]
     known = {}
     for word in words:
