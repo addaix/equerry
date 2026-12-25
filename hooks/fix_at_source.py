@@ -54,9 +54,13 @@ documented in the skill's ``references/settings.md``.
 
 The event log (setting ``event_log``; ``$FIX_AT_SOURCE_LOG`` overrides it) is the hook's
 documented output for readers such as a weekly look. One JSON line per event, metadata
-only, never prompt text: ``{"v": 1, "ts", "session", "cwd", "event"}``, where ``event`` is
+only, never prompt text: ``{"v": 2, "ts", "session", "cwd", "event"}``, where ``ts`` is UTC with
+a ``Z`` (in lines with ``"v": 1``, the local time of the machine, with no zone) and ``event`` is
 ``trigger-prompt``, ``trigger-fix-commit``, ``stop-block`` or ``writeback-seen`` (logged
-at a stop for the latest resolved trigger). A ``trigger-prompt`` also carries ``strength``:
+at a stop for the latest resolved trigger). A ``writeback-seen`` also carries ``none``: ``true``
+when every ``Write-back:`` line after that trigger, so far, says "none". A ``trigger-prompt`` also carries
+``opens``: ``true`` when nothing in its session was answered before it, so that it is mostly a task and
+not a correction of earlier work (left out when the transcript cannot be read). It also carries ``strength``:
 ``strong`` (a correction's phrasing, which arms the Stop check when the transcript shows the
 human typed it) or ``weak`` (a standing-instruction phrasing, which only injects the line and
 never arms it), and ``armed``, ``true`` or ``false``: whether a prompt of that strength arms
@@ -91,10 +95,12 @@ import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-LOG_SCHEMA_VERSION = 1
+LOG_SCHEMA_VERSION = 2
 #: The ``strength`` of a prompt that arms the Stop check; any other only injects the line.
 ARMING_STRENGTH = "strong"
 DIGEST_SCHEMA_VERSION = 1
+#: How the event log and the digest write a time: UTC, to the second.
+_UTC_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 SETTINGS_ENV = "FIX_AT_SOURCE_SETTINGS"
 SETTINGS_FILE = "~/.claude/fix-at-source.json"
 # Every setting, with the default that holds when the host has no principal model and no
@@ -170,6 +176,8 @@ def _expand(p):
 # italic markers and blockquote prefixes are allowed, so the reply footer's
 # `> **Write-back:** ...` counts as well as a plain `Write-back: ...`.
 MARKER = re.compile(r"(?m)^[ \t]*(?:>[ \t]*)*[*_]{0,3}Write-back[*_]{0,3}:")
+# What such a line starts with when nothing was written back: `none: <why>`.
+_NONE = re.compile(r"[*_]{0,3}[ \t]*[*_`]{0,3}none\b", re.I)
 FENCE = re.compile(r"```.*?(?:```|\Z)", re.S)
 # Set to "1" on a ``claude -p`` run a tool starts for itself: the hook then does nothing.
 # crowsnest's variable (its own hooks read it the same way), which other fleet tools set too.
@@ -592,6 +600,12 @@ def has_marker(text):
     return bool(MARKER.search(FENCE.sub("", text or "")))
 
 
+def _says_none(text):
+    """Do all ``Write-back:`` lines of assistant text say "none" (true too when it has no such line)?"""
+    text = FENCE.sub("", text or "")
+    return all(_NONE.match(text, m.end()) for m in MARKER.finditer(text))
+
+
 def _user_text(message):
     """The human's typed text in a transcript user entry, or '' for tool results and meta."""
     content = (message or {}).get("content")
@@ -643,13 +657,14 @@ _ODD_SHAPE = (ValueError, TypeError, AttributeError, LookupError, RecursionError
 def scan(transcript_path):
     """Read the transcript since its last compaction.
 
-    Returns ``{"pending", "resolved", "headless"}``: the uuid of the latest trigger not
+    Returns ``{"pending", "resolved", "none", "headless"}``: the uuid of the latest trigger not
     followed by a ``Write-back:`` line (or None), the uuid of the latest trigger that was
-    (or None), and whether the session runs headless (``entrypoint`` ``sdk-*``). A trigger
+    (or None), whether all such lines after that one say "none", and whether the session runs
+    headless (``entrypoint`` ``sdk-*``). A trigger
     is a strong correction typed by the human, or a Bash call that reads as a ``git commit`` of a
     fix, unless its result says the call never ran (:func:`_never_ran`).
     """
-    happened = []  # in order: (uuid of a trigger, its tool call's id or None), or None for a marker
+    happened = []  # in order: (uuid of a trigger, its tool call's id or None), or for a marker whether it says none
     never_ran, ran = set(), set()  # ids of the tool calls whose result says so, or anything else
     headless = False
 
@@ -659,8 +674,9 @@ def scan(transcript_path):
             if isinstance(call, str):
                 (never_ran if _never_ran(block) else ran).add(call)
         elif kind == "assistant" and block.get("type") == "text":
-            if has_marker(str(block.get("text") or "")):
-                happened.append(None)
+            text = str(block.get("text") or "")
+            if has_marker(text):
+                happened.append(_says_none(text))
         elif kind == "assistant" and block.get("type") == "tool_use" and block.get("name") == "Bash":
             if is_fix_commit((block.get("input") or {}).get("command", "")):
                 call = block.get("id") if isinstance(block.get("id"), str) else None
@@ -693,13 +709,40 @@ def scan(transcript_path):
     except OSError:
         pass
     pending = resolved = None
+    none = True
     for event in happened:
-        if event is None:
+        if isinstance(event, bool):
             if pending:
-                resolved, pending = pending, None
+                resolved, pending, none = pending, None, True
+            none = none and event
         elif event[1] not in never_ran or event[1] in ran:
             pending = event[0]
-    return {"pending": pending, "resolved": resolved, "headless": headless}
+    return {"pending": pending, "resolved": resolved, "none": none, "headless": headless}
+
+
+def _opens_session(transcript_path):
+    """Has the model answered nothing yet in this session, compactions and subagents aside? None when the
+    transcript cannot be read. It is read up to the first answer only, so the prompt itself may be in it or not."""
+    if not isinstance(transcript_path, str) or not transcript_path:
+        return None
+    try:
+        with open(transcript_path, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if '"assistant"' not in line:
+                    continue
+                try:
+                    entry = json.loads(line)
+                    if (entry.get("type") == "assistant" and not entry.get("isSidechain")
+                            and not entry.get("isApiErrorMessage")
+                            and entry["message"].get("model") != "<synthetic>"):  # written by the harness
+                        return False
+                except _ODD_SHAPE:
+                    continue
+    except FileNotFoundError:
+        return True  # the first prompt can come before the file is made
+    except (OSError, ValueError):
+        return None
+    return True
 
 
 def pending_trigger(transcript_path):
@@ -782,7 +825,7 @@ def log(event, name, *, log_file, fields=None):
         log_file.parent.mkdir(parents=True, exist_ok=True)
         _append_line(log_file, json.dumps(dict(fields or {}, **{
             "v": LOG_SCHEMA_VERSION,
-            "ts": time.strftime("%Y-%m-%dT%H:%M:%S"),
+            "ts": _now().strftime(_UTC_FORMAT),
             "session": event.get("session_id"),
             "cwd": event.get("cwd"),
             "event": name,
@@ -842,8 +885,10 @@ def handle(event, *, settings=None, state_dir=STATE_DIR, log_file=None, settle_s
         typed = _typed_text(event.get("prompt"))
         if is_correction(typed):
             strength = ARMING_STRENGTH if is_correction(typed, strong_only=True) else "weak"
+            opens = _opens_session(event.get("transcript_path"))
             log(event, "trigger-prompt", log_file=log_file,
-                fields={"strength": strength, "armed": strength == ARMING_STRENGTH})
+                fields=dict({"strength": strength, "armed": strength == ARMING_STRENGTH},
+                            **({} if opens is None else {"opens": opens})))
             return {"hookSpecificOutput": {"hookEventName": name, "additionalContext": lines["prompt"]}}
     elif name == "PostToolUse" and event.get("tool_name") == "Bash":
         calls = _fix_commit_calls((event.get("tool_input") or {}).get("command", ""))  # read once per event
@@ -857,14 +902,17 @@ def handle(event, *, settings=None, state_dir=STATE_DIR, log_file=None, settle_s
     elif name == "Stop" and not event.get("stop_hook_active"):
         path = event.get("transcript_path") or ""
         found = scan(path)
-        if found["pending"] and has_marker(event.get("last_assistant_message") or ""):
+        last = event.get("last_assistant_message") or ""
+        if has_marker(last):
             # The turn's final reply may not be in the transcript yet when Stop fires.
-            found["resolved"], found["pending"] = found["pending"], None
+            if found["pending"]:
+                found.update(resolved=found["pending"], pending=None, none=True)
+            found["none"] = found["none"] and _says_none(last)
         elif found["pending"] and "last_assistant_message" not in event:
             time.sleep(settle_seconds)  # older Claude Code: give the transcript time to flush
             found = scan(path)
         if found["resolved"] and _claim(event, "seen-" + found["resolved"], state_dir=state_dir):
-            log(event, "writeback-seen", log_file=log_file)
+            log(event, "writeback-seen", log_file=log_file, fields={"none": found["none"]})
         trigger = found["pending"]
         if trigger and not (found["headless"] or _is_headless_env()):
             if _claim(event, "stop-" + trigger, state_dir=state_dir):
@@ -885,7 +933,7 @@ def digest_add(row, *, settings):
     missing = [k for k in DIGEST_FIELDS if not row.get(k)]
     if missing:
         raise ValueError("digest row needs: " + ", ".join(missing))
-    out = {"v": DIGEST_SCHEMA_VERSION, "at": _now().strftime("%Y-%m-%dT%H:%M:%SZ")}
+    out = {"v": DIGEST_SCHEMA_VERSION, "at": _now().strftime(_UTC_FORMAT)}
     out.update({k: row[k] for k in DIGEST_FIELDS})
     out["reviewers"] = list(row.get("reviewers") or [])
     out["decided_by"] = row.get("decided_by") or "review"
@@ -916,7 +964,7 @@ def digest_rows(*, settings, days=None):
 
 def _parse_time(text):
     try:
-        return datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+        return datetime.strptime(text, _UTC_FORMAT).replace(tzinfo=timezone.utc)
     except (TypeError, ValueError):
         return datetime.min.replace(tzinfo=timezone.utc)
 
@@ -975,9 +1023,14 @@ def _resolvable(row):
         and (row["armed"] is True if "armed" in row else row.get("strength") != "weak"))
 
 
-def _local_naive(when):
-    """``when`` (aware) as the log's own timestamps are written: local time, no zone."""
-    return when.astimezone().replace(tzinfo=None).strftime("%Y-%m-%dT%H:%M:%S")
+def _event_time(row):
+    """When an event was logged, in UTC with a ``Z``: a time without a zone (version 1 of the log) is
+    this machine's local time. ``""`` when it cannot be read."""
+    try:
+        when = datetime.fromisoformat(str(row.get("ts")).replace("Z", "+00:00"))
+        return when.astimezone(timezone.utc).strftime(_UTC_FORMAT)
+    except (ValueError, OverflowError, OSError):
+        return ""
 
 
 def _utc_text(text):
@@ -989,7 +1042,7 @@ def _utc_text(text):
         return ""
     if when.tzinfo is None:
         return ""
-    return when.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return when.astimezone(timezone.utc).strftime(_UTC_FORMAT)
 
 
 _GITHUB_REMOTE = re.compile(
@@ -1246,7 +1299,7 @@ def retirement_candidates(*, settings, repos=(), run=subprocess.run, say=None):
     digest = [dict(row, source="digest", url=row.get("pr")) for row in digest_rows(settings=settings)]
     commits = origin_commits(repos=repos, run=run, say=say)  # every age: a young commit still lands its row
     rows = digest + [dict(c, source="commit") for c in _not_landing(commits, digest)]
-    events = [e for e in _events(settings=settings) if _resolvable(e)]
+    events = [_event_time(e) for e in _events(settings=settings) if _resolvable(e)]
     out, seen = [], set()
     for row in rows:
         at = _parse_time(row.get("at"))
@@ -1256,11 +1309,11 @@ def retirement_candidates(*, settings, repos=(), run=subprocess.run, say=None):
         if key in seen:
             continue
         seen.add(key)
-        since = _local_naive(at)
+        since = at.strftime(_UTC_FORMAT)
         out.append({"source": row["source"], "at": row.get("at"), "age_days": (_now() - at).days,
                     "repo": row.get("repo"), "url": row.get("url"), "rule": row.get("rule"),
                     "origin": row.get("origin"),
-                    "triggers_since": sum(str(e.get("ts", "")) >= since for e in events)})
+                    "triggers_since": sum(when >= since for when in events)})
     return sorted(out, key=lambda x: str(x["at"]))
 
 
