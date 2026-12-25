@@ -32,9 +32,9 @@ Issues = "https://github.com/addaix/equerry/issues"
 equerry = "equerry.__main__:main"
 
 [project.optional-dependencies]
-cli = ["cw"]  # python -m equerry (imported only there)
+cli = ["cw>=0.1.0"]  # the first with cw.egress; python -m equerry (imported only there)
 dev = [
-    "cw",
+    "cw>=0.1.0",
     "datamodel-code-generator==0.35.0",  # scripts/generate_types.py; pinned so the output is stable
     "pubcheck==0.0.9",  # scripts/privacy_scan.py; pinned with the privacy workflow
     "pytest>=7.3",

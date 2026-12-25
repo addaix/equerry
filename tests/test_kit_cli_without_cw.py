@@ -32,7 +32,7 @@ def test_the_other_commands_say_which_install_brings_them(without_cw, capsys, ar
     assert main(argv) == 1
     said = capsys.readouterr()
     assert said.out == "" and said.err.count("\n") == 1
-    assert "equerry[cli] @ git+https://github.com/addaix/equerry" in said.err
+    assert 'pip install "equerry[cli] @ git+https://github.com/addaix/equerry"' in said.err
 
 
 def test_another_missing_module_is_not_hidden(monkeypatch):
@@ -46,3 +46,16 @@ def test_another_missing_module_is_not_hidden(monkeypatch):
     monkeypatch.setattr(builtins, "__import__", broken)
     with pytest.raises(ModuleNotFoundError, match="argh"):
         main(["kinds"])
+
+
+@pytest.mark.parametrize("command", ["kit", "ask", "projects", "client", "walls", "catalogue"])
+def test_the_commands_the_message_names_need_no_extra(without_cw, capsys, command):
+    try:
+        main([command, "--help"])
+    except SystemExit:
+        pass
+    said = capsys.readouterr()
+    assert "cli extra" not in said.err
+
+    main(["kinds"])
+    assert command in capsys.readouterr().err

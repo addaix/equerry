@@ -35,8 +35,8 @@ def decode_hint(param, hint):
 REFUSING = frozenset({"attempt", "record-outcome"})
 REFUSED_EXIT = 3
 
-#: The install that brings what the commands below ``main``'s stdlib ones need.
-CLI_INSTALL = "equerry[cli] @ git+https://github.com/addaix/equerry"
+#: What to install for the commands that are not one of ``main``'s stdlib ones, in double quotes, which every shell takes.
+CLI_INSTALL = '"equerry[cli] @ git+https://github.com/addaix/equerry"'
 
 
 def main(argv=None) -> int:
@@ -82,7 +82,8 @@ def main(argv=None) -> int:
     except ModuleNotFoundError as exc:
         if (exc.name or "").partition(".")[0] != "cw":
             raise
-        print(f"equerry: this command needs the cli extra: pip install '{CLI_INSTALL}'", file=sys.stderr)
+        print(f"equerry: this needs the cli extra (kit, ask, projects, client, walls and catalogue do not): "
+              f"pip install {CLI_INSTALL}, or uv tool install with the same", file=sys.stderr)
         return 1
 
     from equerry.tools import TOOLS
