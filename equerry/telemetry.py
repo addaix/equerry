@@ -75,14 +75,15 @@ def decisions(events: Iterable[Any], *, skew_s: float = DFLT_SKEW_S) -> list[dic
     The clock starts at the latest moment that revision was put before the principal: the
     item entered ``input-required`` (at submission, or by a state change), a revision
     arrived while it was there, it woke, or a ``later`` it was given ran out (its
-    ``remind_at``). An answer up to ``skew_s`` before that moment (the answering surface's
-    clock is not the writer's) counts as zero; with no such moment the latency is ``None``.
+    ``remind_at``, unless another ``later`` replaced it before). An answer up to ``skew_s``
+    before that moment (the answering surface's clock is not the writer's) counts as zero; with no such moment the latency is ``None``.
     The class is the gate's (``routed``), else the item's latest, a removal included.
     """
     events = [e for e in events if isinstance(e, Mapping) and isinstance(e.get("data"), Mapping)]
     state: dict[str, Any] = {}
     current: dict[str, int] = {}
     openings: dict[tuple[str, int], list[tuple[datetime, str]]] = {}
+    reminders: dict[tuple[str, int], tuple[datetime, str]] = {}  # the opening the latest ``later`` set
     classes: dict[str, str] = {}
     routed: dict[str, str] = {}
 
@@ -123,8 +124,15 @@ def decisions(events: Iterable[Any], *, skew_s: float = DFLT_SKEW_S) -> list[dic
                 open_at(subject, when)
         elif kind == "equerry.item.woke":
             open_at(subject, when)
+        elif kind == "equerry.item.responded" and data.get("verb") == "later" and _text(data.get("until")):
+            at = (subject, current.get(subject, 1))
+            said, opening = _moment(_text(data.get("at")) or when), reminders.pop(at, None)
+            if opening and said and opening[0] > said and opening in openings.get(at, ()):
+                openings[at].remove(opening)  # hidden again before that date came
         elif kind == "equerry.item.annotated" and data.get("field") == "remind_at" and _text(data.get("value")):
             open_at(subject, data["value"])  # the later runs out then: the item is back before the principal
+            if subject in current and (moment := _moment(data["value"])) is not None:
+                reminders[subject, current[subject]] = (moment, data["value"])
         elif kind == "equerry.item.routed" and _text(data.get("action_class")):
             routed[subject] = data["action_class"]  # the gate's class wins over the raiser's
 
