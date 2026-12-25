@@ -75,14 +75,15 @@ def decisions(events: Iterable[Any], *, skew_s: float = DFLT_SKEW_S) -> list[dic
     The clock starts at the latest moment that revision was put before the principal: the
     item entered ``input-required`` (at submission, or by a state change), a revision
     arrived while it was there, it woke, or a ``later`` it was given ran out (its
-    ``remind_at``). An answer up to ``skew_s`` before that moment (the answering surface's
-    clock is not the writer's) counts as zero; with no such moment the latency is ``None``.
+    ``remind_at``, unless another ``later`` replaced it before). An answer up to ``skew_s``
+    before that moment (the answering surface's clock is not the writer's) counts as zero; with no such moment the latency is ``None``.
     The class is the gate's (``routed``), else the item's latest, a removal included.
     """
     events = [e for e in events if isinstance(e, Mapping) and isinstance(e.get("data"), Mapping)]
     state: dict[str, Any] = {}
     current: dict[str, int] = {}
     openings: dict[tuple[str, int], list[tuple[datetime, str]]] = {}
+    reminders: dict[tuple[str, int], tuple[tuple[datetime, str], str]] = {}  # the opening the latest ``later`` set, its key
     classes: dict[str, str] = {}
     routed: dict[str, str] = {}
 
@@ -91,8 +92,13 @@ def decisions(events: Iterable[Any], *, skew_s: float = DFLT_SKEW_S) -> list[dic
         if item in current and moment is not None:
             openings.setdefault((item, current[item]), []).append((moment, str(when)))
 
+    answered: set[str] = set()  # the ids of an answer's events: a replay writes them again, also under another machine
     for event in events:  # pass 1: when each revision was put before the principal, and the classes
         kind, data, when, subject = event.get("type"), event["data"], event.get("time"), _text(event.get("subject"))
+        if kind in ("equerry.item.responded", "equerry.item.annotated") and (event_id := _text(event.get("id"))):
+            if event_id in answered:
+                continue
+            answered.add(event_id)
         if kind == "equerry.item.submitted" and isinstance(data.get("item"), Mapping):
             item = data["item"]
             subject = _text(item.get("id")) or subject
@@ -123,8 +129,17 @@ def decisions(events: Iterable[Any], *, skew_s: float = DFLT_SKEW_S) -> list[dic
                 open_at(subject, when)
         elif kind == "equerry.item.woke":
             open_at(subject, when)
+        elif kind == "equerry.item.responded" and data.get("verb") == "later" and _text(data.get("until")):
+            at = (subject, current.get(subject, 1))
+            said, (opening, key) = _moment(_text(data.get("at")) or when), reminders.get(at, (None, None))
+            if opening and said and opening[0] > said and key != data.get("idempotency_key"):  # its own, logged first
+                openings[at].remove(opening)  # hidden again before that date came
+                del reminders[at]
         elif kind == "equerry.item.annotated" and data.get("field") == "remind_at" and _text(data.get("value")):
             open_at(subject, data["value"])  # the later runs out then: the item is back before the principal
+            if subject in current and (moment := _moment(data["value"])) is not None:
+                key = str(event.get("id") or "").partition("-")[2]  # ``later-<key>``
+                reminders[subject, current[subject]] = (moment, data["value"]), key
         elif kind == "equerry.item.routed" and _text(data.get("action_class")):
             routed[subject] = data["action_class"]  # the gate's class wins over the raiser's
 
