@@ -44,6 +44,7 @@ import os
 import re
 import shlex
 import shutil
+import stat
 import sys
 import tempfile
 import time
@@ -189,13 +190,25 @@ def session_name(session_id: str, *, homes: str = HOMES_GLOB) -> str:
 # ------------------------------------------------------------------ the guard
 
 
-def _inside(path: str, folder: str) -> bool:
+def _fold(path: str) -> str:
     # macOS ignores case in file names, and may store an accent apart from its letter
-    path, folder = (unicodedata.normalize("NFC", p).casefold() for p in (path, folder))
-    return path == folder or path.startswith(folder.rstrip(os.sep) + os.sep)
+    return unicodedata.normalize("NFC", path).casefold()
+
+
+def _inside(path: str, folder: str) -> bool:
+    return _any_inside([_fold(path)], folder)
+
+
+def _any_inside(folded: Iterable[str], folder: str) -> bool:
+    """Whether one of the paths, folded already, is ``folder`` or in it."""
+    folder = _fold(folder)
+    below = folder.rstrip(os.sep) + os.sep
+    return any(path == folder or path.startswith(below) for path in folded)
 
 
 def _expand(token: str, variables: Mapping[str, str]) -> str:
+    if "$" not in token:
+        return token
     for name, value in variables.items():
         token = re.sub(r"\$(?:%s\b|\{%s\})" % (name, name), lambda _m, v=value: v, token)
     return token
@@ -214,14 +227,43 @@ def _words(command: str, variables: Mapping[str, str]) -> Iterable[list[str]]:
     yield [w for w in _SPLIT.split(_expand(command, variables)) if w]
 
 
-def _join(word: str, base: str) -> str:
-    """``_real(word, base)`` for an already real ``base``, quick for a plain name."""
-    path = f"{base}/{word}"
-    plain = "/" not in word and word not in (".", "..") and word[:1] != "~" and "\0" not in word
-    return path if plain and not os.path.islink(path) else _real(word, base)
+#: What :func:`_join` found in one call: a path whose folder is real, to its real path and
+#: whether anything can be below it.
+Known = dict[str, tuple[str, bool]]
 
 
-def _walk(words: Sequence[str], cwd: str) -> Iterable[str]:
+def _join(word: str, base: str, known: Known) -> str:
+    """``_real(word, base)`` for an already real ``base``, asking the disk once for each part
+    of a path (again for the parts of where a link leads), and not at all for what is below
+    a folder that does not exist."""
+    if os.sep != "/" or "\0" in word:
+        return _real(word, base)
+    word = os.path.expanduser(word)
+    here, there = ("/", True) if word.startswith("/") else (base, True)
+    for part in word.split("/"):
+        if part in ("", "."):
+            continue
+        if part == "..":
+            here, there = os.path.dirname(here), True
+            continue
+        path = f"{here.rstrip('/')}/{part}"
+        if not there:
+            here = path
+            continue
+        if path not in known:
+            try:
+                link = stat.S_ISLNK(os.lstat(path).st_mode)
+            except (OSError, ValueError):  # not there, or no name a file can have
+                known[path] = (path, False)
+            else:
+                real = os.path.realpath(path) if link else path
+                # still a link: of links that lead to each other, which open nothing
+                known[path] = (real, not (link and os.path.islink(real)))
+        here, there = known[path]
+    return here
+
+
+def _walk(words: Sequence[str], cwd: str, known: Known) -> Iterable[str]:
     """Every path the words of a command could name, following ``cd`` and ``-C``.
 
     A word with a slash is also read from the starting folder: a ``cd`` in brackets, or one
@@ -242,18 +284,18 @@ def _walk(words: Sequence[str], cwd: str) -> Iterable[str]:
         elif word.startswith("-"):
             attached = word[2:]  # make -C/folder, clang -I/folder
             if "/" in attached and not word.startswith("--"):
-                yield _join(attached, here)
-                pointed = _join(attached, here) if word.startswith("-C") else pointed
+                yield (named := _join(attached, here, known))
+                pointed = named if word.startswith("-C") else pointed
         elif after == "cd":
-            yield (moved := _join(word, here))
+            yield (moved := _join(word, here, known))
             if "/" in word:
-                yield _join(word, start)
+                yield _join(word, start, known)
             here, after = moved, ""
         else:
             bases = {here, pointed or here} | ({start} if "/" in word else set())
-            yield from (_join(word, base) for base in bases)
+            yield from (_join(word, base, known) for base in bases)
             if after == "-C" and not word.isdigit():  # grep -C 3
-                pointed = _join(word, here)
+                pointed = _join(word, here, known)
             after = ""
 
 
@@ -269,8 +311,9 @@ def _paths(call: Mapping, variables: Mapping[str, str]) -> set[str]:
             named += [_real(_expand(str(within), variables), named[0])] if within else []
         return set(named)
     if tool in SHELL_TOOLS:
+        known: Known = {}
         return {path for words in _words(str(args.get("command") or ""), {"PWD": cwd, **variables})
-                for path in _walk(words, cwd)}
+                for path in _walk(words, cwd, known)}
     named = [re.sub(r"^file://", "", t) for t in _texts(args) if "/" in t and "\n" not in t]
     named = [re.sub(r"^PP/", "$PP/", n) for n in named if "://" not in n]  # a connector's way to write $PP
     return {_real(_expand(n, variables), cwd) for n in named}
@@ -319,11 +362,11 @@ def refusal(call: Mapping, walls: Sequence[Wall], *, started_in: str, session: s
             if session not in w.sessions and not any(home and _inside(home, f) for f in w.folders)]
     if not shut:
         return None
-    paths = _paths(call, {"HOME": os.path.expanduser("~"), **(variables or {})})
+    paths = {*map(_fold, _paths(call, {"HOME": os.path.expanduser("~"), **(variables or {})}))}
     tool = str(call.get("tool_name") or "")
     texts = [] if tool in FILE_TOOLS else [t for f in (_texts, _pairs) for t in f(call.get("tool_input") or {})]
     for wall in shut:
-        if any(_inside(p, f) for p in paths for f in wall.folders) or any(
+        if any(_any_inside(paths, f) for f in wall.folders) or any(
                 _names_repo(t, r) for t in texts for r in wall.repos):
             return (f"This belongs to a walled project ({wall.code}): only its own team's sessions open it. "
                     f"Do not look for another way in. Ask the principal, or hand the question to the "
