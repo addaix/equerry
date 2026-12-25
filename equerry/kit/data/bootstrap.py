@@ -33,6 +33,8 @@ TIMEOUT_RC = -1
 PYTHON = "python3"
 KIT_CODE = "kit_code"
 NOTICE_LIMIT = 400
+DAMAGED = ("equerry kit: ~/%s/state.json is missing or damaged, so updates are paused. Put a good copy back, or move "
+           "the file away and run `equerry kit adopt`: it keeps what is live." % DATA_REL)
 RUN_UPDATER = ("import sys; sys.path.insert(0, sys.argv[1]); "
                "from equerry_kit.cli import main; sys.exit(main(sys.argv[2:]))")
 
@@ -48,15 +50,79 @@ def _paths(home):
 
 def _ledger(paths, action, **detail):
     line = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "action": action, "by": "bootstrap", **detail}
-    with open(paths["ledger"], "a", encoding="utf-8") as handle:
-        handle.write(json.dumps(line, sort_keys=True) + "\n")
+    text = json.dumps(line, sort_keys=True) + "\n"
+    with open(paths["ledger"], "ab+") as handle:
+        if handle.seek(0, os.SEEK_END):  # a line that was cut short takes no other with it
+            handle.seek(-1, os.SEEK_END)
+            text = text if handle.read(1) == b"\n" else "\n" + text
+        handle.write(text.encode("utf-8"))
+
+
+def _is_text(value):
+    return isinstance(value, str)
+
+
+def _is_text_or_none(value):
+    return value is None or isinstance(value, str)
+
+
+def _is_object_or_none(value):
+    return value is None or isinstance(value, dict)
+
+
+def _list_of(ok):
+    return lambda value: isinstance(value, list) and all(map(ok, value))
+
+
+def _object_of(ok):
+    return lambda value: isinstance(value, dict) and all(map(ok, value.values()))
+
+
+def _is_accepted(value):
+    """Whether ``value`` is a set of accepted capabilities: lists of text, and a few hashes."""
+    return value is None or isinstance(value, dict) and all(
+        _is_text_or_none(v) if k.endswith("_sha256") else _list_of(_is_text)(v) for k, v in value.items())
+
+
+#: What the updater relies on in the state, by key (``schema`` reads as the first when it is none).
+STATE_RULES = {
+    "paused": lambda v: isinstance(v, bool), "uninstalled": lambda v: isinstance(v, bool),
+    "kit_code_verified": _list_of(lambda v: type(v) is int), "accepted_widenings": _list_of(_is_text),
+    "held": _list_of(lambda v: isinstance(v, dict) and _is_text(v.get("item"))
+                     and _list_of(_is_text)(v.get("widened", []))),
+    "declined": _list_of(_is_text), "regions": _object_of(_is_text_or_none),
+    "entries": _object_of(_list_of(lambda v: isinstance(v, dict) and _is_text(v.get("event"))
+                                   and isinstance(v.get("hook"), dict) and _is_text(v["hook"].get("command")))),
+    "accepted": _is_accepted, "release": _is_object_or_none, "channel": _is_text_or_none,
+    "source_url": _is_text_or_none, "block_mode": _is_text, "signer": _is_text_or_none,
+}
+
+
+def read_state(path):
+    """``(state, problem)`` of the file ``path``: what it holds and ``""``, or ``None`` and what is wrong with it
+    in a few words. ``(None, "")`` when there is no such file. The one reading of the state there is."""
+    try:
+        if not path.is_file():  # a folder, a pipe (which would wait for a writer), a link to nothing
+            return None, "it is not a file" if os.path.lexists(path) else ""
+        state = json.loads(path.read_bytes())
+    except FileNotFoundError:
+        return None, ""
+    except (ValueError, RecursionError):
+        return None, "it is not JSON"
+    except OSError:
+        return None, "it cannot be read"
+    if not isinstance(state, dict):
+        return None, "it is not an object"
+    for key, ok in STATE_RULES.items():
+        if key in state and not ok(state[key]):
+            return None, "`%s` does not hold what it should" % key
+    return state, ""
 
 
 def _state(paths):
-    try:
-        return json.loads(paths["state"].read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
+    """The kit's state; ``None`` when its file is damaged, or missing from an install; ``{}`` when nothing is installed."""
+    state, problem = read_state(paths["state"])
+    return {} if state is None and not problem and not paths["current"].is_symlink() else state
 
 
 @contextlib.contextmanager
@@ -128,7 +194,7 @@ def roll_back(home, *, why, locked=False):
 
 def _candidates(paths):
     """Generations whose updater to try, newest verified first; last-good if none is recorded."""
-    verified = [n for n in _state(paths).get("kit_code_verified", []) if code_dir(paths, n).is_dir()]
+    verified = [n for n in (_state(paths) or {}).get("kit_code_verified", []) if code_dir(paths, n).is_dir()]
     found = sorted(verified, reverse=True)
     good = _generation(paths["last_good"])
     if good is not None and good not in found and code_dir(paths, good).is_dir():
@@ -139,21 +205,24 @@ def _candidates(paths):
 def worker(home, *, python=PYTHON, runner=subprocess.run, timeout=UPDATER_TIMEOUT_S):
     """The detached part. Under the worker lock: run the updater of the newest verified generation (the
     previous one if it fails); if none works, roll back by ourselves. Then, if the live generation has
-    not yet been verified, run its own self-check once; a failure rolls it back."""
+    not yet been verified, run its own self-check once; a failure rolls it back. While the state is
+    damaged no updater can run, which says nothing of the generations: nothing is run or rolled back."""
     paths = _paths(home)
     with _flock(paths["lock"]) as got:
-        if not got:
+        if not got or _state(paths) is None:
             return 0
         rc = 1
         for number in _candidates(paths):
             rc = run_updater(home, number, python=python, runner=runner, timeout=timeout)
             if rc == 0:
                 break
+        if _state(paths) is None:
+            return rc
         if rc != 0:
             roll_back(home, why="the updater of the last good generation failed (exit %s)" % rc, locked=True)
             return rc
         live = _generation(paths["current"])
-        if live is not None and live not in _state(paths).get("kit_code_verified", []):
+        if live is not None and live not in (_state(paths) or {}).get("kit_code_verified", []):
             rc = run_updater(home, live, "selfcheck", python=python, runner=runner, timeout=timeout)
             if rc != 0:
                 roll_back(home, why="the new generation's updater failed its first run (exit %s)" % rc, locked=True)
@@ -167,17 +236,17 @@ def spawn_detached(home):
                      start_new_session=True)
 
 
-def _is_paused(paths):
-    return bool(_state(paths).get("paused"))
+def _say(text):
+    """Show ``text`` to the person only: SessionStart JSON with a ``systemMessage`` and nothing that reaches
+    the model's context."""
+    print(json.dumps({"systemMessage": text.strip()[:NOTICE_LIMIT]}))
 
 
 def _show_notice(paths):
-    """Show a pending notice to the person only: SessionStart JSON with a ``systemMessage`` and nothing
-    that reaches the model's context."""
+    """Show a pending notice, once."""
     if paths["notice"].is_file():
-        text = "".join(c if " " <= c <= "~" or c == "\n" else "?"
-                       for c in paths["notice"].read_text(encoding="utf-8", errors="replace"))
-        print(json.dumps({"systemMessage": text.strip()[:NOTICE_LIMIT]}))
+        text = paths["notice"].read_text(encoding="utf-8", errors="replace")
+        _say("".join(c if " " <= c <= "~" or c == "\n" else "?" for c in text))
         os.replace(paths["notice"], paths["shown"])
 
 
@@ -197,7 +266,7 @@ def _claim_run(paths, now):
         handle.seek(0)
         raw = handle.read().strip()
         try:
-            if raw and now() - float(raw) < ONE_DAY_S:
+            if raw and 0 <= now() - float(raw) < ONE_DAY_S:  # not one that a wrong clock left ahead
                 return False
         except ValueError:
             pass
@@ -219,8 +288,14 @@ def main(argv=None, *, home=None, spawn=spawn_detached, now=time.time, python=PY
         return 0 if worker(home, python=python) == 0 else 1
     if not paths["current"].is_symlink():
         return 0
+    state = _state(paths)
+    if state is None and _claim_run(paths, now):  # read as paused; said once a day, and a notice waits its turn
+        _say(DAMAGED)
+        return 0
     _show_notice(paths)
-    if _is_paused(paths) or not _claim_run(paths, now):
+    if state is None:
+        return 0
+    if state.get("paused") or not _claim_run(paths, now):
         return 0
     spawn(home)
     return 0

@@ -10,7 +10,7 @@ whole kit at a temporary folder. Layout under ``home``::
         sources/<source>/current, last-good   links to generations
         state.json                            what is true of this machine
         ledger.jsonl                          one line per action; home-relative paths only; the last
-                                              LEDGER_ENTRIES lines of the last LEDGER_DAYS days
+                                              LEDGER_ENTRIES lines, of about the last LEDGER_DAYS days
         trash/                                what pruning and accepting move aside; never deleted
 
 The ledger never holds file contents or excerpts of a person's edits.
@@ -28,6 +28,7 @@ from datetime import datetime
 from pathlib import Path
 
 from ._atomic import atomic_write, file_lock
+from .data.bootstrap import read_state
 
 SOURCE = "equerry"
 CLAUDE_REL = ".claude"
@@ -145,11 +146,26 @@ def default_state() -> dict:
             "block_mode": "import", "kit_code_verified": []}
 
 
-def load_state(lay: Layout) -> dict:
-    """Read ``state.json`` (the defaults when it does not exist)."""
-    try:
-        saved = json.loads(lay.state_file.read_text())
-    except FileNotFoundError:
+class DamagedState(Exception):
+    """``state.json`` cannot be read as the kit's state, or an install lacks it; the message says what to do."""
+
+    def __init__(self, lay: Layout, what: str):
+        super().__init__(f"~/{home_relative(lay, lay.state_file)}: {what}, so updates are paused. Put a good copy back, or move "
+                         "the file away and run `equerry kit adopt`: it keeps what is live.")
+
+
+def lost_state(lay: Layout) -> bool:
+    """Whether an install is there (a live generation, the bootstrap) without its ``state.json``."""
+    return lay.current.is_symlink() and lay.bootstrap.exists() and not os.path.lexists(lay.state_file)
+
+
+def load_state(lay: Layout, *, may_lack: bool = False) -> dict:
+    """Read ``state.json``, the defaults when nothing is installed yet. A damaged one, or none where something is
+    installed (unless ``may_lack``: adopt writes it), raises :class:`DamagedState`."""
+    saved, problem = read_state(lay.state_file)
+    if problem or (lost_state(lay) and not may_lack):
+        raise DamagedState(lay, problem or "it is missing")
+    if saved is None:
         return default_state()
     state = {**default_state(), **saved}
     try:
@@ -169,11 +185,12 @@ def save_state(lay: Layout, state: dict) -> None:
     atomic_write(lay.state_file, (json.dumps(state, indent=2, sort_keys=True) + "\n").encode())
 
 
-def edit_state(lay: Layout, change) -> dict:
-    """Apply ``change(state)`` (mutating) under the kit's lock and save; returns the new state."""
+def edit_state(lay: Layout, change, *, may_lack: bool = False) -> dict:
+    """Apply ``change(state)`` (mutating) under the kit's lock and save; returns the new state (``may_lack``: see
+    :func:`load_state`)."""
     lay.data_dir.mkdir(parents=True, exist_ok=True)
     with file_lock(lay.lock_file):
-        state = load_state(lay)
+        state = load_state(lay, may_lack=may_lack)
         change(state)
         save_state(lay, state)
     return state
@@ -189,8 +206,7 @@ def log(lay: Layout, action: str, **detail) -> dict:
     line = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "action": action, **clean}
     lay.data_dir.mkdir(parents=True, exist_ok=True)
     with file_lock(lay.ledger_file) as held:
-        with open(lay.ledger_file, "a", encoding="utf-8") as handle:
-            handle.write(json.dumps(line, sort_keys=True) + "\n")
+        _append_line(lay.ledger_file, json.dumps(line, sort_keys=True))
         if not held:  # where nothing can be locked, a rewrite could lose another writer's line
             return line
         with contextlib.suppress(OSError):  # the line is written; the next one trims
@@ -199,6 +215,15 @@ def log(lay: Layout, action: str, **detail) -> dict:
             if len(kept) < len(rows):
                 atomic_write(lay.ledger_file, "".join(kept).encode())
     return line
+
+
+def _append_line(path: Path, line: str) -> None:
+    """Append ``line``, on a line of its own when the last one was cut short."""
+    with open(path, "ab+") as handle:
+        if handle.seek(0, os.SEEK_END):
+            handle.seek(-1, os.SEEK_END)
+            line = line if handle.read(1) == b"\n" else "\n" + line
+        handle.write((line + "\n").encode())
 
 
 def _written_at(row: str) -> float | None:
@@ -213,18 +238,36 @@ def _within_cap(rows: list[str], *, now: float) -> list[str]:
     """The last lines of the ledger that are within its cap: from the first one of the last days
     on, whatever a wrong clock wrote after it. The newest always stays."""
     rows = rows[-LEDGER_ENTRIES:]
-    since = now - LEDGER_DAYS * ONE_DAY_S
-    recent = (i for i, row in enumerate(rows) if (at := _written_at(row)) is not None and at >= since)
+    times = [_written_at(row) for row in rows]
+    since = _counted_from([at for at in times if at is not None], now=now) - LEDGER_DAYS * ONE_DAY_S
+    recent = (i for i, at in enumerate(times) if at is not None and at >= since)
     return rows[next(recent, len(rows) - 1):]
 
 
+def _counted_from(times: list[float], *, now: float) -> float:
+    """The time the ledger's last days are counted back from: ``now``, or the last line before a jump of
+    all those days, which is a clock that is ahead (or a long pause): a jump ages no line before it."""
+    after = now
+    for at in reversed(times):
+        if after - at >= LEDGER_DAYS * ONE_DAY_S:
+            return at
+        if at < now - LEDGER_DAYS * ONE_DAY_S:
+            break
+        after = at
+    return now
+
+
 def read_ledger(lay: Layout) -> list[dict]:
-    """Every ledger line, oldest first."""
+    """Every ledger line that reads as one, oldest first (a line cut short does not)."""
     try:
-        text = lay.ledger_file.read_text(encoding="utf-8")
+        text = lay.ledger_file.read_text(encoding="utf-8", errors="replace")
     except FileNotFoundError:
         return []
-    return [json.loads(row) for row in text.splitlines() if row.strip()]
+    lines = []
+    for row in text.splitlines():
+        with contextlib.suppress(ValueError, RecursionError):
+            lines.append(json.loads(row))
+    return [line for line in lines if isinstance(line, dict) and {"ts", "action"} <= line.keys()]
 
 
 def safe_text(value, *, limit: int = SAFE_TEXT_LIMIT) -> str:

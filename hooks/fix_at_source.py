@@ -764,6 +764,15 @@ def _log_file(settings):
     return Path(os.environ.get("FIX_AT_SOURCE_LOG") or _expand(settings["event_log"]))
 
 
+def _append_line(path, line):
+    """Append ``line`` to ``path``, on a line of its own when the last one was cut short."""
+    with open(path, "ab+" if os.path.isfile(path) else "ab") as f:  # a pipe cannot be read back
+        if f.seekable() and f.readable() and f.seek(0, os.SEEK_END):
+            f.seek(-1, os.SEEK_END)
+            line = line if f.read(1) == b"\n" else "\n" + line
+        f.write((line + "\n").encode("utf-8"))
+
+
 def log(event, name, *, log_file, fields=None):
     """Append one metadata line (schema in the module docstring); never content. ``fields``
     adds metadata keys an event carries beyond the common ones (``strength``); it never
@@ -771,14 +780,13 @@ def log(event, name, *, log_file, fields=None):
     log_file = Path(log_file)
     try:
         log_file.parent.mkdir(parents=True, exist_ok=True)
-        with open(log_file, "a", encoding="utf-8") as f:
-            f.write(json.dumps(dict(fields or {}, **{
-                "v": LOG_SCHEMA_VERSION,
-                "ts": time.strftime("%Y-%m-%dT%H:%M:%S"),
-                "session": event.get("session_id"),
-                "cwd": event.get("cwd"),
-                "event": name,
-            })) + "\n")
+        _append_line(log_file, json.dumps(dict(fields or {}, **{
+            "v": LOG_SCHEMA_VERSION,
+            "ts": time.strftime("%Y-%m-%dT%H:%M:%S"),
+            "session": event.get("session_id"),
+            "cwd": event.get("cwd"),
+            "event": name,
+        })))
     except OSError:
         pass
 
@@ -883,8 +891,7 @@ def digest_add(row, *, settings):
     out["decided_by"] = row.get("decided_by") or "review"
     path = _expand(settings["digest"])
     path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "a", encoding="utf-8") as f:
-        f.write(json.dumps(out) + "\n")
+    _append_line(path, json.dumps(out))
     return out
 
 

@@ -89,6 +89,14 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv=None) -> int:
     """Run one command; the exit status is nonzero when it failed, refused or rolled back (see :func:`_exit_code`)."""
     args = build_parser().parse_args(argv)
+    try:
+        return _run(args)
+    except st.DamagedState as damaged:
+        print(f"error: {damaged}", file=sys.stderr)
+        return 1
+
+
+def _run(args: argparse.Namespace) -> int:
     home = args.home
     if args.command == "status":
         report = status_report(home)
@@ -129,7 +137,7 @@ def _status_text(report: dict) -> str:
     lines = [f"source {report['source']} ({report['channel']}): generation {report['current']}, "
              f"last good {report['last_good']}, release {release.get('version', 'none')}"
              + (", paused" if report["paused"] else "")]
-    lines += [f"held: {st.safe_text(h['item'])} ({st.safe_text(h['reason'], limit=160)})" for h in report["held"]]
+    lines += [f"held: {st.safe_text(h['item'])} ({st.safe_text(str(h.get('reason') or ''), limit=160)})" for h in report["held"]]
     if any(h["item"].startswith("release:") for h in report["held"]):
         lines.append("a held release can be allowed with `equerry kit accept <version>`, or refused with `decline`")
     if (report["last_change"] or {}).get("action") == "available":

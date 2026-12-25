@@ -371,14 +371,14 @@ def test_a_link_to_nothing_in_a_copied_skill_stops_no_adopt(tmp_path):
 
 
 @pytest.mark.parametrize("state", ["", "{", "[]", '{"declined": null}'])
-def test_going_back_does_not_need_a_whole_state(tmp_path, state):
+def test_going_back_waits_for_a_whole_state(tmp_path, state):
     home, lay = make_home(tmp_path), st.layout(tmp_path / "home")
     run_adopt(home=home, source=make_source(tmp_path / "v1", tag="1"))
     run_update(home=home, source=make_source(tmp_path / "v2", tag="2", version="1.0.1"), yes=True)
     lay.state_file.write_text(state)
-    with contextlib.suppress(Exception):  # what cannot be written down is said as before
+    with pytest.raises(st.DamagedState):  # it could not be written down that this release is held
         rollback(home=home)
-    assert st.link_generation(lay.current) == 0
+    assert st.link_generation(lay.current) == 1
 
 
 def test_an_edit_in_a_generation_whose_manifest_is_damaged_is_held(tmp_path, monkeypatch):
@@ -391,13 +391,14 @@ def test_an_edit_in_a_generation_whose_manifest_is_damaged_is_held(tmp_path, mon
 
 
 @pytest.mark.parametrize("entries", [None, [], "x", {"settings:hooks": "x"}, {"settings:hooks": [1]}])
-def test_entries_of_another_form_stop_no_adopt(tmp_path, entries):
+def test_entries_of_another_form_are_a_damaged_state(tmp_path, entries):
     home, v1 = make_home(tmp_path), make_source(tmp_path / "v1", tag="1")
     run_adopt(home=home, source=v1)
     run_uninstall(home=home)
     path = st.layout(home).state_file
     path.write_text(json.dumps({**json.loads(path.read_text()), "entries": entries}))
-    assert run_adopt(home=home, source=v1).status == "applied"
+    with pytest.raises(st.DamagedState, match="`entries`"):  # a damaged state is named, not guessed at
+        run_adopt(home=home, source=v1)
 
 
 @pytest.mark.parametrize("finished", [False, True])

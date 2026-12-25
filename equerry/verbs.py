@@ -117,20 +117,29 @@ def _writer(desk: Desk):
 
 def _open_item(desk: Desk, fields: Mapping[str, Any]):
     """The open item a submission merges into, with its store version, or ``None``."""
+    key = fields["dedupe_key"]
     try:
-        indexed = desk.dedupe.get(fields["dedupe_key"]) or {}
-    except ValueError:
-        indexed = None
-    if not isinstance(indexed, dict):  # a damaged index entry: find the open item the slow way
-        indexed = {"item": next((i for i in desk.items if desk.items[i].get("dedupe_key") == fields["dedupe_key"]
-                                 and desk.items[i].get("state") not in TERMINAL), None)}
-    item_id = fields.get("id") or indexed.get("item")
+        indexed = desk.dedupe[key]
+        named = indexed.get("item") if isinstance(indexed, dict) else None
+        damaged = not (isinstance(named, str) and named)
+        missing = not damaged and named not in desk.items
+    except KeyError:
+        named, damaged, missing = None, False, False
+    except (ValueError, RecursionError):  # half a surrogate pair is a ValueError
+        named, damaged, missing = None, True, False
+    if not fields.get("id") and (damaged or missing):
+        named = _open_item_of(desk, key, damaged=damaged)
+    item_id = fields.get("id") or named
     if not item_id:
         return None
     try:
         item, version = desk.items.get_versioned(item_id)
     except KeyError:
         return None
+    except (ValueError, RecursionError):
+        item = None
+    if not isinstance(item, dict):
+        raise ValueError(f"the item {item_id!r} cannot be read: mend or remove its file")
     if item.get("state") in TERMINAL:
         if fields.get("id"):
             raise ValueError(f"item {item_id!r} exists and is {item['state']}: submit a new item without an id")
@@ -140,6 +149,28 @@ def _open_item(desk: Desk, fields: Mapping[str, Any]):
             raise ValueError(f"item {item_id!r} exists with another dedupe_key")
         return None
     return item, version
+
+
+def _open_item_of(desk: Desk, key: str, *, damaged: bool) -> str | None:
+    """The id of the open item with the ``dedupe_key`` ``key``, looked for in every item that can be read;
+    the index names it again. ``ValueError`` when there is none, the index entry is ``damaged`` and an item cannot
+    be read: it may be that one. Under the writer's lock."""
+    unread = None
+    for item_id in desk.items:
+        try:
+            item, _ = _stored_item(desk, item_id)
+        except KeyError:
+            continue
+        except (ValueError, OSError):
+            unread = unread or item_id
+            continue
+        if item.get("dedupe_key") == key and item.get("state") not in TERMINAL:
+            desk.dedupe[key] = {"item": item_id}
+            return item_id
+    if damaged and unread is not None:
+        raise ValueError(f"the index entry of {key!r} is damaged and the item {unread!r} cannot be read, so it may be the "
+                         "open one: mend or remove that item's file")
+    return None
 
 
 def reindex(desk: Desk) -> int:
@@ -769,20 +800,24 @@ def _invocation_problems(inv: Mapping[str, Any], key: str) -> list[str]:
 
 
 def _pending(desk: Desk, log: EventLog, now: str, *, grace_s: float = UNREADABLE_GRACE_S):
-    """The recorded responses not applied yet, oldest first, and the refusals of bad files.
+    """The recorded responses not applied yet, oldest first, the refusals of bad files, and the
+    keys of the files that cannot be read now (they wait: nothing says that they are bad).
 
     A file that does not read as a valid response may still be arriving (a sync copies
     it in pieces): it is skipped until it has been unchanged for ``grace_s`` seconds,
     then refused and marked applied.
     """
-    pending, refusals = [], []
+    pending, refusals, unread = [], [], []
     for key in desk.responses:
         if key in desk.applied:
             continue
         try:
             inv = desk.responses[key]
-        except (KeyError, ValueError):
+        except (KeyError, ValueError, RecursionError):
             inv = None
+        except OSError:
+            unread.append(key)
+            continue
         if not isinstance(inv, dict):
             inv, problems = None, ["not a JSON object"]
         else:
@@ -800,7 +835,7 @@ def _pending(desk: Desk, log: EventLog, now: str, *, grace_s: float = UNREADABLE
         refusals.append(_refused(bad, "not_allowed", "invalid response file: " + "; ".join(problems), log, now))
         log.append(refusals[-1])
         desk.applied.add(key, {"at": now, "refused": True})
-    return sorted(pending, key=lambda inv: (inv.get("at", ""), inv["idempotency_key"])), refusals
+    return sorted(pending, key=lambda inv: (inv.get("at", ""), inv["idempotency_key"])), refusals, unread
 
 
 def apply(desk: Desk, *, machine: str | None = None, now: str | None = None, gate: GateArg = FROM_DESK) -> dict[str, Any]:
@@ -811,6 +846,7 @@ def apply(desk: Desk, *, machine: str | None = None, now: str | None = None, gat
 
     An answer whose item's file cannot be read (a sync still copying it, a damaged file)
     waits for a later ``apply``, with every later answer to that item; the others go on.
+    So does an answer whose own file cannot be read.
 
     Returns ``{'applied': [keys], 'waiting': [keys], 'events': [...]}``.
     """
@@ -818,10 +854,10 @@ def apply(desk: Desk, *, machine: str | None = None, now: str | None = None, gat
     gate = _resolve_gate(desk, gate)
     now = now or utc_now()
     log = _log(desk, machine)
-    applied, waiting, held = [], [], set()  # held: the items an answer waits for, so that theirs stay in order
+    applied, held = [], set()  # held: the items an answer waits for, so that theirs stay in order
     _warm_edits(desk, gate)
     with _writer(desk):
-        pending, events = _pending(desk, log, now)
+        pending, events, waiting = _pending(desk, log, now)
         for inv in pending:
             done, mark = ([], None) if inv["item"] in held else _apply_one(desk, inv, log, now, gate)
             if mark is None:
