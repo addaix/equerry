@@ -83,7 +83,7 @@ def decisions(events: Iterable[Any], *, skew_s: float = DFLT_SKEW_S) -> list[dic
     state: dict[str, Any] = {}
     current: dict[str, int] = {}
     openings: dict[tuple[str, int], list[tuple[datetime, str]]] = {}
-    reminders: dict[tuple[str, int], tuple[datetime, str]] = {}  # the opening the latest ``later`` set
+    reminders: dict[tuple[str, int], tuple[tuple[datetime, str], str]] = {}  # the opening the latest ``later`` set, its key
     classes: dict[str, str] = {}
     routed: dict[str, str] = {}
 
@@ -126,13 +126,15 @@ def decisions(events: Iterable[Any], *, skew_s: float = DFLT_SKEW_S) -> list[dic
             open_at(subject, when)
         elif kind == "equerry.item.responded" and data.get("verb") == "later" and _text(data.get("until")):
             at = (subject, current.get(subject, 1))
-            said, opening = _moment(_text(data.get("at")) or when), reminders.pop(at, None)
-            if opening and said and opening[0] > said and opening in openings.get(at, ()):
+            said, (opening, key) = _moment(_text(data.get("at")) or when), reminders.get(at, (None, None))
+            if opening and said and opening[0] > said and key != data.get("idempotency_key"):  # its own, logged first
                 openings[at].remove(opening)  # hidden again before that date came
+                del reminders[at]
         elif kind == "equerry.item.annotated" and data.get("field") == "remind_at" and _text(data.get("value")):
             open_at(subject, data["value"])  # the later runs out then: the item is back before the principal
             if subject in current and (moment := _moment(data["value"])) is not None:
-                reminders[subject, current[subject]] = (moment, data["value"])
+                key = str(event.get("id") or "").partition("-")[2]  # ``later-<key>``
+                reminders[subject, current[subject]] = (moment, data["value"]), key
         elif kind == "equerry.item.routed" and _text(data.get("action_class")):
             routed[subject] = data["action_class"]  # the gate's class wins over the raiser's
 

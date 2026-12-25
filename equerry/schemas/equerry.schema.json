@@ -1447,7 +1447,7 @@
         "idempotency_key": {
           "type": "string",
           "minLength": 8,
-          "description": "sha256 of the canonical JSON of [item, revision, verb, args, text, until], hex, first 32 characters (equerry.verbs.idempotency_key)."
+          "description": "sha256 of the canonical JSON of [item, revision, verb, args, text, until], hex, first 32 characters (equerry.verbs.idempotency_key). An answer given again once it is no longer in effect has -2, -3 and so on after it."
         }
       }
     },
@@ -2301,7 +2301,7 @@
         "idempotency_key": {
           "type": "string",
           "minLength": 8,
-          "description": "sha256 of the canonical JSON of [item, revision, verb, args, text, until], hex, first 32 characters (equerry.verbs.idempotency_key)."
+          "description": "sha256 of the canonical JSON of [item, revision, verb, args, text, until], hex, first 32 characters (equerry.verbs.idempotency_key). An answer given again once it is no longer in effect has -2, -3 and so on after it."
         },
         "expect": {
           "$ref": "#/$defs/Expect"

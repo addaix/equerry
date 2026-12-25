@@ -204,7 +204,10 @@ def reindex(desk: Desk) -> int:
             else:
                 del desk.dedupe[key]
         for key, item_id in index.items():
-            desk.dedupe[key] = {"item": item_id}
+            try:
+                desk.dedupe[key] = {"item": item_id}
+            except (KeyError, ValueError):  # no file can have that name (a hand edit): it stays out
+                kept -= 1
         return len(index) + kept
 
 
@@ -556,7 +559,7 @@ def _expect_problem(inv: Mapping[str, Any], expect: Any) -> str:
 def _moment(text: Any) -> datetime | None:
     """A date-time with its offset, ``None`` for anything else."""
     try:
-        moment = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        moment = datetime.fromisoformat(text.upper().replace("Z", "+00:00"))
     except (AttributeError, ValueError):
         return None
     return moment if moment.tzinfo else None
@@ -1022,41 +1025,52 @@ def _refuse_expectation(desk: Desk, key: str, item_id: str, last: Mapping[str, A
     return [event]
 
 
-def _last_response(desk: Desk, item_id: str) -> dict[str, Any]:
-    """The item's latest answer, ``{}`` when there is none or the item cannot be read."""
-    try:
-        return _stored_item(desk, item_id)[0].get("last_response") or {}
-    except (KeyError, ValueError, OSError):
-        return {}
+def _given_at(desk: Desk, key: str) -> datetime | None:
+    """When the answer recorded under ``key`` was given: its ``at``, else when it was applied."""
+    stored = desk.responses[key]
+    at = _moment(stored.get("at")) if isinstance(stored, dict) else None
+    return at or _moment(_applied(desk, key).get("at"))
 
 
-def _said_again(desk: Desk, invocation: Mapping[str, Any]) -> dict[str, Any]:
-    """``invocation`` with the key to record it under. The same answer has the same key, except one the principal
-    gives again once it is no longer in effect (another answer took its place, or it was refused): that one is
-    recorded as ``<key>-2``, ``<key>-3``. Only its ``at`` tells it from a request that is sent twice, so it must be
-    later than that of the answer it repeats and of the item's latest one."""
-    inv = dict(invocation)
+def _said_again(desk: Desk, inv: Mapping[str, Any]) -> dict[str, Any]:
+    """``inv`` with the key to record it under. The same answer has the same key, except one the principal gives
+    again once it is no longer in effect (another answer took its place, or it was refused): that one is recorded
+    as ``<key>-2``, ``<key>-3``. Only its ``at`` tells it from a request that is sent twice, so it must be later
+    than that of the answer it repeats and of the item's latest one; while the item cannot be read nothing says
+    which that is, so it counts as sent twice. What is pending must have been applied."""
     key = idempotency_key(*(inv.get(k) for k in ANSWER_FIELDS))
-    at = _moment(inv.get("at"))
-    if at is None or not isinstance(inv.get("item"), str) or inv.get("idempotency_key", key) != key:
-        return inv
-    same = {**inv, "idempotency_key": key}
-    n, last = 1, _last_response(desk, inv["item"])
+    same, at = {**inv, "idempotency_key": key}, _moment(inv.get("at"))
+    if at is None:
+        return same
+    try:
+        last = _stored_item(desk, inv["item"])[0].get("last_response") or {}
+    except (KeyError, ValueError, OSError):
+        return same
+    if str(last.get("key") or "").partition("-")[0] == key:  # it is in effect
+        return {**same, "idempotency_key": last["key"]}
+    latest = _moment(last.get("at"))
+    if latest is not None and at <= latest:
+        return same
+    n = 1
     while same["idempotency_key"] in desk.responses:
         try:
-            stored = desk.responses[same["idempotency_key"]]
+            given = _given_at(desk, same["idempotency_key"])
         except (KeyError, ValueError, OSError, RecursionError):
             return same
-        given = _moment(stored.get("at")) if isinstance(stored, dict) else None
-        if (given is None or at <= given or last.get("key") == same["idempotency_key"]
-                or same["idempotency_key"] not in desk.applied):
+        if given is None or at <= given or same["idempotency_key"] not in desk.applied:
             return same
         n += 1
         same["idempotency_key"] = f"{key}-{n}"
-    latest = _moment(last.get("at"))
-    if n > 1 and latest is not None and at <= latest:
-        same["idempotency_key"] = key if n == 2 else f"{key}-{n - 1}"
     return same
+
+
+def _in_effect(desk: Desk, inv: Mapping[str, Any]) -> bool:
+    """Whether ``inv`` is the latest answer to the revision its item is at."""
+    try:
+        item, _ = _stored_item(desk, inv["item"])
+    except (KeyError, ValueError, OSError):
+        return False
+    return (item.get("last_response") or {}).get("key") == inv["idempotency_key"] and item["revision"] == inv["revision"]
 
 
 def respond(desk: Desk, invocation: Mapping[str, Any], *, machine: str | None = None, now: str | None = None,
@@ -1068,18 +1082,23 @@ def respond(desk: Desk, invocation: Mapping[str, Any], *, machine: str | None = 
     Returns ``{'key', 'created', 'refused', 'waiting', 'events', 'expect_ignored', 'in_effect'}``: the events this
     response caused (when it was already applied, only the attachment of an expectation it now carries),
     whether it waits because its item's file cannot be read now (see :func:`apply`), and whether it is now
-    the item's latest answer (not when it was refused, or sent twice and replaced since).
+    the latest answer to the item's current revision (not when it was refused, or sent twice and replaced since).
     """
     check_writer(desk)  # off the writer, nothing is recorded either
     gate = _resolve_gate(desk, gate)  # a broken gate stops it before anything is recorded
-    rec = record(desk, _said_again(desk, invocation), machine=machine, now=now)
+    key, before = invocation.get("idempotency_key"), []
+    known = idempotency_key(*(invocation.get(k) for k in ANSWER_FIELDS))
+    if key in (None, known) and isinstance(invocation.get("item"), str) and known in desk.responses:
+        before = apply(desk, machine=machine, now=now, gate=gate)["events"]  # first what was recorded before this
+        invocation = _said_again(desk, invocation)
+    rec = record(desk, invocation, machine=machine, now=now)
     if rec["refused"]:
         return {"key": rec["key"], "created": False, "refused": rec["refused"], "waiting": False, "events": [],
                 "expect_ignored": rec["expect_ignored"], "in_effect": False}
     result = apply(desk, machine=machine, now=now, gate=gate)
-    mine = [e for e in result["events"] if e["id"].endswith(rec["key"])]
+    mine = [e for e in [*before, *result["events"]] if e["id"].endswith(rec["key"])]
     return {"key": rec["key"], "created": rec["created"], "refused": None, "waiting": rec["key"] in result["waiting"], "events": mine,
-            "expect_ignored": rec["expect_ignored"], "in_effect": _last_response(desk, rec["invocation"]["item"]).get("key") == rec["key"]}
+            "expect_ignored": rec["expect_ignored"], "in_effect": _in_effect(desk, rec["invocation"])}
 
 
 OUTCOMES = ("yes", "partly", "no", "unclear")
