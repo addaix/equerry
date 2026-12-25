@@ -122,6 +122,11 @@ def _user(text, uuid, **kw):
     return dict({"type": "user", "uuid": uuid, "message": {"role": "user", "content": text}}, **kw)
 
 
+def _local_naive(when):
+    """``when`` (aware) as version 1 of the log wrote times: local time, no zone."""
+    return when.astimezone().replace(tzinfo=None).strftime("%Y-%m-%dT%H:%M:%S")
+
+
 def _assistant_text(text, uuid):
     return {"type": "assistant", "uuid": uuid, "message": {"content": [{"type": "text", "text": text}]}}
 
@@ -210,6 +215,117 @@ class Events(unittest.TestCase):
         for fields, counted in (({"strength": "strong", "armed": True}, True), ({"strength": "firm", "armed": False}, False),
                                 ({"strength": "strong"}, True), ({"strength": "weak"}, False), ({}, True)):
             self.assertIs(fas._resolvable(dict(row, **fields)), counted, fields)
+
+    def _logged(self, event):
+        self.handle(dict({"session_id": "s"}, **event))
+        return json.loads(self.log.read_text().splitlines()[-1])
+
+    @unittest.skipUnless(hasattr(time, "tzset"), "needs time.tzset")
+    def test_the_log_s_times_are_utc_and_say_so(self):
+        for tz in ("Asia/Kolkata", "America/New_York"):
+            with self.subTest(tz=tz), mock.patch.dict(os.environ, {"TZ": tz}):
+                time.tzset()
+                try:
+                    row = self._logged({"hook_event_name": "UserPromptSubmit", "prompt": CORRECTIONS[0]})
+                finally:
+                    os.environ.pop("TZ", None)
+                    time.tzset()
+                at = fas.datetime.strptime(row["ts"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=fas.timezone.utc)
+                self.assertLess(abs((fas._now() - at).total_seconds()), 60)
+                self.assertEqual(row["v"], 2)
+
+    def test_a_prompt_says_whether_it_opens_its_session(self):
+        said, answered = CORRECTIONS[0], _assistant_text("Done.", "a1")
+        cases = {
+            "nothing written yet": ([], True),
+            "itself written already": ([{"type": "mode"}, _user(said, "u1")], True),
+            "after a command that asks nothing": ([_user("<command-name>/model</command-name>", "u0")], True),
+            "after an error of the service": ([_user("go", "u0"), {"type": "assistant", "isApiErrorMessage": True,
+                                               "message": {"model": "<synthetic>", "content": []}}], True),
+            "after an error, by its mark alone": ([{"type": "assistant", "isApiErrorMessage": True,
+                                                    "message": {"model": "m", "content": []}}], True),
+            "after a line of the harness": ([{"type": "assistant", "message": {"model": "<synthetic>"}}], True),
+            "after an answer": ([_user("go", "u0"), answered], False),
+            "after an answer to another session": ([dict(_user("go", "u0"), turnOrigin="peer"), answered], False),
+            "after a compaction": ([_user("go", "u0"), answered, {"type": "system", "subtype": "compact_boundary"}],
+                                   False),
+            "only a tool call so far": ([_user("go", "u0"), _assistant_bash("ls", "a1")], False),
+            "a subagent's answer": ([dict(answered, isSidechain=True)], True),
+            "odd entries": ([[1], None, {"type": "assistant", "message": 3}, "assistant"], True),
+        }
+        for name, (entries, opens) in cases.items():
+            with self.subTest(name):
+                row = self._logged({"hook_event_name": "UserPromptSubmit", "prompt": said,
+                                    "transcript_path": _transcript(entries)})
+                self.assertIs(row["opens"], opens)
+
+    def test_a_session_without_a_transcript_yet_is_opened_and_one_that_cannot_be_read_is_not_said(self):
+        event, folder = {"hook_event_name": "UserPromptSubmit", "prompt": CORRECTIONS[0]}, tempfile.mkdtemp()
+        self.assertIs(self._logged(dict(event, transcript_path=folder + "/new.jsonl"))["opens"], True)
+        for path in (folder, None, 5, "a\0b"):
+            self.assertNotIn("opens", self._logged(dict(event, transcript_path=path)))
+        self.assertNotIn("opens", self._logged(event))
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "needs named pipes")
+    def test_a_transcript_that_is_a_pipe_is_not_waited_for(self):
+        pipe = tempfile.mkdtemp() + "/pipe"
+        os.mkfifo(pipe)
+        event = json.dumps({"hook_event_name": "UserPromptSubmit", "session_id": "s", "prompt": CORRECTIONS[0],
+                            "transcript_path": pipe})
+        env = dict(os.environ, FIX_AT_SOURCE_LOG=str(self.log), HOME=self.state)
+        done = subprocess.run([sys.executable, fas.__file__], input=event, env=env, capture_output=True, text=True,
+                              timeout=20)
+        self.assertIn("Write-back:", done.stdout)
+        self.assertNotIn("opens", json.loads(self.log.read_text()))
+
+    def test_a_last_message_of_an_odd_shape_loses_no_line(self):
+        for i, last in enumerate((["x"], {"a": 1}, 5, True, None)):
+            entries = [_user(CORRECTIONS[0], "u1"), _assistant_text("Write-back: none: local", "a1")]
+            row = self._logged({"hook_event_name": "Stop", "session_id": f"odd{i}", "last_assistant_message": last,
+                                "transcript_path": _transcript(entries)})
+            self.assertEqual((row["event"], row["none"]), ("writeback-seen", True))
+
+    def test_a_reply_not_yet_written_answers_the_latest_trigger_alone(self):
+        entries = [_user(CORRECTIONS[0], "u1"), _assistant_text("Write-back: the skill", "a1"),
+                   _user(CORRECTIONS[0], "u2")]
+        row = self._logged({"hook_event_name": "Stop", "transcript_path": _transcript(entries),
+                            "last_assistant_message": "Write-back: none: local"})
+        self.assertIs(row["none"], True)
+
+    def test_a_write_back_says_whether_it_is_a_none(self):
+        cases = [
+            (["Write-back: none: this code's own mistake"], True),
+            (["> **Write-back:** none: local"], True),
+            (["**Write-back**: *None*, a typo"], True),
+            (["Write-back: `none`"], True),
+            (["Write-back: _none_: local"], True),
+            (["__Write-back:__ __none__"], True),
+            (["Write-back: none_of_these.md"], False),
+            (["Write-back: none", "The form is:\n```\nWrite-back: the skill\n```\nWrite-back: none"], True),
+            (["Write-back: the skill, PR 4"], False),
+            (["Write-back: nonetheless in the skill"], False),
+            (["Write-back:"], False),
+            (["Write-back: none yet", "Write-back: the skill"], False),
+            (["Write-back: the skill", "Write-back: none"], False),
+            (["Write-back: none\n\nWrite-back: the skill"], False),
+            (["Write-back: none", "```\nWrite-back: the skill\n```"], True),
+        ]
+        for i, (said, none) in enumerate(cases):
+            for flushed in (len(said), len(said) - 1):  # the last reply may not be in the transcript yet
+                with self.subTest(said=said, flushed=flushed):
+                    entries = [_user(CORRECTIONS[0], "u1")]
+                    entries += [_assistant_text(t, f"a{j}") for j, t in enumerate(said[:flushed])]
+                    row = self._logged({"hook_event_name": "Stop", "session_id": f"s{i}-{flushed}",
+                                        "transcript_path": _transcript(entries), "last_assistant_message": said[-1]})
+                    self.assertEqual((row["event"], row["none"]), ("writeback-seen", none))
+
+    def test_each_trigger_has_its_own_none(self):
+        first = [_user(CORRECTIONS[0], "u1"), _assistant_text("Write-back: the skill", "a1")]
+        then = [_user(CORRECTIONS[0], "u2"), _assistant_text("Write-back: none: local", "a2")]
+        for entries, none in ((first, False), (first + then, True)):
+            row = self._logged({"hook_event_name": "Stop", "session_id": str(len(entries)),
+                                "transcript_path": _transcript(entries)})
+            self.assertIs(row["none"], none)
 
     def test_strength_is_judged_on_what_the_human_typed(self):
         quoted = WEAK_ONLY[0] + "\n> " + CORRECTIONS[0] + "\n"  # a strong line only quoted
@@ -369,7 +485,7 @@ class Events(unittest.TestCase):
         t2 = _transcript([_user(CORRECTIONS[0], "u1"), _assistant_text("Write-back: none: local", "a1")])
         self.assertIsNone(self.handle({"hook_event_name": "Stop", "session_id": "s2", "transcript_path": t2}))
         lines = [json.loads(raw) for raw in self.log.read_text().splitlines()]
-        self.assertEqual([(e["event"], e["v"]) for e in lines], [("writeback-seen", 1)])
+        self.assertEqual([(e["event"], e["v"]) for e in lines], [("writeback-seen", 2)])
 
     def test_a_quiet_commit_that_succeeded_is_a_trigger(self):
         """``git commit -q`` prints nothing on success; its failures still print."""
@@ -699,7 +815,7 @@ class Retire(unittest.TestCase):
 
     def ago(self, days, *, local=False):
         when = fas._now() - fas.timedelta(days=days)
-        return fas._local_naive(when) if local else when.strftime("%Y-%m-%dT%H:%M:%SZ")
+        return _local_naive(when) if local else when.strftime("%Y-%m-%dT%H:%M:%SZ")
 
     def write(self, path, rows):
         path.write_text("".join(json.dumps(r) + "\n" for r in rows) + "not json\n")
@@ -757,8 +873,8 @@ class Retire(unittest.TestCase):
                     ])
                     landed = fas._now() - fas.timedelta(days=90)
                     self.write(self.log, [
-                        {"ts": fas._local_naive(landed - fas.timedelta(minutes=1)), "event": "trigger-prompt"},
-                        {"ts": fas._local_naive(landed + fas.timedelta(minutes=1)), "event": "trigger-prompt"},
+                        {"ts": _local_naive(landed - fas.timedelta(minutes=1)), "event": "trigger-prompt"},
+                        {"ts": _local_naive(landed + fas.timedelta(minutes=1)), "event": "trigger-prompt"},
                     ])
                     out = fas.retirement_candidates(settings=self.settings)
                     self.assertEqual([(r["url"], r["triggers_since"]) for r in out], [("u-90", 1)])
@@ -766,13 +882,31 @@ class Retire(unittest.TestCase):
                     os.environ.pop("TZ", None)
                     time.tzset()
 
+    @unittest.skipUnless(hasattr(time, "tzset"), "needs time.tzset")
+    def test_lines_of_both_versions_are_counted_at_their_own_time(self):
+        with mock.patch.dict(os.environ, {"TZ": "Asia/Kolkata"}):
+            time.tzset()
+            try:
+                landed = fas._now() - fas.timedelta(days=100)
+                self.write(self.digest, [{"at": self.ago(100), "repo": "a/b", "pr": "u", "rule": "r", "origin": "o"}])
+                before, after = landed - fas.timedelta(hours=1), landed + fas.timedelta(hours=1)
+                utc = "%Y-%m-%dT%H:%M:%SZ"
+                self.write(self.log, [{"ts": ts, "event": "trigger-fix-commit"} for ts in (
+                    before.strftime(utc), after.strftime(utc), _local_naive(before), _local_naive(after),
+                    "", "soon", None, 5, "0001-01-01T00:00:00", "9999-12-31T23:59:59-10:00")])
+                (row,) = fas.retirement_candidates(settings=self.settings)
+            finally:
+                os.environ.pop("TZ", None)
+                time.tzset()
+        self.assertEqual(row["triggers_since"], 2)
+
     def test_a_rule_exactly_retire_days_old_is_listed_and_a_trigger_at_its_landing_counts(self):
         fixed = fas.datetime(2026, 12, 1, 12, 0, 0, tzinfo=fas.timezone.utc)
         with mock.patch.object(fas, "_now", return_value=fixed):
             at = fixed - fas.timedelta(days=90)
             self.write(self.digest, [{"at": at.strftime("%Y-%m-%dT%H:%M:%SZ"), "repo": "a/b", "pr": "u", "rule": "r",
                                       "origin": "o"}])
-            self.write(self.log, [{"ts": fas._local_naive(at), "event": "trigger-prompt"}])
+            self.write(self.log, [{"ts": _local_naive(at), "event": "trigger-prompt"}])
             (row,) = fas.retirement_candidates(settings=self.settings)
         self.assertEqual((row["url"], row["triggers_since"]), ("u", 1))
 
