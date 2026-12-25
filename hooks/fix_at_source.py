@@ -58,7 +58,7 @@ only, never prompt text: ``{"v": 2, "ts", "session", "cwd", "event"}``, where ``
 a ``Z`` (in lines with ``"v": 1``, the local time of the machine, with no zone) and ``event`` is
 ``trigger-prompt``, ``trigger-fix-commit``, ``stop-block`` or ``writeback-seen`` (logged
 at a stop for the latest resolved trigger). A ``writeback-seen`` also carries ``none``: ``true``
-when every ``Write-back:`` line after that trigger, so far, says "none". A ``trigger-prompt`` also carries
+when every ``Write-back:`` line after that trigger, so far, starts with "none". A ``trigger-prompt`` also carries
 ``opens``: ``true`` when nothing in its session was answered before it, so that it is mostly a task and
 not a correction of earlier work (left out when the transcript cannot be read). It also carries ``strength``:
 ``strong`` (a correction's phrasing, which arms the Stop check when the transcript shows the

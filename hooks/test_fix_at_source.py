@@ -893,7 +893,7 @@ class Retire(unittest.TestCase):
                 utc = "%Y-%m-%dT%H:%M:%SZ"
                 self.write(self.log, [{"ts": ts, "event": "trigger-fix-commit"} for ts in (
                     before.strftime(utc), after.strftime(utc), _local_naive(before), _local_naive(after),
-                    "", "soon", None, 5)])
+                    "", "soon", None, 5, "0001-01-01T00:00:00", "9999-12-31T23:59:59-10:00")])
                 (row,) = fas.retirement_candidates(settings=self.settings)
             finally:
                 os.environ.pop("TZ", None)
