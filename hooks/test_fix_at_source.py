@@ -242,6 +242,9 @@ class Events(unittest.TestCase):
             "after a command that asks nothing": ([_user("<command-name>/model</command-name>", "u0")], True),
             "after an error of the service": ([_user("go", "u0"), {"type": "assistant", "isApiErrorMessage": True,
                                                "message": {"model": "<synthetic>", "content": []}}], True),
+            "after an error, by its mark alone": ([{"type": "assistant", "isApiErrorMessage": True,
+                                                    "message": {"model": "m", "content": []}}], True),
+            "after a line of the harness": ([{"type": "assistant", "message": {"model": "<synthetic>"}}], True),
             "after an answer": ([_user("go", "u0"), answered], False),
             "after an answer to another session": ([dict(_user("go", "u0"), turnOrigin="peer"), answered], False),
             "after a compaction": ([_user("go", "u0"), answered, {"type": "system", "subtype": "compact_boundary"}],
@@ -263,12 +266,42 @@ class Events(unittest.TestCase):
             self.assertNotIn("opens", self._logged(dict(event, transcript_path=path)))
         self.assertNotIn("opens", self._logged(event))
 
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "needs named pipes")
+    def test_a_transcript_that_is_a_pipe_is_not_waited_for(self):
+        pipe = tempfile.mkdtemp() + "/pipe"
+        os.mkfifo(pipe)
+        event = json.dumps({"hook_event_name": "UserPromptSubmit", "session_id": "s", "prompt": CORRECTIONS[0],
+                            "transcript_path": pipe})
+        env = dict(os.environ, FIX_AT_SOURCE_LOG=str(self.log), HOME=self.state)
+        done = subprocess.run([sys.executable, fas.__file__], input=event, env=env, capture_output=True, text=True,
+                              timeout=20)
+        self.assertIn("Write-back:", done.stdout)
+        self.assertNotIn("opens", json.loads(self.log.read_text()))
+
+    def test_a_last_message_of_an_odd_shape_loses_no_line(self):
+        for i, last in enumerate((["x"], {"a": 1}, 5, True, None)):
+            entries = [_user(CORRECTIONS[0], "u1"), _assistant_text("Write-back: none: local", "a1")]
+            row = self._logged({"hook_event_name": "Stop", "session_id": f"odd{i}", "last_assistant_message": last,
+                                "transcript_path": _transcript(entries)})
+            self.assertEqual((row["event"], row["none"]), ("writeback-seen", True))
+
+    def test_a_reply_not_yet_written_answers_the_latest_trigger_alone(self):
+        entries = [_user(CORRECTIONS[0], "u1"), _assistant_text("Write-back: the skill", "a1"),
+                   _user(CORRECTIONS[0], "u2")]
+        row = self._logged({"hook_event_name": "Stop", "transcript_path": _transcript(entries),
+                            "last_assistant_message": "Write-back: none: local"})
+        self.assertIs(row["none"], True)
+
     def test_a_write_back_says_whether_it_is_a_none(self):
         cases = [
             (["Write-back: none: this code's own mistake"], True),
             (["> **Write-back:** none: local"], True),
             (["**Write-back**: *None*, a typo"], True),
             (["Write-back: `none`"], True),
+            (["Write-back: _none_: local"], True),
+            (["__Write-back:__ __none__"], True),
+            (["Write-back: none_of_these.md"], False),
+            (["Write-back: none", "The form is:\n```\nWrite-back: the skill\n```\nWrite-back: none"], True),
             (["Write-back: the skill, PR 4"], False),
             (["Write-back: nonetheless in the skill"], False),
             (["Write-back:"], False),

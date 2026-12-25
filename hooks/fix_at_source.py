@@ -177,7 +177,7 @@ def _expand(p):
 # `> **Write-back:** ...` counts as well as a plain `Write-back: ...`.
 MARKER = re.compile(r"(?m)^[ \t]*(?:>[ \t]*)*[*_]{0,3}Write-back[*_]{0,3}:")
 # What such a line starts with when nothing was written back: `none: <why>`.
-_NONE = re.compile(r"[*_]{0,3}[ \t]*[*_`]{0,3}none\b", re.I)
+_NONE = re.compile(r"[*_]{0,3}[ \t]*[*_`]{0,3}none(?!_*[^\W_])", re.I)
 FENCE = re.compile(r"```.*?(?:```|\Z)", re.S)
 # Set to "1" on a ``claude -p`` run a tool starts for itself: the hook then does nothing.
 # crowsnest's variable (its own hooks read it the same way), which other fleet tools set too.
@@ -726,6 +726,8 @@ def _opens_session(transcript_path):
     if not isinstance(transcript_path, str) or not transcript_path:
         return None
     try:
+        if os.path.exists(transcript_path) and not os.path.isfile(transcript_path):
+            return None  # a pipe would be waited for, and a prompt never waits
         with open(transcript_path, encoding="utf-8", errors="replace") as f:
             for line in f:
                 if '"assistant"' not in line:
@@ -902,7 +904,8 @@ def handle(event, *, settings=None, state_dir=STATE_DIR, log_file=None, settle_s
     elif name == "Stop" and not event.get("stop_hook_active"):
         path = event.get("transcript_path") or ""
         found = scan(path)
-        last = event.get("last_assistant_message") or ""
+        last = event.get("last_assistant_message")
+        last = last if isinstance(last, str) else ""
         if has_marker(last):
             # The turn's final reply may not be in the transcript yet when Stop fires.
             if found["pending"]:
