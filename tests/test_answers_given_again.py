@@ -5,6 +5,7 @@ import json
 
 import pytest
 
+from equerry.contract import ValidationError
 from equerry.store import mk_desk
 from equerry.telemetry import decisions, read_log
 from equerry.verbs import apply, idempotency_key, record, reindex, respond, submit
@@ -28,7 +29,7 @@ def _inv(item, verb, day, **fields):
 
 
 def _say(desk, item, verb, day, *, now=None, **fields):
-    return respond(desk, _inv(item, verb, day, **fields), machine="m1", now=now or DAY.format(day))
+    return respond(desk, {**_inv(item, verb, day), **fields}, machine="m1", now=now or DAY.format(day))
 
 
 def _last(desk, item):
@@ -157,6 +158,48 @@ def test_reindex_goes_on_past_a_key_no_file_can_have(desk, key):
     assert reindex(desk) == 1 and desk.dedupe["pick"] == {"item": good["id"]}
 
 
+def test_a_request_sent_again_is_recorded_once_whatever_came_of_it(desk):
+    item = _raise(desk, allowed_responses=["ignore", "later"])
+    for _ in range(3):
+        _say(desk, item, "accept", 2)
+    assert len(list(desk.responses)) == 1
+    _say(desk, item, "later", 3, until="on_change")
+    _say(desk, item, "later", 4, until=DAY.format(20))
+    second = _say(desk, item, "later", 5, until="on_change")
+    _say(desk, item, "later", 6, until=DAY.format(20))
+    late = _say(desk, item, "later", 5, until="on_change")  # the second one, sent once more
+    assert (late["key"], late["created"], late["in_effect"]) == (second["key"], False, False)
+
+
+def test_an_answer_recorded_and_not_applied_is_applied_when_it_is_sent_again(desk):
+    item = _raise(desk)
+    record(desk, _inv(item, "later", 2, until="on_change"), machine="m1", now=DAY.format(2))
+    said = _say(desk, item, "later", 2, until="on_change")
+    assert not said["created"] and said["in_effect"]
+    assert [e["type"] for e in said["events"]] == ["equerry.item.responded"]
+
+
+def test_a_key_of_the_caller_s_own_is_kept(desk):
+    item = _raise(desk)
+    _say(desk, item, "later", 2, until="on_change")
+    _say(desk, item, "later", 3, until=DAY.format(20))
+    said = _say(desk, item, "later", 4, until="on_change", idempotency_key="chosen-by-the-caller")
+    assert said["key"] == "chosen-by-the-caller" and said["created"] and said["in_effect"]
+    known = idempotency_key(item["id"], 1, "later", until="on_change")
+    _say(desk, item, "later", 5, until=DAY.format(21))
+    assert _say(desk, item, "later", 6, until="on_change", idempotency_key=known)["key"] == f"{known}-2"
+
+
+@pytest.mark.parametrize("wrong", [{"surface": "nowhere"}, {"at": "today"}, {"expect": 3}, {"more": 1}])
+def test_an_answer_that_is_not_valid_applies_nothing(desk, wrong):
+    item = _raise(desk)
+    _say(desk, item, "later", 2, until="on_change")
+    record(desk, _inv(item, "later", 3, until=DAY.format(20)), machine="m2", now=DAY.format(3))
+    with pytest.raises(ValidationError):
+        _say(desk, item, "later", 4, until="on_change", now=DAY.format(4), **wrong)
+    assert len(list(desk.applied)) == 1
+
+
 def test_a_date_that_a_later_answer_replaced_does_not_start_the_clock(desk):
     item = _raise(desk)
     _say(desk, item, "later", 2, until=DAY.format(8))
@@ -182,6 +225,17 @@ def test_the_order_of_the_events_of_one_answer_does_not_matter(desk):
     i = next(i for i, e in enumerate(log) if e["type"] == "equerry.item.annotated")
     for events in (log, [*log[: i - 1], log[i], log[i - 1], *log[i + 1 :]], [*log[: i + 1], *log[i - 1 :]]):
         assert [r["shown_at"] for r in decisions(events) if r["verb"] == "accept"] == [DAY.format(8)]
+
+
+def test_events_written_again_under_another_machine_change_no_clock(desk):
+    item = _raise(desk)
+    _say(desk, item, "later", 2, until=DAY.format(8))
+    log = list(read_log(desk))
+    again = [dict(e, source="/equerry/desk/m2") for e in log if e["type"] != "equerry.item.submitted"]
+    _say(desk, item, "later", 3, until="on_change")
+    _say(desk, item, "accept", 10)
+    rows = decisions([*log, *again, *list(read_log(desk))[len(log) :]])
+    assert [r["shown_at"] for r in rows if r["verb"] == "accept"] == [DAY.format(1)]
 
 
 def test_reindex_goes_on_past_an_item_that_cannot_be_read(desk):

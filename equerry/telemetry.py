@@ -92,8 +92,13 @@ def decisions(events: Iterable[Any], *, skew_s: float = DFLT_SKEW_S) -> list[dic
         if item in current and moment is not None:
             openings.setdefault((item, current[item]), []).append((moment, str(when)))
 
+    answered: set[str] = set()  # the ids of an answer's events: a replay writes them again, also under another machine
     for event in events:  # pass 1: when each revision was put before the principal, and the classes
         kind, data, when, subject = event.get("type"), event["data"], event.get("time"), _text(event.get("subject"))
+        if kind in ("equerry.item.responded", "equerry.item.annotated") and (event_id := _text(event.get("id"))):
+            if event_id in answered:
+                continue
+            answered.add(event_id)
         if kind == "equerry.item.submitted" and isinstance(data.get("item"), Mapping):
             item = data["item"]
             subject = _text(item.get("id")) or subject

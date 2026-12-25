@@ -588,6 +588,25 @@ def _record_expectation(desk: Desk, key: str, expectation: Mapping[str, Any]) ->
     return True
 
 
+def _checked(invocation: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    """An answer with its key, and its expectation (``None`` without one); a ``ValidationError`` or
+    ``ValueError`` when either is not valid."""
+    inv = dict(invocation)
+    expect = inv.pop("expect", None)
+    inv.setdefault("idempotency_key", idempotency_key(*(inv.get(k) for k in ANSWER_FIELDS)))
+    validate(inv, "VerbInvocation")
+    if not inv.get("item"):
+        raise ValueError("a response names its item")
+    if expect is not None:  # its own fields only: the item is the response's
+        if not isinstance(expect, Mapping) or "item" in expect:
+            raise ValidationError("expect is {text, check_at}")
+        expect = validate({**expect, "item": inv["item"]}, "ResponseExpectation")
+        expect["check_at"] = _utc(expect["check_at"])  # one spelling per moment, so the same one is the same file
+    if problem := _ignore_problem(inv) or _option_problem(inv) or _expect_problem(inv, expect):
+        raise ValueError(problem)
+    return inv, expect
+
+
 def record(desk: Desk, invocation: Mapping[str, Any], *, machine: str | None = None, now: str | None = None) -> dict[str, Any]:
     """Record a response from a principal surface, create-once, on any machine.
 
@@ -605,19 +624,7 @@ def record(desk: Desk, invocation: Mapping[str, Any], *, machine: str | None = N
 
     Returns ``{'key', 'created', 'refused', 'invocation', 'expect_ignored'}``.
     """
-    inv = dict(invocation)
-    expect = inv.pop("expect", None)
-    inv.setdefault("idempotency_key", idempotency_key(*(inv.get(k) for k in ANSWER_FIELDS)))
-    validate(inv, "VerbInvocation")
-    if not inv.get("item"):
-        raise ValueError("a response names its item")
-    if expect is not None:  # its own fields only: the item is the response's
-        if not isinstance(expect, Mapping) or "item" in expect:
-            raise ValidationError("expect is {text, check_at}")
-        expect = validate({**expect, "item": inv["item"]}, "ResponseExpectation")
-        expect["check_at"] = _utc(expect["check_at"])  # one spelling per moment, so the same one is the same file
-    if problem := _ignore_problem(inv) or _option_problem(inv) or _expect_problem(inv, expect):
-        raise ValueError(problem)
+    inv, expect = _checked(invocation)
     key = inv["idempotency_key"]
 
     def done(created: bool) -> dict[str, Any]:
@@ -1037,7 +1044,7 @@ def _said_again(desk: Desk, inv: Mapping[str, Any]) -> dict[str, Any]:
     again once it is no longer in effect (another answer took its place, or it was refused): that one is recorded
     as ``<key>-2``, ``<key>-3``. Only its ``at`` tells it from a request that is sent twice, so it must be later
     than that of the answer it repeats and of the item's latest one; while the item cannot be read nothing says
-    which that is, so it counts as sent twice. What is pending must have been applied."""
+    which that is, so it counts as sent twice. The first one must be recorded, and what is pending applied."""
     key = idempotency_key(*(inv.get(k) for k in ANSWER_FIELDS))
     same, at = {**inv, "idempotency_key": key}, _moment(inv.get("at"))
     if at is None:
@@ -1048,10 +1055,7 @@ def _said_again(desk: Desk, inv: Mapping[str, Any]) -> dict[str, Any]:
         return same
     if str(last.get("key") or "").partition("-")[0] == key:  # it is in effect
         return {**same, "idempotency_key": last["key"]}
-    latest = _moment(last.get("at"))
-    if latest is not None and at <= latest:
-        return same
-    n = 1
+    n, repeated = 1, same
     while same["idempotency_key"] in desk.responses:
         try:
             given = _given_at(desk, same["idempotency_key"])
@@ -1060,8 +1064,9 @@ def _said_again(desk: Desk, inv: Mapping[str, Any]) -> dict[str, Any]:
         if given is None or at <= given or same["idempotency_key"] not in desk.applied:
             return same
         n += 1
-        same["idempotency_key"] = f"{key}-{n}"
-    return same
+        repeated, same = same, {**same, "idempotency_key": f"{key}-{n}"}
+    latest = _moment(last.get("at"))
+    return repeated if latest is not None and at <= latest else same
 
 
 def _in_effect(desk: Desk, inv: Mapping[str, Any]) -> bool:
@@ -1086,9 +1091,9 @@ def respond(desk: Desk, invocation: Mapping[str, Any], *, machine: str | None = 
     """
     check_writer(desk)  # off the writer, nothing is recorded either
     gate = _resolve_gate(desk, gate)  # a broken gate stops it before anything is recorded
-    key, before = invocation.get("idempotency_key"), []
-    known = idempotency_key(*(invocation.get(k) for k in ANSWER_FIELDS))
-    if key in (None, known) and isinstance(invocation.get("item"), str) and known in desk.responses:
+    checked, _ = _checked(invocation)
+    before, known = [], idempotency_key(*(checked.get(k) for k in ANSWER_FIELDS))
+    if checked["idempotency_key"] == known and known in desk.responses:
         before = apply(desk, machine=machine, now=now, gate=gate)["events"]  # first what was recorded before this
         invocation = _said_again(desk, invocation)
     rec = record(desk, invocation, machine=machine, now=now)
