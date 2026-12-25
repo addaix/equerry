@@ -16,7 +16,7 @@ from pathlib import Path
 
 from . import regions
 from .release import component, settings_entries
-from .state import DATA_REL, KEEP_GENERATIONS, Layout, generation_numbers, link_generation
+from .state import DATA_REL, KEEP_GENERATIONS, Layout, generation_numbers, link_generation, log
 
 Placer = Callable[[Path, Path], None]
 BOOTSTRAP_EVENT = "SessionStart"
@@ -34,7 +34,7 @@ def switch_link(link: Path, target: Path | str, *, relative: bool = True) -> Non
     if link.is_dir() and not link.is_symlink():
         raise PlacementError(f"{link.name} is a real folder, not a link the kit made")
     link.parent.mkdir(parents=True, exist_ok=True)
-    value = os.path.relpath(target, link.parent) if relative else str(target)
+    value = relative_target(link, target) if relative else str(target)
     tmp = link.with_name(f".{link.name}.{os.getpid()}.tmp")
     if tmp.is_symlink():
         tmp.unlink()
@@ -42,22 +42,43 @@ def switch_link(link: Path, target: Path | str, *, relative: bool = True) -> Non
     os.replace(tmp, link)
 
 
+def relative_target(link: Path, target: Path | str) -> str:
+    """What a relative link at ``link`` says to reach ``target``. A link is read from the real folder it
+    stands in, so where a folder above it is a link itself (``~/.claude``), the way up starts there."""
+    value, real = _way_from(link.parent, target), os.path.realpath(link.parent)
+    if os.path.realpath(os.path.join(real, value)) == os.path.realpath(target):
+        return value
+    return _way_from(real, os.path.abspath(target))
+
+
+def _way_from(folder: Path | str, target: Path | str) -> str:
+    """The relative path from ``folder`` to ``target``; the full one where there is none (another Windows drive)."""
+    try:
+        return os.path.relpath(target, folder)
+    except ValueError:
+        return os.path.abspath(target)
+
+
 def link_placer(live: Path, target: Path) -> None:
     """The default placer: ``live`` becomes a relative symlink to ``target`` (left alone if it already is)."""
     live = Path(live)
-    if live.is_symlink() and os.readlink(live) == os.path.relpath(target, live.parent):
+    if live.is_symlink() and os.readlink(live) == relative_target(live, target):
         return
     switch_link(live, target)
 
 
 def is_ours(lay: Layout, live: Path) -> bool:
     """Whether ``live`` is a symlink that resolves inside the kit's data folder: only those are ours.
-    A symlink of the person's own is treated like their edit."""
+    So is one that would, were no folder above it a link (:func:`relative_target`; an earlier version
+    wrote it so). A symlink of the person's own is treated like their edit."""
     live = Path(live)
     if not live.is_symlink():
         return False
     data = os.path.realpath(lay.data_dir)
-    return os.path.realpath(live).startswith(data + os.sep)
+    if os.path.realpath(live).startswith(data + os.sep):
+        return True
+    as_written = os.path.normpath(os.path.join(os.path.abspath(live.parent), os.readlink(live)))
+    return not live.exists() and as_written.startswith(os.path.abspath(lay.data_dir) + os.sep)
 
 
 def switch_generation(lay: Layout, link: Path, number: int) -> None:
@@ -93,6 +114,29 @@ def prune_generations(lay: Layout, *, keep: int = KEEP_GENERATIONS) -> list[int]
 def live_path(home: Path, comp: dict) -> Path:
     """Where a skill or hook component lives in ``home``."""
     return Path(home) / comp["placement"]["live"]
+
+
+def drop_unshipped(lay: Layout, release: dict, *, keep_for_rollback: bool = True) -> list[str]:
+    """Move to the trash the links the kit made to a skill or hook that ``release``, the live one, does not
+    ship; returns their ids. Only a link that leads nowhere and says what the kit writes for that very name is
+    one of them. While ``last-good`` ships it, it stays (``keep_for_rollback``): going back needs it."""
+    comps = component(release, "skill") + component(release, "hook")
+    shipped = {live_path(lay.home, comp) for comp in comps}
+    dropped = []
+    for kind in ("skill", "hook"):
+        folder = lay.claude_dir / f"{kind}s"
+        for live in sorted(folder.iterdir()) if folder.is_dir() else ():
+            if live in shipped or not live.is_symlink() or live.exists():
+                continue
+            target = lay.current / f"{kind}s" / live.name
+            if os.readlink(live) not in (relative_target(live, target), _way_from(live.parent, target)):
+                continue
+            if keep_for_rollback and (lay.last_good / f"{kind}s" / live.name).exists():
+                continue
+            move_to_trash(lay, live, reason="no-longer-shipped")
+            log(lay, "no-longer-shipped", item=f"{kind}:{live.name}")
+            dropped.append(f"{kind}:{live.name}")
+    return dropped
 
 
 def import_path(lay: Layout, comp: dict) -> str:

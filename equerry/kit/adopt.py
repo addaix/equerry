@@ -14,7 +14,8 @@ bootstrap and its one SessionStart entry.
 links, the block is removed only if it still matches what was written, and the bootstrap entry is
 removed. The data folder stays, and the state says ``uninstalled``. An adopt after that is a new
 install: once its release is verified, the generations of the one before go to the trash folder and
-the state starts afresh (:func:`_retire`).
+the state starts afresh (:func:`_retire`). What the kit itself had written, there or in an adopt that
+was interrupted, is known by its hashes (:func:`_left_by`) and is not taken for the person's edit.
 """
 
 from __future__ import annotations
@@ -26,7 +27,7 @@ from pathlib import Path
 
 from . import regions, state as st
 from .hashing import text_hash, tree_hash
-from .place import (BOOTSTRAP_ID, bootstrap_entry, hook_entries, is_ours, live_path, move_to_trash,
+from .place import (BOOTSTRAP_ID, bootstrap_entry, drop_unshipped, hook_entries, import_path, is_ours, live_path, move_to_trash,
                     place_release, switch_generation)
 from .release import (BOOTSTRAP_REL, RELEASE_FILE, UNREADABLE, _kit_root, build_release, component, load_release,
                       target_prefix)
@@ -46,9 +47,78 @@ def _read_claude_md(lay: st.Layout) -> str | None:
         return None
 
 
-def _classify(lay: st.Layout, comp: dict) -> tuple[str, str | None]:
+def _is_entries(value) -> bool:
+    """Whether ``value`` is a list of settings entries (:func:`regions.entries_in`)."""
+    return isinstance(value, list) and all(
+        isinstance(e, dict) and isinstance(e.get("hook"), dict) and isinstance(e["hook"].get("command"), str)
+        and isinstance(e.get("event"), str) and isinstance(e.get("matcher", ""), str) for e in value)
+
+
+def _left(state: dict) -> dict:
+    """``state["left"]`` (see :func:`_left_by`), without anything in it that has another form."""
+    found = state.get("left")
+
+    def whole(key, fits):
+        value = found.get(key) if isinstance(found, dict) else None
+        return [v for v in value if fits(v)] if isinstance(value, list) else []
+    return {"files": whole("files", lambda v: isinstance(v, str)), "blocks": whole("blocks", lambda v: isinstance(v, str)),
+            "entries": whole("entries", _is_entries)}
+
+
+def _written_hashes(release: dict, comp: dict) -> set[str]:
+    """The hashes a skill or hook of a generation has as the kit wrote it: the release's, or that of the earlier
+    version an adopt copied into generation 0."""
+    copied = release.get("copied")
+    earlier = copied.get(comp["id"]) if isinstance(copied, dict) else None
+    return {comp["hash"], *comp["previous_hashes"], *([earlier] if isinstance(earlier, str) else ())}
+
+
+def _left_by(lay: st.Layout, state: dict, numbers: list[int]) -> dict:
+    """What the kit wrote into the home from the generations ``numbers``: the hashes of ``files`` (skills and
+    hooks), of ``blocks``, and the settings ``entries``; added to what ``state["left"]`` says already. The hashes
+    are the manifests': a file changed inside its generation is the person's edit. Of a finished install only the
+    entries written last count, so that one the person removed since is not taken for an older release's."""
+    before = _left(state)
+    files, blocks = set(before["files"]), set(before["blocks"])
+    written = state["entries"].values() if isinstance(state["entries"], dict) else ()
+    entries = [*before["entries"], *filter(_is_entries, written)]
+    for gen in map(lay.generation, numbers):
+        try:
+            release = load_release(gen)
+            for comp in release["components"]:
+                target = gen / comp["placement"]["target"] if comp["placement"] else None
+                if comp["kind"] in ("skill", "hook"):
+                    files |= _written_hashes(release, comp)
+                elif comp["kind"] == "instruction" and target.exists():
+                    template, rid = target.read_text(encoding="utf-8"), comp["placement"]["region"]
+                    blocks |= {text_hash(regions.render_block(template, rid, mode=mode, import_path=import_path(lay, comp)))
+                               for mode in regions.BLOCK_MODES}
+                elif comp["kind"] == "settings" and not state["accepted"]:
+                    entries.append(hook_entries(gen, lay.home))
+        except (VerificationError, *UNREADABLE):
+            continue  # a damaged generation: what it wrote stays unknown, so it is held
+    return {"files": sorted(files), "blocks": sorted(blocks), "entries": [e for i, e in enumerate(entries) if e not in entries[:i]]}
+
+
+def _found_entries(lay: st.Layout, left: dict) -> list[dict] | None:
+    """The entries of ``left`` that ``settings.json`` holds just as the kit wrote them, else ``None``."""
+    try:
+        settings = json.loads(lay.settings_file.read_text(encoding="utf-8"))
+    except (FileNotFoundError, ValueError):
+        return None
+    for written in left.get("entries", ()):
+        commands = [e["hook"]["command"] for e in written]
+        found = regions.entries_in(settings, commands)
+        if regions.groups_with_more(settings, commands):
+            continue  # a key of the person's own beside our hook would go
+        if found and regions.entries_hash(found) == regions.entries_hash(written):
+            return written
+    return None
+
+
+def _classify(lay: st.Layout, comp: dict, left: dict) -> tuple[str, str | None]:
     """``(action, hash of what is there)`` for one component: install, adopt, hold or skip."""
-    known = {comp["hash"], *comp["previous_hashes"]}
+    known = {comp["hash"], *comp["previous_hashes"], *left.get("files", ())}
     kind = comp["kind"]
     if kind in ("skill", "hook"):
         live = live_path(lay.home, comp)
@@ -70,17 +140,19 @@ def _classify(lay: st.Layout, comp: dict) -> tuple[str, str | None]:
             return "install", None
         digest = text_hash(found.text)
         multiple = regions.count_regions(text, rid) > 1
+        if digest in left.get("blocks", ()) and not multiple:
+            return "install", digest
         return ("adopt" if digest in known and not multiple else "hold"), digest
     return "install", None  # settings and code are data of ours
 
 
-def _settings_conflict(lay: st.Layout, release: dict, gen: Path) -> str | None:
+def _settings_conflict(lay: st.Layout, release: dict, gen: Path, left: dict) -> str | None:
     """A reason to hold the settings entries: the file is not JSON, or an entry of another form calls our hook."""
     try:
         settings = json.loads(lay.settings_file.read_text(encoding="utf-8")) if lay.settings_file.exists() else {}
     except ValueError:
         return "settings.json is not valid JSON; it was not touched"
-    expected = hook_entries(gen, lay.home)
+    expected = [*hook_entries(gen, lay.home), *(_found_entries(lay, left) or ())]
     names = {c["placement"]["live"].rsplit("/", 1)[-1] for c in component(release, "hook")}
     odd = [c for n in names for c in regions.foreign_entries(settings, n, [e["hook"]["command"] for e in expected])]
     return "an entry of a different form already calls the hook; it was left alone" if odd else None
@@ -123,26 +195,46 @@ def _adopt_release(*, home, source, url: str, ref: str, block_mode: str, allowed
 
 def _retire(lay: st.Layout) -> None:
     """Put an uninstalled install aside, so that adopt starts afresh: its generations go to the trash folder,
-    and of its state only the repository, the channel and the block's mode stay. A crash in between is taken up by the next adopt."""
+    and of its state only the repository, the channel, the block's mode and what the kit wrote into the home
+    (``left``) stay. A crash in between is taken up by the next adopt."""
+    _remember(lay, st.generation_numbers(lay))
     if lay.source_dir.exists():
         move_to_trash(lay, lay.source_dir, reason="uninstalled")
 
     def change(state):
-        kept = {key: state[key] for key in ("source_url", "channel", "block_mode")}
+        kept = {key: state[key] for key in ("source_url", "channel", "block_mode", "left")}
         state.clear()
         state.update(st.default_state(), **kept)
     st.edit_state(lay, change)
 
 
-def _build_gen0(lay: st.Layout, src: Path, release: dict) -> None:
-    """Assemble generation 0 by *copying* (nothing of the person's is moved or changed yet)."""
+def _remember(lay: st.Layout, numbers: list[int]) -> dict:
+    """Save what the kit wrote from the generations ``numbers`` as ``state["left"]``, until an adopt is finished."""
+    return st.edit_state(lay, lambda s: s.update(left=_left_by(lay, s, numbers)))["left"]
+
+
+def _is_of(gen: Path, release: dict) -> bool:
+    """Whether generation ``gen`` was built for ``release``."""
+    def parts(r):
+        return r["version"], r["commit"], sorted((c["id"], c["hash"]) for c in r["components"])
+    try:
+        return parts(load_release(gen)) == parts(release)
+    except (VerificationError, *UNREADABLE):
+        return False
+
+
+def _build_gen0(lay: st.Layout, src: Path, release: dict, left: dict | None = None) -> None:
+    """Assemble generation 0 by *copying* (nothing of the person's is moved or changed yet); one that is
+    there already, of another release, goes to the trash once the new one is whole."""
+    left = left or {}
     gen = lay.generations_dir / STAGING
     lay.generations_dir.mkdir(parents=True, exist_ok=True)
     if gen.exists():
         move_to_trash(lay, gen, reason="stale-staging")
+    copied = {}
     for comp in release["components"]:
-        action, _ = _classify(lay, comp)
-        if comp["kind"] == "settings" and _settings_conflict(lay, release, src):
+        action, digest = _classify(lay, comp, left)
+        if comp["kind"] == "settings" and _settings_conflict(lay, release, src, left):
             action = "hold"
         dest = gen / comp["placement"]["target"] if comp["placement"] else None
         if action == "hold":
@@ -153,14 +245,17 @@ def _build_gen0(lay: st.Layout, src: Path, release: dict) -> None:
         elif action == "adopt" and comp["kind"] in ("skill", "hook"):
             live = live_path(lay.home, comp)
             dest.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copytree(live, dest) if live.is_dir() else shutil.copy2(live, dest)
+            shutil.copytree(live, dest, ignore_dangling_symlinks=True) if live.is_dir() else shutil.copy2(live, dest)
+            copied[comp["id"]] = digest
         elif action == "adopt":  # a block: keep the old text as the generation's file
             found = regions.find_region(_read_claude_md(lay), comp["placement"]["region"])
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_text(found.text + "\n", encoding="utf-8")
         else:
             copy_component(src, comp, gen)
-    write_release_file(gen, {**release, "adopted": True})
+    write_release_file(gen, {**release, "adopted": True, "copied": copied})
+    if lay.generation(0).exists():
+        move_to_trash(lay, lay.generation(0), reason="unfinished")
     gen.rename(lay.generation(0))
 
 
@@ -173,24 +268,68 @@ def _written_since(lay: st.Layout, comp: dict, ours: Path) -> bool:
     return live.is_symlink() or tree_hash(live) != tree_hash(ours)
 
 
+def _put_back(lay: st.Layout, live: Path, origin: Path | None) -> bool:
+    """Put a plain copy of ``origin`` where the kit's link ``live`` is; one that was stopped midway is taken up."""
+    tmp = live.with_name(f".{live.name}.restoring")
+    if tmp.exists() and not (live.exists() or live.is_symlink()):  # stopped after its copy, the link gone
+        tmp.rename(live)
+        return True
+    if origin is None or not is_ours(lay, live):
+        return False
+    if tmp.exists():  # or while it was copying
+        move_to_trash(lay, tmp, reason="unfinished")
+    shutil.copytree(origin, tmp, ignore_dangling_symlinks=True) if origin.is_dir() else shutil.copy2(origin, tmp)
+    live.unlink()
+    tmp.rename(live)
+    return True
+
+
+def _keep_edits(lay: st.Layout, gen: Path) -> None:
+    """Before ``gen``, of an adopt that was interrupted, goes: what the person wrote into it through a live link
+    becomes a file of their own there, so it is held like any other edit. Where its manifest cannot be read, all
+    of it may be theirs."""
+    try:
+        release = load_release(gen)
+    except (VerificationError, *UNREADABLE):
+        for folder in ("skills", "hooks"):
+            for origin in sorted((gen / folder).iterdir()) if (gen / folder).is_dir() else ():
+                _put_back(lay, lay.claude_dir / folder / origin.name, origin if origin.exists() else None)
+        return
+    for comp in component(release, "skill") + component(release, "hook"):
+        origin = gen / comp["placement"]["target"]
+        edited = origin.exists() and tree_hash(origin) not in _written_hashes(release, comp)
+        _put_back(lay, live_path(lay.home, comp), origin if edited else None)
+
+
 def _adopt(lay: st.Layout, src: Path, release: dict, caps: dict, *, block_mode: str, allowed_signers) -> Outcome:
-    if not lay.generation(0).is_dir():
-        _build_gen0(lay, src, release)
     gen0 = lay.generation(0)
+    left = _left(st.load_state(lay))
+    if gen0.is_dir() and not _is_of(gen0, release):  # an adopt of another release was interrupted
+        left = _remember(lay, [0])
+        _keep_edits(lay, gen0)
+        _build_gen0(lay, src, release, left)
+    elif not gen0.is_dir():
+        _build_gen0(lay, src, release, left)
+    found_entries = _found_entries(lay, left)
     held: dict[str, str] = {}
     recorded: dict[str, str] = {}
+    old: dict[str, list[dict]] = {}
     adopted: list[str] = []
     for comp in release["components"]:
         prefix = target_prefix(comp)
         if comp["kind"] == "settings":
-            reason = _settings_conflict(lay, release, gen0)
+            reason = _settings_conflict(lay, release, gen0, left)
             if reason:
                 held[comp["id"]] = reason
+            elif found_entries:
+                recorded[comp["id"]], old[comp["id"]] = regions.entries_hash(found_entries), found_entries
         elif (gen0 / PENDING / prefix).exists():
             held[comp["id"]] = "edited by the person; the shipped version is staged"
         elif (comp["kind"] == "instruction" and (gen0 / prefix).exists()
               and regions.find_region(_read_claude_md(lay) or "", comp["placement"]["region"])):
-            recorded[comp["id"]] = text_hash((gen0 / prefix).read_text(encoding="utf-8"))
+            digest = _classify(lay, comp, left)[1]
+            ours = digest in left.get("blocks", ())
+            recorded[comp["id"]] = digest if ours else text_hash((gen0 / prefix).read_text(encoding="utf-8"))
         if comp["kind"] in ("skill", "hook") and comp["id"] not in held and (gen0 / prefix).exists():
             if _written_since(lay, comp, gen0 / prefix):
                 copy_pending(lay, comp, 0)
@@ -199,7 +338,7 @@ def _adopt(lay: st.Layout, src: Path, release: dict, caps: dict, *, block_mode: 
                 adopted.append(comp["id"])
     for link in (lay.current, lay.last_good):
         switch_generation(lay, link, 0)
-    statuses = place_release(lay, release, base=lay.current, recorded=recorded, block_mode=block_mode,
+    statuses = place_release(lay, release, base=lay.current, recorded=recorded, block_mode=block_mode, old=old,
                              skip=frozenset(held), replace_real=frozenset(adopted))
     return _finish(lay, src, release, caps, statuses, held, allowed_signers, block_mode)
 
@@ -222,7 +361,10 @@ def _finish(lay, src, release, caps, statuses, held, allowed_signers, block_mode
     entries = {c["id"]: hook_entries(lay.generation(0), lay.home) for c in component(release, "settings")
                if c["id"] in regions_state}
 
+    drop_unshipped(lay, release)
+
     def change(state):
+        state.pop("left", None)
         state["accepted"] = caps
         state["regions"].update(regions_state)
         state["entries"].update(entries)
@@ -251,6 +393,9 @@ def run_uninstall(*, home: str | Path | None = None) -> Outcome:
     if now is None:
         return Outcome("not-installed", "nothing is adopted")
     state = st.load_state(lay)
+    if not lay.current.exists():
+        return Outcome("error", "an adopt was cut short; run `adopt` first, then `uninstall`" if state["accepted"] is None
+                       else f"the live generation, ~/{st.home_relative(lay, lay.generation(now))}, is missing; put it back first")
     release = load_release(lay.current)
     sources = [lay.generation(n) for n in (0, st.link_generation(lay.last_good), now)
                if n is not None and lay.generation(n).is_dir()]
@@ -259,17 +404,9 @@ def run_uninstall(*, home: str | Path | None = None) -> Outcome:
         live = live_path(lay.home, comp)
         origin = next((g / comp["placement"]["target"] for g in sources
                        if (g / comp["placement"]["target"]).exists()), None)
-        tmp = live.with_name(f".{live.name}.restoring")
-        if tmp.exists() and not (live.exists() or live.is_symlink()):  # an uninstall stopped after its copy, the link gone
-            tmp.rename(live)
+        if _put_back(lay, live, origin):
             restored.append(comp["id"])
-        elif is_ours(lay, live) and origin is not None:
-            if tmp.exists():  # or while it was copying
-                move_to_trash(lay, tmp, reason="unfinished")
-            shutil.copytree(origin, tmp) if origin.is_dir() else shutil.copy2(origin, tmp)
-            live.unlink()
-            tmp.rename(live)
-            restored.append(comp["id"])
+    drop_unshipped(lay, release, keep_for_rollback=False)
     for comp in component(release, "instruction"):
         status = regions.remove_region(lay.home / comp["placement"]["file"], comp["placement"]["region"],
                                        recorded=state["regions"].get(comp["id"]))

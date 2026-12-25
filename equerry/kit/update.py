@@ -31,8 +31,8 @@ from pathlib import Path
 from . import regions, state as st
 from ._atomic import file_lock
 from .checks import run_checks
-from .hashing import sha256_bytes
-from .place import (hook_entries, is_ours, move_to_trash, place_links, place_regions, prune_generations,
+from .hashing import sha256_bytes, tree_hash
+from .place import (PlacementError, drop_unshipped, hook_entries, is_ours, move_to_trash, place_links, place_regions, prune_generations,
                     switch_generation)
 from .release import (BOOTSTRAP_REL, KIT_CODE_DIR, LIST_CAPABILITIES, RELEASE_FILE, UNREADABLE, build_release,
                       component, load_release, source_files, target_prefix)
@@ -198,6 +198,7 @@ def sync_regions(lay: st.Layout, release: dict, *, block_mode: str) -> None:
     skip = optional_components(state)
     base = lay.current
     link_status, _ = place_links(lay, release, base=base, skip=skip)
+    drop_unshipped(lay, release)
     statuses = dict(link_status)
     statuses.update(place_regions(lay, release, base=base, recorded=state["regions"], block_mode=block_mode,
                                   old=state["entries"], skip=skip))
@@ -218,12 +219,19 @@ def sync_regions(lay: st.Layout, release: dict, *, block_mode: str) -> None:
 
 
 def copy_pending(lay: st.Layout, comp: dict, number: int) -> Path:
-    """The shipped version of ``comp`` under generation ``number``'s ``pending/``; written if it is not there yet."""
+    """The shipped version of ``comp`` under generation ``number``'s ``pending/``; written if it is not there
+    yet, or not whole. It appears whole or not at all."""
     pending = lay.generation(number) / "pending" / target_prefix(comp)
     src = lay.generation(number) / target_prefix(comp)
-    if src.exists() and not pending.exists():
-        pending.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(src, pending) if src.is_file() else shutil.copytree(src, pending)
+    if not src.exists() or (pending.exists() and tree_hash(pending) == tree_hash(src)):
+        return pending
+    pending.parent.mkdir(parents=True, exist_ok=True)
+    tmp = pending.with_name(f".{pending.name}.copying")
+    for old in (tmp, pending):
+        if old.exists():
+            move_to_trash(lay, old, reason="unfinished")
+    shutil.copy2(src, tmp) if src.is_file() else shutil.copytree(src, tmp, ignore_dangling_symlinks=True)
+    tmp.rename(pending)
     return pending
 
 
@@ -492,6 +500,12 @@ def rollback(*, home: str | Path | None = None) -> Outcome:
     now = st.link_generation(lay.current)
     if now is None:
         return Outcome("not-installed", "nothing is adopted yet")
+    try:
+        uninstalled = st.load_state(lay)["uninstalled"]
+    except UNREADABLE:  # not a state: what is live can still go back
+        uninstalled = False
+    if uninstalled:
+        return Outcome("error", "uninstalled: run `adopt` to install again")
     left = release_label(load_release(lay.current))
     if not rollback_to_last_good(lay, why="requested"):
         older = [n for n in st.generation_numbers(lay) if n < now]
@@ -501,6 +515,10 @@ def rollback(*, home: str | Path | None = None) -> Outcome:
         switch_generation(lay, lay.last_good, older[-1])
         st.log(lay, "rolled-back", to=older[-1], why="requested")
     hold(lay, f"release:{left}", "rolled back at your request")
+    try:  # the link of an item the release left had dropped; should it fail, the next run places it
+        place_links(lay, load_release(lay.current), base=lay.current, skip=optional_components(st.load_state(lay)))
+    except (VerificationError, PlacementError, *UNREADABLE) as exc:
+        st.log(lay, "sync-failed", why=type(exc).__name__)
     return Outcome("rolled-back", f"current is generation {st.link_generation(lay.current)}",
                    st.link_generation(lay.current))
 

@@ -33,7 +33,7 @@ The conffile rule: a region is replaced only if it still matches the hash of wha
     sources/equerry/generations/N/       skills/, hooks/, claude-md/, kit_code/, release.json, pending/
     sources/equerry/current, last-good   links to generations
     state.json, ledger.jsonl             what is true of this machine; one line per action (the last 1000, of the last year), no file contents
-    trash/                               what pruning and accepting move aside; nothing is deleted
+    trash/                               what pruning, accepting, uninstalling and cleaning up (unfinished copies, links to what is no longer shipped) move aside; nothing is deleted
 ```
 
 The last three generations and `last-good` are kept; older ones move to `trash/`.
@@ -48,7 +48,7 @@ The last three generations and `last-good` are kept; older ones move to `trash/`
 
 ## The bootstrap
 
-`bin/update` is called by one SessionStart entry. It returns at once, runs the updater at most once a day (detached), and prints one line when something happened. It runs the updater code of the last good generation, never the release being applied; if that run breaks or times out, the bootstrap renames `current` back to `last-good` itself. A run that works but has nothing to apply (no network, a release it refused) leaves the live version as it is. `pause` stops it; `uninstall` puts plain copies of generation 0 back, removes the block and the bootstrap entry only if they still match what the kit wrote, and leaves the data folder. `adopt` after that is a new install, from the repository and channel saved before (after an uninstall by a version that did not record it, `adopt` says so: run `uninstall` once more first): the earlier generations go to `trash/`, and what you had held or declined is looked at afresh.
+`bin/update` is called by one SessionStart entry. It returns at once, runs the updater at most once a day (detached), and prints one line when something happened. It runs the updater code of the last good generation, never the release being applied; if that run breaks or times out, the bootstrap renames `current` back to `last-good` itself. A run that works but has nothing to apply (no network, a release it refused) leaves the live version as it is. `pause` stops it; `uninstall` puts plain copies of generation 0 back, removes the block and the bootstrap entry only if they still match what the kit wrote, and leaves the data folder. `adopt` after that is a new install, from the repository and channel saved before (after an uninstall by a version that did not record it, `adopt` says so: run `uninstall` once more first): the earlier generations go to `trash/`, and what you had held or declined is looked at afresh. An `adopt` that was cut short is taken up by the next one; a hook event removed in between is written again.
 
 ## What a manifest may and may not do
 
