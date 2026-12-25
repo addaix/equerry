@@ -121,12 +121,13 @@ def _open_item(desk: Desk, fields: Mapping[str, Any]):
     try:
         indexed = desk.dedupe[key]
         named = indexed.get("item") if isinstance(indexed, dict) else None
-        damaged = not isinstance(named, str)
+        damaged = not (isinstance(named, str) and named)
+        missing = not damaged and named not in desk.items
     except KeyError:
-        named, damaged = None, False
-    except (ValueError, RecursionError):
-        named, damaged = None, True
-    if not fields.get("id") and (damaged or named and named not in desk.items):
+        named, damaged, missing = None, False, False
+    except (ValueError, RecursionError):  # half a surrogate pair is a ValueError
+        named, damaged, missing = None, True, False
+    if not fields.get("id") and (damaged or missing):
         named = _open_item_of(desk, key, damaged=damaged)
     item_id = fields.get("id") or named
     if not item_id:

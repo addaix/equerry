@@ -116,6 +116,12 @@ def live_path(home: Path, comp: dict) -> Path:
     return Path(home) / comp["placement"]["live"]
 
 
+def is_placed(lay: Layout, live: Path, kind: str) -> bool:
+    """Whether ``live`` is a link that says what the kit writes for a ``kind`` (skill, hook) of that very name."""
+    target = lay.current / f"{kind}s" / live.name
+    return live.is_symlink() and os.readlink(live) in (relative_target(live, target), _way_from(live.parent, target))
+
+
 def drop_unshipped(lay: Layout, release: dict, *, keep_for_rollback: bool = True) -> list[str]:
     """Move to the trash the links the kit made to a skill or hook that ``release``, the live one, does not
     ship; returns their ids. Only a link that leads nowhere and says what the kit writes for that very name is
@@ -126,10 +132,7 @@ def drop_unshipped(lay: Layout, release: dict, *, keep_for_rollback: bool = True
     for kind in ("skill", "hook"):
         folder = lay.claude_dir / f"{kind}s"
         for live in sorted(folder.iterdir()) if folder.is_dir() else ():
-            if live in shipped or not live.is_symlink() or live.exists():
-                continue
-            target = lay.current / f"{kind}s" / live.name
-            if os.readlink(live) not in (relative_target(live, target), _way_from(live.parent, target)):
+            if live in shipped or live.exists() or not is_placed(lay, live, kind):
                 continue
             if keep_for_rollback and (lay.last_good / f"{kind}s" / live.name).exists():
                 continue

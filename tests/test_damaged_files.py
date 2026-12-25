@@ -154,13 +154,75 @@ def test_an_install_with_another_bootstrap_entry_was_not_uninstalled(updated, tm
         home = tmp_path / "way"
     before = (home / ".claude/settings.json").read_bytes()
     lay = st.layout(home)
+    held = what in ("timeout", "not json")
     assert run_adopt(home=home, source=make_source(tmp_path / "v4", tag="4", version="1.0.4")).status == "applied"
     state = st.load_state(lay)
     assert st.link_generation(lay.current) == 2 and state["paused"] and not state["uninstalled"]
-    assert "settings:bootstrap" in {h["item"] for h in state["held"]}
-    if what not in ("home moved", "home behind a link"):  # hooks named by another path are entries of another kind
-        assert (home / ".claude/settings.json").read_bytes() == before
+    assert held == ("settings:bootstrap" in {h["item"] for h in state["held"]})
+    after = (home / ".claude/settings.json").read_bytes()
+    if held or what == "a key beside it":
+        assert after == before
+    else:
+        assert str(lay.bootstrap) in after.decode()
     assert "Body 3" in (home / ".claude/skills/fix-at-source/SKILL.md").read_text()
+
+
+@pytest.mark.parametrize("left", ["block", "hook link", "entry"])
+def test_one_sign_of_a_live_install_is_enough(tmp_path, left):
+    home, lay = make_home(tmp_path), st.layout(tmp_path / "home")
+    v1 = make_source(tmp_path / "v1", tag="1")
+    run_adopt(home=home, source=v1)
+    for path in ("skills/fix-at-source", "skills/equerry-project", "hooks/fix_at_source.py"):
+        live = home / ".claude" / path
+        if live.is_symlink() and not (left == "hook link" and path.startswith("hooks")):
+            live.unlink()
+            live.write_text("mine")
+    if left != "entry":
+        _settings(home, lambda hooks: hooks["SessionStart"][0]["hooks"][0].update(timeout=20))
+    if left != "block":
+        (home / ".claude/CLAUDE.md").write_text("Mine.\n")
+    _lose(lay)
+    run_adopt(home=home, source=make_source(tmp_path / "v2", tag="2", version="1.0.2"))
+    assert st.load_state(lay)["release"]["version"] == "1.0.1" or st.load_state(lay)["paused"]
+    assert "Body 1" in (lay.current / "skills/fix-at-source/SKILL.md").read_text()
+
+
+def test_a_link_of_the_person_s_own_is_no_sign_of_one(updated, tmp_path):
+    home, source = updated
+    lay = st.layout(home)
+    (home / ".claude/skills/mine").symlink_to(lay.current / "skills/fix-at-source")
+    run_uninstall(home=home)
+    _lose(lay)
+    assert run_adopt(home=home, source=source).status == "applied"
+    assert not st.load_state(lay)["paused"] and st.generation_numbers(lay) == [0]
+
+
+def test_an_uninstall_cut_short_and_its_state_lost_leaves_no_copy_held(updated, monkeypatch):
+    home, source = updated
+    lay = st.layout(home)
+
+    def stop(*_, **__):
+        raise KeyboardInterrupt
+    with monkeypatch.context() as m, pytest.raises(KeyboardInterrupt):
+        m.setattr(adopt_module, "drop_unshipped", stop)
+        run_uninstall(home=home)
+    assert not (home / ".claude/skills/fix-at-source").is_symlink()
+    _lose(lay)
+    run_adopt(home=home, source=source)
+    assert st.load_state(lay)["held"] == [] and (home / ".claude/skills/fix-at-source").is_symlink()
+
+
+def test_a_release_rolled_back_stays_held_when_the_state_is_written_again(updated):
+    home, source = updated
+    lay = st.layout(home)
+    st.edit_state(lay, lambda s: s.update(kit_code_verified=[0, 1]))
+    rollback(home=home)
+    live = st.link_generation(lay.current)
+    _lose(lay)
+    said = run_adopt(home=home, source=source)
+    assert "release:1.0.3" in said.message
+    set_paused(False, home=home)
+    assert run_update(home=home, source=source, yes=True).status == "held" and st.link_generation(lay.current) == live
 
 
 def test_the_state_written_again_has_what_adopt_was_given(updated, tmp_path):
@@ -200,8 +262,7 @@ def test_an_adopt_stopped_at_its_end_is_no_lost_state(tmp_path, monkeypatch, at)
     assert stopped and lay.bootstrap.is_file() and not st.lost_state(lay)
     run_adopt(**given)
     state = st.load_state(lay)
-    if at != "st.log":  # the last one: the state was whole
-        assert (state["source_url"], state["channel"]) == ("https://example.org/fork", "v1")
+    assert (state["source_url"], state["channel"]) == ("https://example.org/fork", "v1")
     assert not state["paused"] and state["accepted"] and state["held"] == []
 
 
@@ -226,7 +287,8 @@ def test_a_later_release_s_block_is_the_kit_s_after_a_rollback(tmp_path, mode):
     _lose(lay)
     run_adopt(home=home, source=v2)
     state = st.load_state(lay)
-    assert state["held"] == [] and state["block_mode"] == mode and st.link_generation(lay.current) == 0
+    assert [h["item"].split(" ")[0] for h in state["held"]] == ["release:1.0.2"]
+    assert state["block_mode"] == mode and st.link_generation(lay.current) == 0
 
 
 def test_an_edited_inline_block_leaves_the_mode(tmp_path):
@@ -519,3 +581,11 @@ def test_an_index_entry_without_its_item_is_a_miss_whatever_else_is_damaged(tmp_
     (tmp_path / "items" / f"{other['id']}.json").write_text("{")
     desk.dedupe["a"] = {"item": "never-written"}
     assert _raise(desk, "a")["dedupe_key"] == "a"
+
+
+@pytest.mark.parametrize("entry", ['{"item": ""}', '{"item": "\\ud800"}', '{"item": 7}', "{}"])
+def test_an_index_entry_that_names_nothing_makes_no_second_item(tmp_path, entry):
+    desk = mk_desk(tmp_path)
+    first = _raise(desk, "a")
+    (tmp_path / "dedupe" / "a.json").write_text(entry)
+    assert _raise(desk, "a")["id"] == first["id"] and desk.dedupe["a"] == {"item": first["id"]}
