@@ -2,6 +2,8 @@
 commands say which install brings it."""
 
 import builtins
+import subprocess
+import sys
 
 import pytest
 
@@ -48,14 +50,14 @@ def test_another_missing_module_is_not_hidden(monkeypatch):
         main(["kinds"])
 
 
+WITHOUT_CW = "import sys; sys.modules['cw'] = None; from equerry.__main__ import main; sys.exit(main(sys.argv[1:]))"
+
+
 @pytest.mark.parametrize("command", ["kit", "ask", "projects", "client", "walls", "catalogue"])
 def test_the_commands_the_message_names_need_no_extra(without_cw, capsys, command):
-    try:
-        main([command, "--help"])
-    except SystemExit:
-        pass
-    said = capsys.readouterr()
-    assert "cli extra" not in said.err
+    # in a process of its own: here another test may have imported the command's module already
+    done = subprocess.run([sys.executable, "-c", WITHOUT_CW, command, "--help"], capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
 
     main(["kinds"])
     assert command in capsys.readouterr().err
