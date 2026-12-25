@@ -312,6 +312,11 @@ _HEREDOC = re.compile(r"""<<(-?)\s*\\?(["']?)([A-Za-z_][\w.-]*)\2""")
 _CASE_WORD = re.compile(r"(?:(?:then|do|else|\{|!)[ \t]+)*(case|esac)(?![\w=-])")
 
 
+# Characters that :func:`_lex` only steps over, outside and inside "...": taken in one go.
+_PLAIN = re.compile(r"""[^\\'"$#<>\n;&|(){}]+""")
+_PLAIN_QUOTED = re.compile(r"""[^\\"$\n]+""")
+
+
 def _lex(command, *, as_shell=False, in_quotes=False):
     """``(plain, starts, ends)`` of a shell command line, in one left-to-right pass.
 
@@ -368,6 +373,12 @@ def _lex(command, *, as_shell=False, in_quotes=False):
     start_at(0)
     while i < n:
         c, kind = command[i], frames[-1][0]
+        run = (_PLAIN_QUOTED if kind == '"' else _PLAIN).match(command, i)
+        if run:
+            if kind == '"':
+                out[i:run.end()] = "\0" * (run.end() - i)
+            i = run.end()
+            continue
         if kind == '"':
             if c == "\\":
                 out[i:i + 2] = "\0" * len(command[i:i + 2])
@@ -537,8 +548,11 @@ def _calls_in(command, **reading):
     word_from = word_end = -1  # the last blank looked for: many starts can share one long word
     end_positions = [pos for pos, _ in ends]
     calls = []  # (match, depth), in order
+    last_git = command.rfind("git")
     for at, depth in starts:
-        if at >= len(command) or plain[at] == "\0":
+        if at > last_git:
+            break  # the starts are in order: no later one reaches a git
+        if plain[at] == "\0":
             continue
         k0 = bisect.bisect_right(end_positions, at)
         seg_end = len(command)  # never past its segment: the first end at its depth or shallower

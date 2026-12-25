@@ -180,6 +180,38 @@ def test_many_folders_and_long_commands_stay_quick(world):
     assert world("Bash", {"command": lines + "\ncat ../acme-port/PLAN.md"})
 
 
+def _asked(monkeypatch, command, cwd):
+    """The paths a command names, and how often the disk was asked about one."""
+    real, asked = os.lstat, []
+    monkeypatch.setattr(os, "lstat", lambda path, **more: asked.append(path) or real(path, **more))
+    paths = walls.wall._paths({"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(cwd)}, {})
+    monkeypatch.undo()
+    return paths, len(asked)
+
+
+def test_the_disk_is_asked_about_each_part_of_a_path_once(world, monkeypatch):
+    (world.other / "a").mkdir()
+    few = _asked(monkeypatch, "cat a/b", world.other)[1]
+    paths, asked = _asked(monkeypatch, "cat " + " ".join(f"a/b{i} none/c{i}" for i in range(500)), world.other)
+    assert {str(world.other / "a" / "b499"), str(world.other / "none" / "c499")} <= paths
+    assert asked <= few + 500 + 2
+
+
+def test_a_path_through_links_is_where_they_lead(world, monkeypatch):
+    here = world.other
+    for name, to in {"up": "..", "in": "../acme-port", "chain": "in", "one": "two", "two": "one", "file": "a"}.items():
+        (here / name).symlink_to(to)
+    (here / "a").write_text("x")
+    words = ["up/acme-port/x", "chain/../garden/a", "none/../in", "in/none/..", "./file", "file/x", "one/x", "one/../in",
+             "~/x", "/", "//", "..", "", "in//.//x", f"{here}/up/up", "PLAN.md"]
+    known = {}
+    for word in words:
+        assert walls.wall._join(word, str(here), known) == walls.wall._real(word, str(here)), word
+        assert walls.wall._join(word, str(here), {}) == walls.wall._real(word, str(here)), word
+    assert world("Bash", {"command": "cd one/../in && cat PLAN.md"})  # after links that go round
+    assert world("Bash", {"command": "cat chain/PLAN.md"}) and world("Bash", {"command": "cat none/x a file"}) is None
+
+
 @pytest.mark.parametrize("command", ["", "cd", "cd -", "echo 'it", "cat a\0b", "cd &&", "-C", "git -C"])
 def test_odd_commands_pass_quietly(world, command):
     assert world("Bash", {"command": command}) is None
