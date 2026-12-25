@@ -1,6 +1,6 @@
 # Testing checklists
 
-Items marked (rule) can be checked by a command rather than read: the reviewer asks for that command's output and judges only what no rule can answer. Each checklist is something the `checker` sub-agent can verify a deliverable against: every item is a yes or no with the evidence that makes it yes. Numbers in brackets point to `sources.md`. Last checked 2026-12-14.
+Items marked (rule) can be checked by a command rather than read: the reviewer asks for that command's output and judges only what no rule can answer. Each checklist is something the `checker` sub-agent can verify a deliverable against: every item is a yes or no with the evidence that makes it yes. Numbers in brackets point to `sources.md`. Last checked 2026-12-25.
 
 ## 1. Test strategy for a package or an app
 
@@ -22,9 +22,13 @@ Items marked (rule) can be checked by a command rather than read: the reviewer a
 5. **Assertions mean something.** No test without an assertion on the outcome; no assertion only on a mock having been called when the outcome can be checked; no `assert True`-like checks.
 6. **Expected values come from the requirement.** Each new expected value traces to the issue, the docstring or the user story, not to the code's own output, and no test computes its expected value by calling the code under test. A test that pins current behaviour is named a characterization test [15].
 7. **Determinism.** (rule) No sleeps for timing, no order dependence, no network or clock without a fake or a recorded fixture; seeds fixed where randomness is used [11].
-8. **Snapshots and golden files.** Every updated snapshot, golden file or visual baseline was looked at, with no blanket update: the diff of the snapshot is in the change and explained.
+8. **Snapshots and golden files.** Every updated snapshot, golden file or visual baseline was looked at, with no blanket update: the diff of the snapshot is in the change and explained. This holds for a first one too: a tool that saves a missing baseline and passes has approved whatever it saw [21].
 9. **Flaky marks.** (rule) A retry or quarantine mark names its issue (the issue is the owner; an agent session does not outlast its turn) and an end date; any mark in the repository whose end date has passed is a finding at every landing (checklist 4).
-10. **Run evidence.** The suite was run on the final commit, and the command and result are in the pull request or the ask's work folder.
+10. **Run evidence.** The suite was run on the final commit, and the command and result are in the pull request or the ask's work folder. The account of the testing also says what was not tested and what was assumed: a pass count alone is not evidence of either [20].
+11. **Own parts stay real.** (rule for the list, judgement for each) No test replaces a private name of the project itself (`monkeypatch.setattr` or `mock.patch` on `_something`, `vi.mock` of a neighbouring module) or asserts calls between the project's own modules: pass the thing in, or test the decision as a function of data. Exception: what the test replaces is the project's own last adapter before an outside service. Severity minor unless it hides the outcome [19].
+12. **The project's own database is real in tests**: the same database product as production, never a mock and never an in-memory stand-in of another product. Where it cannot run, the decisions are tested without it and no integration test is claimed. State is read back from the database, not from the object passed in [19].
+13. **Messages that leave** (an email, a payment, a call that others can see): the test states the content as a literal written by hand, the number of calls, and that nothing else was sent [19].
+14. **Each new test earns its place**, whatever the coverage: one can name the promise it protects; it would stay green if the code were rewritten and kept the promise; it goes red when the promise is broken; the code is complex or matters. A test that fails one of the four is rewritten or dropped before landing [19]. Removing an existing test stays the principal's decision where the decision rights say so.
 
 ## 3. End-to-end plan for a web app
 
