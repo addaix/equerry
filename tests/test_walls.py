@@ -206,8 +206,9 @@ def test_a_path_through_links_is_where_they_lead(world, monkeypatch):
              "~/x", "/", "//", "..", "", "in//.//x", f"{here}/up/up", "PLAN.md"]
     known = {}
     for word in words:
-        assert walls.wall._join(word, str(here), known) == walls.wall._real(word, str(here)), word
-        assert walls.wall._join(word, str(here), {}) == walls.wall._real(word, str(here)), word
+        leads = os.path.realpath(walls.wall._real(word, str(here)))  # twice, for what follows a loop
+        assert walls.wall._join(word, str(here), known) == leads, word
+        assert walls.wall._join(word, str(here), {}) == leads, word
     assert world("Bash", {"command": "cd one/../in && cat PLAN.md"})  # after links that go round
     assert world("Bash", {"command": "cat chain/PLAN.md"}) and world("Bash", {"command": "cat none/x a file"}) is None
 

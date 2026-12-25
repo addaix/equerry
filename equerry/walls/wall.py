@@ -228,18 +228,15 @@ def _words(command: str, variables: Mapping[str, str]) -> Iterable[list[str]]:
 
 
 #: What :func:`_join` found in one call: a path whose folder is real, to its real path and
-#: whether it exists. Holds :data:`_LOOP` once links that lead to each other were met.
+#: whether anything can be below it.
 Known = dict[str, tuple[str, bool]]
-_LOOP = ""
 
 
 def _join(word: str, base: str, known: Known) -> str:
     """``_real(word, base)`` for an already real ``base``, asking the disk once for each part
     of a path, and not at all for what is below a folder that does not exist."""
-    if _LOOP in known or os.sep != "/" or "\0" in word:  # after a loop, a base may not be real
-        path = f"{base}/{word}"
-        plain = "/" not in word and word not in ("", ".", "..") and word[:1] != "~" and "\0" not in word
-        return path if plain and not os.path.islink(path) else _real(word, base)
+    if os.sep != "/" or "\0" in word:
+        return _real(word, base)
     word = os.path.expanduser(word)
     here, there = ("/", True) if word.startswith("/") else (base, True)
     for part in word.split("/"):
@@ -259,10 +256,8 @@ def _join(word: str, base: str, known: Known) -> str:
                 known[path] = (path, False)
             else:
                 real = os.path.realpath(path) if link else path
-                if link and os.path.islink(real):  # links that lead to each other
-                    known[_LOOP] = (path, True)
-                    return _real(word, base)
-                known[path] = (real, True)
+                # of links that lead to each other, one is left: it opens nothing
+                known[path] = (real, not (link and os.path.islink(real)))
         here, there = known[path]
     return here
 
