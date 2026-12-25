@@ -35,6 +35,9 @@ def decode_hint(param, hint):
 REFUSING = frozenset({"attempt", "record-outcome"})
 REFUSED_EXIT = 3
 
+#: The install that brings what the commands below ``main``'s stdlib ones need.
+CLI_INSTALL = "equerry[cli] @ git+https://github.com/addaix/equerry"
+
 
 def main(argv=None) -> int:
     """Dispatch the functions of :mod:`equerry.tools` as subcommands, printing JSON."""
@@ -73,8 +76,14 @@ def main(argv=None) -> int:
 
     import dataclasses
 
-    import cw
-    from cw.egress import json_egress
+    try:
+        import cw
+        from cw.egress import json_egress
+    except ModuleNotFoundError as exc:
+        if (exc.name or "").partition(".")[0] != "cw":
+            raise
+        print(f"equerry: this command needs the cli extra: pip install '{CLI_INSTALL}'", file=sys.stderr)
+        return 1
 
     from equerry.tools import TOOLS
 
