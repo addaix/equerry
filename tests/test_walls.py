@@ -295,6 +295,7 @@ def linked(world):
     "cd -PL lk/../..; cat acme-port/PLAN.md",  # the last of the two counts
     "cd -P -L lk; cd ../../acme-port && cat PLAN.md",
     "cd -LP lk/back; cd ../..; ls acme-port",
+    "cd lk && cd .. && cd -P -e lk/back && cd .. && cd .. && ls acme-port",  # another option leaves -P be
     "cd lk && cd .. && cd up/../projects/.. && cat projects/acme-port/PLAN.md",  # some shells look at each part
     "cd lk/back && cd .. && git -C .. show acme-port",
     "cd lk && cd .. && git -C .. show acme-port",

@@ -312,7 +312,7 @@ class _Trail:
 
     @property
     def leads(self) -> str:
-        """The real folder it is."""
+        """The real folder it is; of a way that is not there, its first ``_GONE_MAX`` parts."""
         return "/".join(self.gone) or self.real[-1]
 
     def move(self, word: str, *, links_first: bool = False) -> set[str]:
@@ -366,7 +366,7 @@ def _walk(words: Sequence[str], cwd: str, known: Known) -> Iterable[str]:
     """
     start_written, followed = _as_written(cwd), _place(cwd)
     trail = _Trail(start_written, known)
-    # the real folders the shell may be in: one, or two where the ways differ
+    # the real folders the shell may be in: one, or up to three where the ways differ
     here = starts = {followed, trail.leads}
     if words[:1] not in (["cd"], ["pushd"]):
         yield from starts
