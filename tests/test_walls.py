@@ -292,9 +292,70 @@ def linked(world):
     "cd lk/.. && cd up/../projects && cat acme-port/PLAN.md",  # not there but through the link
     "cd lk/back/../..; cat acme-port/PLAN.md",
     "cd lk && cd ../../.. && git -C projects show acme-port",
+    "cd -PL lk/../..; cat acme-port/PLAN.md",  # the last of the two counts
+    "cd -P -L lk; cd ../../acme-port && cat PLAN.md",
+    "cd -LP lk/back; cd ../..; ls acme-port",
+    "cd lk && cd .. && cd up/../projects/.. && cat projects/acme-port/PLAN.md",  # some shells look at each part
+    "cd lk/back && cd .. && git -C .. show acme-port",
+    "cd lk && cd .. && git -C .. show acme-port",
+    "cd lk/back && cd .. && make -C../ acme-port",
+    "cd none; cd lk/../../acme-port; ls",
+    "cd lk; cd ~/l; cd ..; cat $WAY/PLAN.md",
+    "cd lk; cd; cd b; cd ..; cd ..; ls acme-port",
 ])
 def test_cd_through_a_link_is_read_as_the_shell_and_as_the_system_do(linked, command):
+    (linked.home / "l").symlink_to("one/two/three")
+    (linked.home / "b").symlink_to(linked.other / "sub")
+    command = command.replace("$WAY", os.path.relpath(linked.port, linked.home))
     assert linked("Bash", {"command": command}), command
+
+
+@pytest.mark.parametrize("cwd, command", [
+    ("garden/lk/..", "cd none; cat ../acme-port/PLAN.md"),
+    ("garden/up/../projects/garden", "cd none; cat ../acme-port/PLAN.md"),
+    ("garden/up/../projects/garden", "cd none; cd ../acme-port; ls"),
+    ("garden/lk/../..", "ls acme-port"),
+    ("garden/up/../projects", "ls acme-port"),
+    (".", "git -C garden log; ls acme-port"),
+])
+def test_later_words_are_read_from_where_the_shell_began_too(linked, cwd, command):
+    assert linked("Bash", {"command": command}, cwd=f"{linked.other.parent}/{cwd}")
+
+
+@pytest.mark.skipif(os.sep != "/", reason="elsewhere a move is read one way")
+@pytest.mark.parametrize("moves, leads", [
+    (["lk"], "THREE"), (["lk", ".."], "GARDEN"), (["lk/.."], "GARDEN"), (["lk/back/.."], "THREE"),
+    (["-P lk", ".."], "TWO"), (["-P lk", "../../.."], "HOME"), (["-P lk/.."], "TWO"),
+    (["none"], "GARDEN/none"), (["none", ".."], "GARDEN"), (["none/a/b", ".."], "GARDEN/none/a"),
+    (["none", "a", "../.."], "GARDEN"), (["none/a", "../../.."], "PROJECTS"), (["none", "lk", ".."], "GARDEN/none"),
+    (["-P none", "a", ".."], "GARDEN/none"), (["-P none", "../lk"], "THREE"),
+    (["loop"], "GARDEN/loop"), (["loop", ".."], "GARDEN"),
+    (["/"], "/"), (["/", "..", "../.."], "/"), (["/", "../.."], "/"), (["-P /", ".."], "/"),
+    (["lk", "GARDEN", ".."], "PROJECTS"), (["none", "GARDEN", ".."], "PROJECTS"),
+    (["lk/../only"], "TWO/only"), (["lk/../only", ".."], "TWO"),  # not there but through the link
+    (["lk/../file"], "TWO/file"),  # a file there, a folder through the link
+    (["lk/../nowhere"], "GARDEN/nowhere"),
+    (["a/" * 200, "../" * 199], "GARDEN/a"), (["a/" * 200, "../" * 200], "GARDEN"), (["a"] * 200 + [".."] * 201, "PROJECTS"),
+    (["a/" * 200, "GARDEN/lk/../only"], "TWO/only"),
+])
+def test_where_a_shell_is_after_some_moves(linked, moves, leads):
+    two = linked.home / "one" / "two"
+    for folder in ("only", "file"):
+        (two / folder).mkdir()
+    (linked.other / "file").write_text("")
+    (linked.other / "loop").symlink_to("loop")
+    names = {"THREE": two / "three", "TWO": two, "HOME": linked.home, "GARDEN": linked.other, "PROJECTS": linked.other.parent}
+
+    def real(path):
+        name, slash, rest = path.partition("/")
+        return f"{os.path.realpath(names[name])}{slash}{rest}" if name in names else path
+
+    trail = walls.wall._Trail(real("GARDEN"), {})
+    for move in moves:
+        word = move.removeprefix("-P ")
+        reached = trail.move(real(word), links_first=word != move)
+        assert trail.leads in reached
+    assert trail.leads == real(leads)
 
 
 def test_a_start_reached_through_a_link_is_read_both_ways(linked):
@@ -330,10 +391,12 @@ def test_a_file_tool_or_a_connector_that_tidies_its_paths_is_read_so(linked):
 
 
 @pytest.mark.parametrize("moves", ["cd lk && cd .. && ", "cd sub && ", "cd none; cat a; ", "cd sub/../lk; ", "cd a..b; ", "cd a/b && cd ../c && ",
-                                   "cd lk; cd a/b/c/d; cd ..; "])
+                                   "cd lk; cd a/b/c/d; cd ..; ", "cd a\n", "cd -P a\n", "cd a..\n", "DEEP cd .\n", "DEEP cd -P .\n"])
 def test_many_moves_stay_quick(linked, moves):
+    deep = "cd " + "a/" * 15_000 + "\n" if moves.startswith("DEEP ") else ""
+    moves = moves.removeprefix("DEEP ")
     begun = time.monotonic()
-    assert linked("Bash", {"command": moves * (25_000 // len(moves)) + f"cat {linked.port}/PLAN.md"})
+    assert linked("Bash", {"command": deep + moves * (50_000 // len(moves)) + f"cat {linked.port}/PLAN.md"})
     assert time.monotonic() - begun < walls.wall.HOOK_TIMEOUT_S / 2
 
 

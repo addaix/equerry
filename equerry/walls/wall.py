@@ -295,14 +295,19 @@ def _below(folder: str, part: str, known: Known) -> tuple[str, bool]:
     return known[path]
 
 
+#: How many parts that lead nowhere a :class:`_Trail` keeps by name; of more it keeps the number.
+_GONE_MAX = 64
+
+
 class _Trail:
     """The folder of a shell as it names it: the parts it came by, where ``..`` takes off the
     last one. A move costs the parts of its own word, however long the way is by then."""
 
     def __init__(self, path: str, known: Known):
         self.known = known
-        self.real = [os.sep]  # where each part led, from the root
+        self.real = [os.sep]  # the real folder each part led to; before the first, its own parents
         self.gone: list[str] = []  # the first part that leads nowhere, whole, and what follows it
+        self.deeper = 0  # how many more there are
         self.move(path)
 
     @property
@@ -310,33 +315,40 @@ class _Trail:
         """The real folder it is."""
         return "/".join(self.gone) or self.real[-1]
 
-    def move(self, word: str, *, links_first: bool = False) -> str:
-        """Follow ``cd word``; :attr:`leads`. A shell follows the links before a ``..`` when it
-        is told to (``cd -P``, ``links_first``), and when the way without them is not there."""
+    def move(self, word: str, *, links_first: bool = False) -> set[str]:
+        """Follow ``cd word``; the real folders it may lead to. A shell follows the links before
+        a ``..`` when it is told to (``cd -P``, ``links_first``), and when the way without them
+        is not there: some look at its end only, some at each part of it."""
         before, word = self.leads, _home(word)
         if os.sep != "/":
             self.real = [_place(word, before)]
-            return self.leads
-        if links_first:
-            self._follow(_join(word, before, self.known))
-            return self.leads
-        self._follow(word)
-        if ".." in word and (self.gone or not os.path.isdir(self.leads)):
-            if os.path.isdir(other := _join(word, before, self.known)):
-                self._follow(other)
-        return self.leads
+            return {self.leads}
+        known_from = word.startswith("/") or not self.deeper  # `before` is the whole way
+        other = _join(word, before, self.known) if known_from and (links_first or ".." in word) else ""
+        other = other if other and os.path.isdir(other) else ""
+        if not (links_first and other):
+            self._follow(word)
+        if other and (links_first or not os.path.isdir(self.leads)):
+            self.real, self.gone, self.deeper = [other], [], 0
+        return {self.leads, other or self.leads}
 
     def _follow(self, word: str) -> None:
         if word.startswith("/"):
-            self.real, self.gone = self.real[:1], []
+            self.real, self.gone, self.deeper = [os.sep], [], 0
         for part in word.split("/"):
             if part in ("", "."):
                 continue
             if part == "..":
-                if self.gone:
+                if self.deeper:
+                    self.deeper -= 1
+                elif self.gone:
                     self.gone.pop()
                 elif len(self.real) > 1:
                     self.real.pop()
+                else:  # a real path: its parent is the text before its last part
+                    self.real = [os.path.dirname(self.real[0])]
+            elif len(self.gone) >= _GONE_MAX:
+                self.deeper += 1
             elif self.gone:
                 self.gone.append(part)
             else:
@@ -364,20 +376,20 @@ def _walk(words: Sequence[str], cwd: str, known: Known) -> Iterable[str]:
     for word in words:
         if after == "cd" and _SEPARATOR.fullmatch(word):
             followed, after = _place("~"), ""
-            here = {followed, trail.move(_as_written("~"))}
+            here = {followed, *trail.move(_as_written("~"))}
         elif word in ("cd", "pushd"):
             after, links_first = "cd", False
         elif word == "-C":
             after = "-C"
         elif word.startswith("-"):
-            links_first = links_first or "P" in word
+            links_first = {"P": True, "L": False}.get(re.sub("[^PL]", "", word)[-1:], links_first)  # the last one counts
             attached = word[2:]  # make -C/folder, clang -I/folder
             if "/" in attached and not word.startswith("--"):
                 yield from (named := {_join(attached, base, known) for base in here})
                 pointed = named if word.startswith("-C") else pointed
         elif after == "cd":
             followed = _join(word, followed, known)
-            yield from (here := {followed, trail.move(word, links_first=links_first)})
+            yield from (here := {followed, *trail.move(word, links_first=links_first)})
             if "/" in word:
                 yield from (_join(word, base, known) for base in starts)
                 yield _join(_as_written(word, start_written), os.sep, known)
