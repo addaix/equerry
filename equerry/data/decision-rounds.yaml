@@ -1,0 +1,78 @@
+# The rule of a decision round (equerry.rounds): what is asked first, what is always asked alone,
+# and what counts as a clear yes. Every number and word here can be changed; a desk may overlay its
+# own file (equerry.rounds.rule.load_rule), and `why` lines name the criteria that put a card where it is.
+version: 1
+
+# --- order: each criterion scores 0 to 1, times its weight, summed. A group scores as its most
+# pressing item, plus `settles`.
+order:
+  deadline: {weight: 5, within_days: 14}        # 1 on the day it is due (or late), 0 at 14 days or more
+  unblocks: {weight: 3, enough: 4}              # how many things wait on it; 4 or more is the full score
+  waiting_costs: {weight: 3, levels: {nothing: 0, some: 0.5, "a lot": 1}, unknown: 0.25}
+  recency: {weight: 1.5, half_life_days: 7}     # 1 today, a half a week ago
+  undo: {weight: 1, levels: {easy: 0, some: 0.3, hard: 0.7, "no": 1}, unknown: 0.3}
+  settles: {weight: 2, enough: 6}               # groups only: how many items one answer settles
+
+# Groups are asked before single decisions, except a single decision due this soon.
+lead_within_days: 7
+
+group:
+  min_items: 2       # a group that has fewer left is asked item by item
+  # What a group may say does not happen, ending a sentence; such a phrase is not searched for the
+  # words below. Whole phrases only: "nothing is kept, the old ones are deleted" is a deletion. Never
+  # applied to an item, whose text may be anyone's.
+  denials: ["nothing is deleted", "nothing is published", "nothing is made public", "no money is spent", "nothing is spent"]
+  names_aloud: 5     # a read-back names the items up to this many; above it, the count and what is left out
+
+# --- asked alone, one by one, with a read-back and a clear yes. A word ending in * matches any
+# ending. A miss puts a serious item in a group, a false hit costs one more question: so the lists
+# are generous on purpose, and an item's own `guards` add to them.
+guards:
+  escalation: {labels: [escalate], kinds: [escalate], words: []}
+  money:
+    words: [money, pay, pays, paid, paying, payment*, buy, buying, purchas*, spend*, cost, costs, price*, pricing,
+            invoice*, subscri*, tax, taxes, budget*, refund*, bank, billing, fee, fees, salary, donat*, "€*", "$*", "£*", euro*, eur, usd, dollar*,
+            charge*, renew*, "a year", "per year", "a month", "per month", sell, sells, selling, sold, sale, payer, paie, paiement*, factur*, achet*, achat*, vend*, vente*, argent, prix, coût*, impôt*]
+  legal:
+    words: [legal*, law, lawyer*, sue, sues, suing, lawsuit*, resign*, investor*, shareholder*, "accept the offer", contract*, agreement*, licen*, copyright*, patent*, inpi, uspto, provisional*, filing, trademark*, liabilit*, nda,
+            sign, signed, signing, signature*, consent*, terms, confidential*, gdpr, complian*, accountant*, court,
+            contrat*, signer, signature*, juridique*, avocat*, notaire*, brevet*, droit*, rgpd]
+  privacy:
+    words: [privacy, private, personal, "who may see", "who can see", record people, filmed, face, faces, photo*, recording*,
+            children, child, minor, minors, medical, health, email, emails, address*, cv, cvs, share, shared, sharing, invite*,
+            privé*, personnel*, confidentiel*, partag*, visage*, enfant*, élève*, santé, médic*]
+  security:
+    words: [secur*, secret*, certificate*, password*, credential*, token*, api key*, key, keys, permission*, access, login*, "sign-in", passkey*, encrypt*, firewall, vulnerab*,
+            admin, sudo, root, "mot de passe", "mots de passe", sécurité, accès, clé, clés, jeton*]
+  deletion:
+    words: [delet*, prune*, pruning, remov*, eras*, purg*, wip*, drop, drops, dropping, destroy*, discard*, forget, overwrit*, uninstall*,
+            truncat*, reset*, "force-push*", "force push*", "rewrite history", "rewritten history", trash*, supprim*, effac*, écras*, jeter]
+  public:
+    words: [public, publicly, ship, ships, shipping, registry, deploy*, publish*, publication*, pypi, npm, marketplace, app store, "open source", open-source*, announc*,
+            launch*, release*, post, posts, tweet*, website*, customer*, client*, friends, strangers, anyone,
+            everyone, everybody, "go live", "goes live", production, send, sends, sending, reply to, publi*, "en ligne", amis, envoy*]
+  irreversible:
+    undo: ["no"]
+    words: [irreversibl*, permanent*, "cannot be undone", "can't be undone", "no way back", forever]
+
+# --- answers
+answers:
+  offer_lasts_minutes: 180       # a card read out longer ago than this is read again first
+  read_back_lasts_minutes: 15
+  # The least time between reading a card (or a read-back) and an answer to it. Nobody can hear and
+  # answer faster; a call that comes sooner was not an answer.
+  heard_seconds: 5
+  undo_minutes: 2                # nothing is acted on before this, so that "undo" costs nothing
+  # A yes (or a no) is clear when it is made of these words and nothing else: every word of what he
+  # said is in one of `clear_yes` (or `clear_no`) or of `fillers`, at least one in the first, and it
+  # is no question. A list of doubtful words cannot hold ("that isn't right", "only the first two").
+  # Refusing a real yes costs one repeat; taking a doubt for a yes acts in his name. Stored answers
+  # are read by the same words: one taken away here makes the answers that used it count no more.
+  clear_yes: ["yes", "yes to", yeah, yep, yup, correct, right, "that's right", "that is right", confirm, "i confirm", confirmed, exactly,
+              absolutely, "go ahead", "do it", "do that", "do so", sure, ok, okay, agreed, "sounds good",
+              oui, ouais, exact, exactement, "d'accord", "c'est ça", "vas-y", parfait, perfect, "tout à fait"]
+  clear_no: ["no", nope, nah, "no thanks", "no thank you", "don't", "don't do it", "do not", "do not do it", "leave it", "leave them", non, "non merci"]
+  # ("that's it" and "c'est bon" are left out on purpose: they also mean "stop there".)
+  fillers: [please, then, all, of, it, them, these, both, "and", thanks, "thank you", euh, uh, um, oh, ah, well, so, bosun, merci]
+  # Words that end in one of these are not finished: "right, so ...", "yes, and ...".
+  unfinished: [so, then, "and", well, "to", of, euh, uh, um, oh, ah]
