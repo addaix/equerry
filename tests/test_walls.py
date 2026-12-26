@@ -225,6 +225,182 @@ def test_a_path_through_links_is_where_they_lead(world):
     assert world("Bash", {"command": "cat chain/PLAN.md"}) and world("Bash", {"command": "cat none/x a file"}) is None
 
 
+@pytest.mark.parametrize("odd", ["\0", "a\0b", "a/\0", "~\0", "\ud83d", "~\ud83d", "a/\ud83d", "~\ud83d/x"])
+def test_every_tool_reads_a_name_no_file_can_have_as_a_path_that_is_not_there(world, odd):
+    port, above = str(world.port), str(world.port.parent)
+    refused = [
+        ("Bash", {"command": f"cat {port}/PLAN.md; echo {odd}"}),
+        ("Bash", {"command": f"echo '{odd}' it's; cd {above}; cat acme-port/PLAN.md"}),
+        ("Bash", {"command": f"cd {odd}; cat {port}/PLAN.md"}),
+        ("Read", {"file_path": f"{port}/{odd}"}),
+        ("Read", {"file_path": f"../acme-port/{odd}/x"}),
+        ("Grep", {"path": port, "pattern": "x", "glob": odd}),
+        ("Glob", {"path": above, "pattern": f"acme-port/{odd}"}),
+        ("mcp__x__send", {"path": f"{port}/PLAN.md", "text": f"a/{odd}"}),
+    ]
+    for tool, args in refused:
+        assert world(tool, args), (tool, args)
+    assert world("Bash", {"command": "ls"}, cwd=f"{port}/{odd}")
+    assert world("Read", {"file_path": f"{port}/PLAN.md"}, cwd=f"{world.other}/{odd}")
+    for tool, args in [("Bash", {"command": f"echo {odd}"}), ("Read", {"file_path": f"{world.other}/{odd}"}),
+                       ("mcp__x__send", {"text": f"a/{odd}"}), ("Glob", {"pattern": odd})]:
+        assert world(tool, args) is None, (tool, args)
+
+
+def test_a_zero_byte_ends_a_word(world):
+    assert world("Bash", {"command": f"cat {world.port}\0x"})
+    assert world("Bash", {"command": f"cat x\0{world.port}/PLAN.md"})
+
+
+def test_a_zero_byte_in_a_name_is_dropped_as_a_shell_does(world):
+    assert world("Bash", {"command": f"cat {world.port.parent}/ac\0me-port/PLAN.md"})
+
+
+def test_a_connector_s_text_is_read_however_deep_it_is():
+    value = {"owner": "a", "repo": "b/c"}
+    for _ in range(5000):
+        value = [{"in": value}]
+    assert sorted(walls.wall._texts(value)) == ["a", "b/c"] and list(walls.wall._pairs(value)) == ["a/b/c"]
+
+
+@pytest.fixture
+def linked(world):
+    """``garden/lk`` leads to a folder deeper elsewhere, and ``garden/up`` to the folder of projects."""
+    deep = world.home / "one" / "two" / "three"
+    deep.mkdir(parents=True)
+    (world.other / "sub").mkdir()
+    (world.other / "lk").symlink_to(deep)
+    (world.other / "up").symlink_to("..")
+    (deep / "back").symlink_to(world.other / "sub")
+    return world
+
+
+@pytest.mark.parametrize("command", [
+    "cd lk/../../acme-port; cat PLAN.md",
+    "cd lk && cd ../../acme-port && cat PLAN.md",
+    "cd lk; cd ..; cd ..; cat acme-port/PLAN.md",
+    "pushd lk/../..; cat acme-port/PLAN.md",
+    "cd lk && cd ../.. && git -C . show HEAD:x acme-port",
+    "cd lk && cd ../.. && make -C./acme-port",
+    "cd lk && cd ../.. && git -C acme-port log",
+    "(cd sub && ls); cd lk/../../acme-port && ls",
+    'bash -c "cd lk/../../acme-port && ls"',
+    "cd -P lk/back; cat ../../acme-port/PLAN.md",
+    "cd -P lk/back/../../acme-port; ls",
+    "cd lk/back && cat ../../acme-port/PLAN.md",
+    "cd -P lk/back && cd ../lk && cd ../../acme-port && cat PLAN.md",
+    "cd lk/.. && cd up/../projects && cat acme-port/PLAN.md",  # not there but through the link
+    "cd lk/back/../..; cat acme-port/PLAN.md",
+    "cd lk && cd ../../.. && git -C projects show acme-port",
+    "cd -PL lk/../..; cat acme-port/PLAN.md",  # the last of the two counts
+    "cd -P -L lk; cd ../../acme-port && cat PLAN.md",
+    "cd -LP lk/back; cd ../..; ls acme-port",
+    "cd lk && cd .. && cd -P -e lk/back && cd .. && cd .. && ls acme-port",  # another option leaves -P be
+    "cd lk && cd .. && cd up/../projects/.. && cat projects/acme-port/PLAN.md",  # some shells look at each part
+    "cd lk/back && cd .. && git -C .. show acme-port",
+    "cd lk && cd .. && git -C .. show acme-port",
+    "cd lk/back && cd .. && make -C../ acme-port",
+    "cd none; cd lk/../../acme-port; ls",
+    "cd lk; cd ~/l; cd ..; cat $WAY/PLAN.md",
+    "cd lk; cd; cd b; cd ..; cd ..; ls acme-port",
+])
+def test_cd_through_a_link_is_read_as_the_shell_and_as_the_system_do(linked, command):
+    (linked.home / "l").symlink_to("one/two/three")
+    (linked.home / "b").symlink_to(linked.other / "sub")
+    command = command.replace("$WAY", os.path.relpath(linked.port, linked.home))
+    assert linked("Bash", {"command": command}), command
+
+
+@pytest.mark.parametrize("cwd, command", [
+    ("garden/lk/..", "cd none; cat ../acme-port/PLAN.md"),
+    ("garden/up/../projects/garden", "cd none; cat ../acme-port/PLAN.md"),
+    ("garden/up/../projects/garden", "cd none; cd ../acme-port; ls"),
+    ("garden/lk/../..", "ls acme-port"),
+    ("garden/up/../projects", "ls acme-port"),
+    (".", "git -C garden log; ls acme-port"),
+])
+def test_later_words_are_read_from_where_the_shell_began_too(linked, cwd, command):
+    assert linked("Bash", {"command": command}, cwd=f"{linked.other.parent}/{cwd}")
+
+
+@pytest.mark.skipif(os.sep != "/", reason="elsewhere a move is read one way")
+@pytest.mark.parametrize("moves, leads", [
+    (["lk"], "THREE"), (["lk", ".."], "GARDEN"), (["lk/.."], "GARDEN"), (["lk/back/.."], "THREE"),
+    (["-P lk", ".."], "TWO"), (["-P lk", "../../.."], "HOME"), (["-P lk/.."], "TWO"),
+    (["none"], "GARDEN/none"), (["none", ".."], "GARDEN"), (["none/a/b", ".."], "GARDEN/none/a"),
+    (["none", "a", "../.."], "GARDEN"), (["none/a", "../../.."], "PROJECTS"), (["none", "lk", ".."], "GARDEN/none"),
+    (["-P none", "a", ".."], "GARDEN/none"), (["-P none", "../lk"], "THREE"),
+    (["loop"], "GARDEN/loop"), (["loop", ".."], "GARDEN"),
+    (["/"], "/"), (["/", "..", "../.."], "/"), (["/", "../.."], "/"), (["-P /", ".."], "/"),
+    (["lk", "GARDEN", ".."], "PROJECTS"), (["none", "GARDEN", ".."], "PROJECTS"),
+    (["lk/../only"], "TWO/only"), (["lk/../only", ".."], "TWO"),  # not there but through the link
+    (["lk/../file"], "TWO/file"),  # a file there, a folder through the link
+    (["lk/../nowhere"], "GARDEN/nowhere"),
+    (["a/" * 200, "../" * 199], "GARDEN/a"), (["a/" * 200, "../" * 200], "GARDEN"), (["a"] * 200 + [".."] * 201, "PROJECTS"),
+    (["a/" * 200, "GARDEN/lk/../only"], "TWO/only"),
+])
+def test_where_a_shell_is_after_some_moves(linked, moves, leads):
+    two = linked.home / "one" / "two"
+    for folder in ("only", "file"):
+        (two / folder).mkdir()
+    (linked.other / "file").write_text("")
+    (linked.other / "loop").symlink_to("loop")
+    names = {"THREE": two / "three", "TWO": two, "HOME": linked.home, "GARDEN": linked.other, "PROJECTS": linked.other.parent}
+
+    def real(path):
+        name, slash, rest = path.partition("/")
+        return f"{os.path.realpath(names[name])}{slash}{rest}" if name in names else path
+
+    trail = walls.wall._Trail(real("GARDEN"), {})
+    for move in moves:
+        word = move.removeprefix("-P ")
+        reached = trail.move(real(word), links_first=word != move)
+        assert trail.leads in reached
+    assert trail.leads == real(leads)
+
+
+def test_a_start_reached_through_a_link_is_read_both_ways(linked):
+    cwd = f"{linked.other}/lk/back"
+    assert linked("Bash", {"command": "cd ../../..; cat acme-port/PLAN.md"}, cwd=cwd)
+    assert linked("Bash", {"command": "cd ../..; cat acme-port/PLAN.md"}, cwd=cwd)
+
+
+def test_a_bare_cd_goes_home(linked):
+    way = os.path.relpath(linked.port, linked.home)
+    assert linked("Bash", {"command": f"cd lk; cd; cat {way}/PLAN.md"})
+    (linked.home / "l").symlink_to("one/two/three")
+    assert linked("Bash", {"command": f"cd lk; cd; cd l; cd ..; cat {way}/PLAN.md"})
+
+
+def test_cd_through_a_link_to_open_folders_passes(linked):
+    for command in ("cd lk && ls", "cd lk/.. && cat notes.md", "cd lk && cd .. && cat a/b", "cd lk/../../garden && ls",
+                    "cd lk && cat ../../acme-port/PLAN.md"):  # from three, up two: not the project folders
+        assert linked("Bash", {"command": command}) is None, command
+
+
+def test_a_file_tool_or_a_connector_that_tidies_its_paths_is_read_so(linked):
+    for tool, args in [("Read", {"file_path": f"{linked.other}/lk/../../acme-port/PLAN.md"}),
+                       ("Read", {"file_path": f"{linked.other}/lk/back/../../acme-port/PLAN.md"}),
+                       ("Grep", {"pattern": "x", "path": "lk/../../acme-port"}),
+                       ("Glob", {"path": "lk", "pattern": "../../acme-port/*"}),
+                       ("Glob", {"path": "lk/../..", "pattern": "acme-port/*"}),
+                       ("Grep", {"path": "lk/../..", "pattern": "x", "glob": "acme-port/**"}),
+                       ("mcp__x__read", {"path": f"{linked.other}/lk/../../acme-port/PLAN.md"})]:
+        assert linked(tool, args), (tool, args)
+    assert linked("Bash", {"command": "cat ../acme-port/PLAN.md"}, cwd=f"{linked.other}/lk/..")
+    assert linked("Read", {"file_path": f"{linked.other}/lk/../notes.md"}) is None
+
+
+@pytest.mark.parametrize("moves", ["cd lk && cd .. && ", "cd sub && ", "cd none; cat a; ", "cd sub/../lk; ", "cd a..b; ", "cd a/b && cd ../c && ",
+                                   "cd lk; cd a/b/c/d; cd ..; ", "cd a\n", "cd -P a\n", "cd a..\n", "DEEP cd .\n", "DEEP cd -P .\n"])
+def test_many_moves_stay_quick(linked, moves):
+    deep = "cd " + "a/" * 15_000 + "\n" if moves.startswith("DEEP ") else ""
+    moves = moves.removeprefix("DEEP ")
+    begun = time.monotonic()
+    assert linked("Bash", {"command": deep + moves * (50_000 // len(moves)) + f"cat {linked.port}/PLAN.md"})
+    assert time.monotonic() - begun < walls.wall.HOOK_TIMEOUT_S / 2
+
+
 @pytest.mark.parametrize("command", ["", "cd", "cd -", "echo 'it", "cat a\0b", "cd &&", "-C", "git -C"])
 def test_odd_commands_pass_quietly(world, command):
     assert world("Bash", {"command": command}) is None

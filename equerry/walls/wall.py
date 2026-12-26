@@ -68,7 +68,7 @@ FILE_TOOLS = ("Read", "Edit", "MultiEdit", "Write", "NotebookEdit", "Grep", "Glo
 SHELL_TOOLS = ("Bash", "Monitor", "PowerShell")
 MATCHER = "|".join((*FILE_TOOLS, *SHELL_TOOLS, "WebFetch", "mcp__.*"))
 HOOK_TIMEOUT_S = 10
-_SPLIT = re.compile(r"[\s;&|<>()`\"',=:@{}]+")
+_SPLIT = re.compile(r"[\s\0;&|<>()`\"',=:@{}]+")
 _SEPARATOR = re.compile(r"[;&|()<>]+")
 _LINK = re.compile(r"\[([^\]\n]*)\]\(([^)\s]*)[^)\n]*\)")
 _URL = re.compile(r"https?://[^\s)>\]\"'<|`]+")
@@ -190,6 +190,36 @@ def session_name(session_id: str, *, homes: str = HOMES_GLOB) -> str:
 # ------------------------------------------------------------------ the guard
 
 
+def _home(path: str) -> str:
+    """``path`` with a leading ``~`` replaced; left as it is when no user can have that name."""
+    try:
+        return os.path.expanduser(path)
+    except ValueError:
+        return path
+
+
+def _place(path: str, base: str = "") -> str:
+    """:func:`_real` for the words of a call: one that no file can have as its name is read as
+    a path that does not exist."""
+    path = os.path.join(base, _home(path))
+    try:
+        return os.path.realpath(path)
+    except ValueError:
+        path = path if os.path.isabs(path) else os.path.abspath(path)
+        return _join(path, os.sep, {}) if os.sep == "/" else os.path.normpath(path)
+
+
+def _as_written(path: str, base: str = "") -> str:
+    """``path`` from ``base``, with each ``..`` taken off as text, before any link is followed."""
+    return os.path.abspath(os.path.join(base, _home(path)))
+
+
+def _readings(path: str, base: str) -> set[str]:
+    """Where ``path`` may lead: the system follows a link before a ``..`` after it, and a tool
+    that tidies its paths first does not."""
+    return {_place(path, base), *([_place(_as_written(path, base))] if ".." in os.path.join(base, path) else [])}
+
+
 def _fold(path: str) -> str:
     # macOS ignores case in file names, and may store an accent apart from its letter
     return unicodedata.normalize("NFC", path).casefold()
@@ -233,12 +263,12 @@ Known = dict[str, tuple[str, bool]]
 
 
 def _join(word: str, base: str, known: Known) -> str:
-    """``_real(word, base)`` for an already real ``base``, asking the disk once for each part
+    """``_place(word, base)`` for an already real ``base``, asking the disk once for each part
     of a path (again for the parts of where a link leads), and not at all for what is below
     a folder that does not exist."""
-    if os.sep != "/" or "\0" in word:
-        return _real(word, base)
-    word = os.path.expanduser(word)
+    if os.sep != "/":
+        return _place(word, base)
+    word = _home(word)
     here, there = ("/", True) if word.startswith("/") else (base, True)
     for part in word.split("/"):
         if part in ("", "."):
@@ -246,56 +276,129 @@ def _join(word: str, base: str, known: Known) -> str:
         if part == "..":
             here, there = os.path.dirname(here), True
             continue
-        path = f"{here.rstrip('/')}/{part}"
-        if not there:
-            here = path
-            continue
-        if path not in known:
-            try:
-                link = stat.S_ISLNK(os.lstat(path).st_mode)
-            except (OSError, ValueError):  # not there, or no name a file can have
-                known[path] = (path, False)
-            else:
-                real = os.path.realpath(path) if link else path
-                # still a link: of links that lead to each other, which open nothing
-                known[path] = (real, not (link and os.path.islink(real)))
-        here, there = known[path]
+        here, there = _below(here, part, known) if there else (f"{here}/{part}", False)
     return here
+
+
+def _below(folder: str, part: str, known: Known) -> tuple[str, bool]:
+    """Where ``part`` of a real folder leads, and whether anything can be below it."""
+    path = f"{folder.rstrip('/')}/{part}"
+    if path not in known:
+        try:
+            link = stat.S_ISLNK(os.lstat(path).st_mode)
+        except (OSError, ValueError):  # not there, or no name a file can have
+            known[path] = (path, False)
+        else:
+            real = os.path.realpath(path) if link else path
+            # still a link: of links that lead to each other, which open nothing
+            known[path] = (real, not (link and os.path.islink(real)))
+    return known[path]
+
+
+#: How many parts that lead nowhere a :class:`_Trail` keeps by name; of more it keeps the number.
+_GONE_MAX = 64
+
+
+class _Trail:
+    """The folder of a shell as it names it: the parts it came by, where ``..`` takes off the
+    last one. A move costs the parts of its own word, however long the way is by then."""
+
+    def __init__(self, path: str, known: Known):
+        self.known = known
+        self.real = [os.sep]  # the real folder each part led to; before the first, its own parents
+        self.gone: list[str] = []  # the first part that leads nowhere, whole, and what follows it
+        self.deeper = 0  # how many more there are
+        self.move(path)
+
+    @property
+    def leads(self) -> str:
+        """The real folder it is; of a way that is not there, its first ``_GONE_MAX`` parts."""
+        return "/".join(self.gone) or self.real[-1]
+
+    def move(self, word: str, *, links_first: bool = False) -> set[str]:
+        """Follow ``cd word``; the real folders it may lead to. A shell follows the links before
+        a ``..`` when it is told to (``cd -P``, ``links_first``), and when the way without them
+        is not there: some look at its end only, some at each part of it."""
+        before, word = self.leads, _home(word)
+        if os.sep != "/":
+            self.real = [_place(word, before)]
+            return {self.leads}
+        known_from = word.startswith("/") or not self.deeper  # `before` is the whole way
+        other = _join(word, before, self.known) if known_from and (links_first or ".." in word) else ""
+        other = other if other and os.path.isdir(other) else ""
+        if not (links_first and other):
+            self._follow(word)
+        if other and (links_first or not os.path.isdir(self.leads)):
+            self.real, self.gone, self.deeper = [other], [], 0
+        return {self.leads, other or self.leads}
+
+    def _follow(self, word: str) -> None:
+        if word.startswith("/"):
+            self.real, self.gone, self.deeper = [os.sep], [], 0
+        for part in word.split("/"):
+            if part in ("", "."):
+                continue
+            if part == "..":
+                if self.deeper:
+                    self.deeper -= 1
+                elif self.gone:
+                    self.gone.pop()
+                elif len(self.real) > 1:
+                    self.real.pop()
+                else:  # a real path: its parent is the text before its last part
+                    self.real = [os.path.dirname(self.real[0])]
+            elif len(self.gone) >= _GONE_MAX:
+                self.deeper += 1
+            elif self.gone:
+                self.gone.append(part)
+            else:
+                path, there = _below(self.real[-1], part, self.known)
+                (self.real if there else self.gone).append(path)
 
 
 def _walk(words: Sequence[str], cwd: str, known: Known) -> Iterable[str]:
     """Every path the words of a command could name, following ``cd`` and ``-C``.
 
+    ``cd`` is followed two ways, as :func:`_readings` says: a shell takes ``..`` off the path it
+    came by, and follows the links first with ``-P`` or when that path is not there.
     A word with a slash is also read from the starting folder: a ``cd`` in brackets, or one
     that fails, leaves the shell there.
     """
-    start = here = _real(cwd)
+    start_written, followed = _as_written(cwd), _place(cwd)
+    trail = _Trail(start_written, known)
+    # the real folders the shell may be in: one, or up to three where the ways differ
+    here = starts = {followed, trail.leads}
     if words[:1] not in (["cd"], ["pushd"]):
-        yield here
-    pointed = ""  # the last folder given with -C, from which later words may start
+        yield from starts
+    pointed: set[str] = set()  # the last folder given with -C, from which later words may start
     after = ""  # "cd" or "-C", when the next word is its folder
+    links_first = False  # "cd -P"
     for word in words:
         if after == "cd" and _SEPARATOR.fullmatch(word):
-            here, after = _real("~"), ""
+            followed, after = _place("~"), ""
+            here = {followed, *trail.move(_as_written("~"))}
         elif word in ("cd", "pushd"):
-            after = "cd"
+            after, links_first = "cd", False
         elif word == "-C":
             after = "-C"
         elif word.startswith("-"):
+            links_first = {"P": True, "L": False}.get(re.sub("[^PL]", "", word)[-1:], links_first)  # the last one counts
             attached = word[2:]  # make -C/folder, clang -I/folder
             if "/" in attached and not word.startswith("--"):
-                yield (named := _join(attached, here, known))
+                yield from (named := {_join(attached, base, known) for base in here})
                 pointed = named if word.startswith("-C") else pointed
         elif after == "cd":
-            yield (moved := _join(word, here, known))
+            followed = _join(word, followed, known)
+            yield from (here := {followed, *trail.move(word, links_first=links_first)})
             if "/" in word:
-                yield _join(word, start, known)
-            here, after = moved, ""
+                yield from (_join(word, base, known) for base in starts)
+                yield _join(_as_written(word, start_written), os.sep, known)
+            after = ""
         else:
-            bases = {here, pointed or here} | ({start} if "/" in word else set())
+            bases = here | pointed | (starts if "/" in word else set())
             yield from (_join(word, base, known) for base in bases)
             if after == "-C" and not word.isdigit():  # grep -C 3
-                pointed = _join(word, here, known)
+                pointed = {_join(word, base, known) for base in here}
             after = ""
 
 
@@ -304,42 +407,44 @@ def _paths(call: Mapping, variables: Mapping[str, str]) -> set[str]:
     tool, args = str(call.get("tool_name") or ""), call.get("tool_input") or {}
     cwd = str(call.get("cwd") or os.getcwd())
     if tool in FILE_TOOLS:
-        named = [_real(_expand(str(args[key]), variables), cwd) for key in PATH_KEYS if args.get(key)]
+        named = [_expand(str(args[key]), variables) for key in PATH_KEYS if args.get(key)]
+        found = {path for name in named for path in _readings(name, cwd)}
         if tool in ("Grep", "Glob"):
-            named = named or [_real(cwd)]
+            folder = os.path.join(cwd, _home(named[0])) if named else cwd
             within = args.get("pattern") if tool == "Glob" else args.get("glob")
-            named += [_real(_expand(str(within), variables), named[0])] if within else []
-        return set(named)
+            found |= {_place(folder)} | (_readings(_expand(str(within), variables), folder) if within else set())
+        return found
     if tool in SHELL_TOOLS:
         known: Known = {}
-        return {path for words in _words(str(args.get("command") or ""), {"PWD": cwd, **variables})
-                for path in _walk(words, cwd, known)}
+        command = str(args.get("command") or "")
+        # a shell drops a zero byte; the program that starts it may end the command there
+        return {path for text in {command, command.replace("\0", "")}
+                for words in _words(text, {"PWD": cwd, **variables}) for path in _walk(words, cwd, known)}
     named = [re.sub(r"^file://", "", t) for t in _texts(args) if "/" in t and "\n" not in t]
     named = [re.sub(r"^PP/", "$PP/", n) for n in named if "://" not in n]  # a connector's way to write $PP
-    return {_real(_expand(n, variables), cwd) for n in named}
+    return {path for n in named for path in _readings(_expand(n, variables), cwd)}
+
+
+def _nested(value: object) -> Iterable[object]:
+    """``value`` and all that is in it, however deep."""
+    left = [value]
+    while left:
+        value = left.pop()
+        yield value
+        if isinstance(value, Mapping):
+            left.extend(value.values())
+        elif isinstance(value, (list, tuple)):
+            left.extend(value)
 
 
 def _texts(value: object) -> Iterable[str]:
-    if isinstance(value, str):
-        yield value
-    elif isinstance(value, Mapping):
-        for item in value.values():
-            yield from _texts(item)
-    elif isinstance(value, (list, tuple)):
-        for item in value:
-            yield from _texts(item)
+    return (item for item in _nested(value) if isinstance(item, str))
 
 
 def _pairs(value: object) -> Iterable[str]:
     """``owner/name`` for each mapping that gives the two apart, as GitHub tools do."""
-    if isinstance(value, Mapping):
-        if value.get("owner") and value.get("repo"):
-            yield f"{value['owner']}/{value['repo']}"
-        for item in value.values():
-            yield from _pairs(item)
-    elif isinstance(value, (list, tuple)):
-        for item in value:
-            yield from _pairs(item)
+    return (f"{item['owner']}/{item['repo']}" for item in _nested(value)
+            if isinstance(item, Mapping) and item.get("owner") and item.get("repo"))
 
 
 def _names_repo(text: str, repo: str) -> bool:
@@ -357,7 +462,7 @@ def refusal(call: Mapping, walls: Sequence[Wall], *, started_in: str, session: s
     ``started_in`` is the folder the session was started in, never its current folder: moving
     into a walled folder does not open it.
     """
-    home = _real(started_in) if started_in else ""
+    home = _place(started_in) if started_in else ""
     shut = [w for w in walls
             if session not in w.sessions and not any(home and _inside(home, f) for f in w.folders)]
     if not shut:
