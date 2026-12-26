@@ -202,7 +202,7 @@ def test_yes_to_all_but_the_third(talk):
 
 
 @pytest.mark.parametrize("words", [
-    "that's it", "ok that's it, thanks", "c'est bon, merci", "ok so", "right, so", "um, well, ok, and", "yes to", "yes, um",
+    "that's it", "ok that's it, thanks", "c'est bon, merci", "ok so", "right, so", "um, well, ok, and", "yes to", "yes, um", "ok, and this", "yes, then that", "oh, right, that",
     "that isn't right", "that can't be right", "I won't confirm", "is that right?", "are you sure?", "ok, read it again",
     "yes, only the first two", "yes without the third", "oui mais pas le troisième", "oui, sauf la troisième", "right?",
     "no wait", "yes, but not the clock", "hmm", "the third", "", "yes if it is dry", "don't", "yes except the first", "I guess so later"])
@@ -233,7 +233,7 @@ def test_an_ordinary_single_decision_takes_one_word_and_undo_takes_it_back(tmp_p
 
 
 @pytest.mark.parametrize(("answer", "words"), [
-    ("yes", "no wait, yes"), ("yes", "that isn't right"), ("yes", "what does it do?"), ("yes", "never"), ("no", "yes go ahead"),
+    ("yes", "no wait, yes"), ("yes", "that isn't right"), ("yes", "what does it do?"), ("yes", "never"), ("no", "yes go ahead"), ("no", "leave it to them"),
     ("own", "Bean Row, after the frost")])
 def test_a_doubtful_yes_and_his_own_words_are_read_back(tmp_path, answer, words):
     talk = Talk(tmp_path, [decision(1, "the garden name", recommendation="Trellis.")], ())
@@ -489,9 +489,9 @@ def test_an_undo_that_could_not_be_kept_is_not_announced(tmp_path):
 
 
 def test_a_fact_of_the_wrong_kind_is_named_and_does_not_stop_the_round(tmp_path):
-    bad = {"unblocks": "many", "due": "soon", "undo": "maybe", "by_ear": "no"}
+    bad = {"unblocks": "many", "due": "soon", "undo": "maybe", "by_ear": "no", "asked_before": "no"}
     said = problems({"v": 1, "groups": [], "facts": {"garden/tools#1": bad}}, rule=RULE)
-    assert [s.split(": ")[1].split()[0] for s in said] == ["unblocks", "due", "undo", "by_ear"]
+    assert [s.split(": ")[1].split()[0] for s in said] == ["unblocks", "due", "undo", "by_ear", "asked_before"]
     assert len(Talk(tmp_path, [{**DECISIONS[0], **bad}], ()).cards()) == 1
 
 

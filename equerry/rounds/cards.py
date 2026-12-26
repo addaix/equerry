@@ -142,7 +142,7 @@ def build_cards(
         ref = str(decision.get("id") or "")
         if not ref:
             continue
-        if decision.get("asked_before"):
+        if (asked := decision.get("asked_before")) is True or as_date(asked):
             made.put_aside("already with you elsewhere", ref)
             continue
         by_id[ref] = decision
@@ -254,6 +254,7 @@ _TYPED = (
     ("due", lambda v: as_date(v) is not None, "not a date (2026-01-31)"),
     ("undo", lambda v: v in ("easy", "some", "hard", "no"), "not easy, some, hard or no"),
     ("by_ear", lambda v: isinstance(v, bool), "not true or false"),
+    ("asked_before", lambda v: isinstance(v, bool) or as_date(v) is not None, "not a date, true or false"),
 )
 
 

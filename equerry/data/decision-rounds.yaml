@@ -68,11 +68,11 @@ answers:
   # is no question. A list of doubtful words cannot hold ("that isn't right", "only the first two").
   # Refusing a real yes costs one repeat; taking a doubt for a yes acts in his name. Stored answers
   # are read by the same words: one taken away here makes the answers that used it count no more.
-  clear_yes: ["yes", yeah, yep, yup, correct, right, "that's right", "that is right", confirm, "i confirm", confirmed, exactly,
+  clear_yes: ["yes", "yes to", yeah, yep, yup, correct, right, "that's right", "that is right", confirm, "i confirm", confirmed, exactly,
               absolutely, "go ahead", "do it", "do that", "do so", sure, ok, okay, agreed, "sounds good",
               oui, ouais, exact, exactement, "d'accord", "c'est ça", "vas-y", parfait, perfect, "tout à fait"]
   clear_no: ["no", nope, nah, "no thanks", "no thank you", "don't", "don't do it", "do not", "do not do it", "leave it", "leave them", non, "non merci"]
   # ("that's it" and "c'est bon" are left out on purpose: they also mean "stop there".)
-  fillers: [please, then, "to", all, of, it, them, that, this, these, both, "and", thanks, "thank you", euh, uh, um, oh, ah, well, so, bosun, merci]
+  fillers: [please, then, all, of, it, them, these, both, "and", thanks, "thank you", euh, uh, um, oh, ah, well, so, bosun, merci]
   # Words that end in one of these are not finished: "right, so ...", "yes, and ...".
   unfinished: [so, then, "and", well, "to", of, euh, uh, um, oh, ah]
