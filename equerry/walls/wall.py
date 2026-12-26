@@ -68,7 +68,7 @@ FILE_TOOLS = ("Read", "Edit", "MultiEdit", "Write", "NotebookEdit", "Grep", "Glo
 SHELL_TOOLS = ("Bash", "Monitor", "PowerShell")
 MATCHER = "|".join((*FILE_TOOLS, *SHELL_TOOLS, "WebFetch", "mcp__.*"))
 HOOK_TIMEOUT_S = 10
-_SPLIT = re.compile(r"[\s;&|<>()`\"',=:@{}]+")
+_SPLIT = re.compile(r"[\s\0;&|<>()`\"',=:@{}]+")
 _SEPARATOR = re.compile(r"[;&|()<>]+")
 _LINK = re.compile(r"\[([^\]\n]*)\]\(([^)\s]*)[^)\n]*\)")
 _URL = re.compile(r"https?://[^\s)>\]\"'<|`]+")
@@ -190,6 +190,36 @@ def session_name(session_id: str, *, homes: str = HOMES_GLOB) -> str:
 # ------------------------------------------------------------------ the guard
 
 
+def _home(path: str) -> str:
+    """``path`` with a leading ``~`` replaced; left as it is when no user can have that name."""
+    try:
+        return os.path.expanduser(path)
+    except ValueError:
+        return path
+
+
+def _place(path: str, base: str = "") -> str:
+    """:func:`_real` for the words of a call: one that no file can have as its name is read as
+    a path that does not exist."""
+    path = os.path.join(base, _home(path))
+    try:
+        return os.path.realpath(path)
+    except ValueError:
+        path = path if os.path.isabs(path) else os.path.abspath(path)
+        return _join(path, os.sep, {}) if os.sep == "/" else os.path.normpath(path)
+
+
+def _as_written(path: str, base: str = "") -> str:
+    """``path`` from ``base``, with each ``..`` taken off as text, before any link is followed."""
+    return os.path.abspath(os.path.join(base, _home(path)))
+
+
+def _readings(path: str, base: str) -> set[str]:
+    """Where ``path`` may lead: the system follows a link before a ``..`` after it, and a tool
+    that tidies its paths first does not."""
+    return {_place(path, base), *([_place(_as_written(path, base))] if ".." in path else [])}
+
+
 def _fold(path: str) -> str:
     # macOS ignores case in file names, and may store an accent apart from its letter
     return unicodedata.normalize("NFC", path).casefold()
@@ -233,12 +263,12 @@ Known = dict[str, tuple[str, bool]]
 
 
 def _join(word: str, base: str, known: Known) -> str:
-    """``_real(word, base)`` for an already real ``base``, asking the disk once for each part
+    """``_place(word, base)`` for an already real ``base``, asking the disk once for each part
     of a path (again for the parts of where a link leads), and not at all for what is below
     a folder that does not exist."""
-    if os.sep != "/" or "\0" in word:
-        return _real(word, base)
-    word = os.path.expanduser(word)
+    if os.sep != "/":
+        return _place(word, base)
+    word = _home(word)
     here, there = ("/", True) if word.startswith("/") else (base, True)
     for part in word.split("/"):
         if part in ("", "."):
@@ -266,17 +296,22 @@ def _join(word: str, base: str, known: Known) -> str:
 def _walk(words: Sequence[str], cwd: str, known: Known) -> Iterable[str]:
     """Every path the words of a command could name, following ``cd`` and ``-C``.
 
+    ``cd`` is followed two ways, as :func:`_readings` says: a shell takes ``..`` off the path it
+    came by, and follows the links first with ``-P`` or when that path is not there.
     A word with a slash is also read from the starting folder: a ``cd`` in brackets, or one
     that fails, leaves the shell there.
     """
-    start = here = _real(cwd)
+    start, start_written = _place(cwd), _as_written(cwd)
+    followed, written, leads = start, start_written, start  # ``leads``: where ``written`` does
+    here = {start}  # the real folders the shell may be in: one, or two where the ways differ
     if words[:1] not in (["cd"], ["pushd"]):
-        yield here
-    pointed = ""  # the last folder given with -C, from which later words may start
+        yield start
+    pointed: set[str] = set()  # the last folder given with -C, from which later words may start
     after = ""  # "cd" or "-C", when the next word is its folder
     for word in words:
         if after == "cd" and _SEPARATOR.fullmatch(word):
-            here, after = _real("~"), ""
+            followed = leads = _place("~")
+            written, here, after = _as_written("~"), {followed}, ""
         elif word in ("cd", "pushd"):
             after = "cd"
         elif word == "-C":
@@ -284,18 +319,20 @@ def _walk(words: Sequence[str], cwd: str, known: Known) -> Iterable[str]:
         elif word.startswith("-"):
             attached = word[2:]  # make -C/folder, clang -I/folder
             if "/" in attached and not word.startswith("--"):
-                yield (named := _join(attached, here, known))
+                yield from (named := {_join(attached, base, known) for base in here})
                 pointed = named if word.startswith("-C") else pointed
         elif after == "cd":
-            yield (moved := _join(word, here, known))
+            followed, written = _join(word, followed, known), _as_written(word, written)
+            leads = _join(written, os.sep, known) if ".." in word else _join(word, leads, known)
+            yield from (here := {followed, leads})
             if "/" in word:
                 yield _join(word, start, known)
-            here, after = moved, ""
+                yield _join(_as_written(word, start_written), os.sep, known)
+            after = ""
         else:
-            bases = {here, pointed or here} | ({start} if "/" in word else set())
-            yield from (_join(word, base, known) for base in bases)
+            yield from (_join(word, base, known) for base in here | pointed | ({start} if "/" in word else set()))
             if after == "-C" and not word.isdigit():  # grep -C 3
-                pointed = _join(word, here, known)
+                pointed = {_join(word, base, known) for base in here}
             after = ""
 
 
@@ -304,19 +341,20 @@ def _paths(call: Mapping, variables: Mapping[str, str]) -> set[str]:
     tool, args = str(call.get("tool_name") or ""), call.get("tool_input") or {}
     cwd = str(call.get("cwd") or os.getcwd())
     if tool in FILE_TOOLS:
-        named = [_real(_expand(str(args[key]), variables), cwd) for key in PATH_KEYS if args.get(key)]
+        named = [_expand(str(args[key]), variables) for key in PATH_KEYS if args.get(key)]
+        found = {path for name in named for path in _readings(name, cwd)}
         if tool in ("Grep", "Glob"):
-            named = named or [_real(cwd)]
+            folder = os.path.join(cwd, _home(named[0])) if named else cwd
             within = args.get("pattern") if tool == "Glob" else args.get("glob")
-            named += [_real(_expand(str(within), variables), named[0])] if within else []
-        return set(named)
+            found |= {_place(folder)} | (_readings(_expand(str(within), variables), folder) if within else set())
+        return found
     if tool in SHELL_TOOLS:
         known: Known = {}
         return {path for words in _words(str(args.get("command") or ""), {"PWD": cwd, **variables})
                 for path in _walk(words, cwd, known)}
     named = [re.sub(r"^file://", "", t) for t in _texts(args) if "/" in t and "\n" not in t]
     named = [re.sub(r"^PP/", "$PP/", n) for n in named if "://" not in n]  # a connector's way to write $PP
-    return {_real(_expand(n, variables), cwd) for n in named}
+    return {path for n in named for path in _readings(_expand(n, variables), cwd)}
 
 
 def _texts(value: object) -> Iterable[str]:
@@ -357,7 +395,7 @@ def refusal(call: Mapping, walls: Sequence[Wall], *, started_in: str, session: s
     ``started_in`` is the folder the session was started in, never its current folder: moving
     into a walled folder does not open it.
     """
-    home = _real(started_in) if started_in else ""
+    home = _place(started_in) if started_in else ""
     shut = [w for w in walls
             if session not in w.sessions and not any(home and _inside(home, f) for f in w.folders)]
     if not shut:

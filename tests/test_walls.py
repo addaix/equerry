@@ -225,6 +225,85 @@ def test_a_path_through_links_is_where_they_lead(world):
     assert world("Bash", {"command": "cat chain/PLAN.md"}) and world("Bash", {"command": "cat none/x a file"}) is None
 
 
+@pytest.mark.parametrize("odd", ["\0", "a\0b", "a/\0", "~\0", "\ud83d", "~\ud83d", "a/\ud83d", "~\ud83d/x"])
+def test_every_tool_reads_a_name_no_file_can_have_as_a_path_that_is_not_there(world, odd):
+    port, above = str(world.port), str(world.port.parent)
+    refused = [
+        ("Bash", {"command": f"cat {port}/PLAN.md; echo {odd}"}),
+        ("Bash", {"command": f"echo '{odd}' it's; cd {above}; cat acme-port/PLAN.md"}),
+        ("Bash", {"command": f"cd {odd}; cat {port}/PLAN.md"}),
+        ("Read", {"file_path": f"{port}/{odd}"}),
+        ("Read", {"file_path": f"../acme-port/{odd}/x"}),
+        ("Grep", {"path": port, "pattern": "x", "glob": odd}),
+        ("Glob", {"path": above, "pattern": f"acme-port/{odd}"}),
+        ("mcp__x__send", {"path": f"{port}/PLAN.md", "text": f"a/{odd}"}),
+    ]
+    for tool, args in refused:
+        assert world(tool, args), (tool, args)
+    assert world("Bash", {"command": "ls"}, cwd=f"{port}/{odd}")
+    assert world("Read", {"file_path": f"{port}/PLAN.md"}, cwd=f"{world.other}/{odd}")
+    for tool, args in [("Bash", {"command": f"echo {odd}"}), ("Read", {"file_path": f"{world.other}/{odd}"}),
+                       ("mcp__x__send", {"text": f"a/{odd}"}), ("Glob", {"pattern": odd})]:
+        assert world(tool, args) is None, (tool, args)
+
+
+def test_a_zero_byte_ends_a_word(world):
+    assert world("Bash", {"command": f"cat {world.port}\0x"})
+    assert world("Bash", {"command": f"cat x\0{world.port}/PLAN.md"})
+
+
+@pytest.fixture
+def linked(world):
+    """``garden/lk`` leads to a folder deeper elsewhere, and ``garden/up`` to the project folders' own parent."""
+    deep = world.home / "one" / "two" / "three"
+    deep.mkdir(parents=True)
+    (world.other / "sub").mkdir()
+    (world.other / "lk").symlink_to(deep)
+    (deep / "back").symlink_to(world.other / "sub")
+    return world
+
+
+@pytest.mark.parametrize("command", [
+    "cd lk/../../acme-port; cat PLAN.md",
+    "cd lk && cd ../../acme-port && cat PLAN.md",
+    "cd lk; cd ..; cd ..; cat acme-port/PLAN.md",
+    "pushd lk/../..; cat acme-port/PLAN.md",
+    "cd lk && cd ../.. && git -C . show HEAD:x acme-port",
+    "cd lk && cd ../.. && make -C./acme-port",
+    "cd lk && cd ../.. && git -C acme-port log",
+    "(cd sub && ls); cd lk/../../acme-port && ls",
+    'bash -c "cd lk/../../acme-port && ls"',
+    "cd -P lk/back; cat ../../acme-port/PLAN.md",
+    "cd -P lk/back/../../acme-port; ls",
+    "cd lk/back && cat ../../acme-port/PLAN.md",
+])
+def test_cd_through_a_link_is_read_as_the_shell_and_as_the_system_do(linked, command):
+    assert linked("Bash", {"command": command}), command
+
+
+def test_cd_through_a_link_to_open_folders_passes(linked):
+    for command in ("cd lk && ls", "cd lk/.. && cat notes.md", "cd lk && cd .. && cat a/b", "cd lk/../../garden && ls",
+                    "cd lk && cat ../../acme-port/PLAN.md"):  # from three, up two: not the project folders
+        assert linked("Bash", {"command": command}) is None, command
+
+
+def test_a_file_tool_or_a_connector_that_tidies_its_paths_is_read_so(linked):
+    for tool, args in [("Read", {"file_path": f"{linked.other}/lk/../../acme-port/PLAN.md"}),
+                       ("Read", {"file_path": f"{linked.other}/lk/back/../../acme-port/PLAN.md"}),
+                       ("Grep", {"pattern": "x", "path": "lk/../../acme-port"}),
+                       ("Glob", {"path": "lk", "pattern": "../../acme-port/*"}),
+                       ("mcp__x__read", {"path": f"{linked.other}/lk/../../acme-port/PLAN.md"})]:
+        assert linked(tool, args), (tool, args)
+    assert linked("Read", {"file_path": f"{linked.other}/lk/../notes.md"}) is None
+
+
+@pytest.mark.parametrize("moves", ["cd lk && cd .. && ", "cd sub && ", "cd none; cat a; "])
+def test_many_moves_stay_quick(linked, moves):
+    begun = time.monotonic()
+    assert linked("Bash", {"command": moves * 4000 + "cat ../acme-port/PLAN.md"})
+    assert time.monotonic() - begun < walls.wall.HOOK_TIMEOUT_S / 2
+
+
 @pytest.mark.parametrize("command", ["", "cd", "cd -", "echo 'it", "cat a\0b", "cd &&", "-C", "git -C"])
 def test_odd_commands_pass_quietly(world, command):
     assert world("Bash", {"command": command}) is None
