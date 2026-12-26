@@ -78,6 +78,18 @@ class Score(NamedTuple):
     why: tuple[str, ...]
 
 
+def as_count(value: Any) -> int | None:
+    """``value`` as a count, or None when it is not one.
+
+    >>> as_count(3), as_count("2"), as_count("many"), as_count(None)
+    (3, 2, None, None)
+    """
+    try:
+        return max(0, int(value))
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
 def _due_words(days: int) -> str:
     if days < 0:
         return "its date has passed"
@@ -95,7 +107,7 @@ def score(decision: Mapping[str, Any], rule: Mapping[str, Any], *, now: datetime
     crit = order["deadline"]
     if days is not None:
         parts.append((crit["weight"] * min(1.0, max(0.0, 1 - days / crit["within_days"])), _due_words(days)))
-    crit, n = order["unblocks"], max(0, int(decision.get("unblocks") or 0))
+    crit, n = order["unblocks"], as_count(decision.get("unblocks")) or 0
     parts.append((crit["weight"] * min(1.0, n / crit["enough"]), f"{n} thing{'s' * (n != 1)} wait{'s' * (n == 1)} on it"))
     cost = decision.get("waiting_costs")
     crit = order["waiting_costs"]
@@ -174,11 +186,12 @@ def words_of(text: str) -> list[str]:
     return re.findall(r"[^\W_]+(?:'[^\W_]+)?", str(text or "").casefold().replace("’", "'"))
 
 
-def _made_of(said: str, phrases: Any, fillers: Any) -> bool:
-    """Whether every word of ``said`` belongs to one of ``phrases`` or ``fillers``, at least one to a phrase."""
-    if "?" in said:
+def _made_of(said: str, phrases: Any, answers: Mapping[str, Any]) -> bool:
+    """Whether every word of ``said`` belongs to one of ``phrases`` or to a filler, at least one to a
+    phrase, and he had finished speaking."""
+    words, holds, fillers = words_of(said), False, answers["fillers"]
+    if "?" in said or not words or words[-1] in map(str, answers["unfinished"]):
         return False
-    words, holds = words_of(said), False
     known = sorted(((words_of(p), True) for p in map(str, phrases)), key=lambda x: -len(x[0]))
     known += sorted(((words_of(p), False) for p in map(str, fillers)), key=lambda x: -len(x[0]))
     while words:
@@ -195,12 +208,12 @@ def clear_yes(words: str, rule: Mapping[str, Any]) -> bool:
     """Whether ``words`` are a yes and nothing else.
 
     >>> rule = load_rule()
-    >>> [clear_yes(w, rule) for w in ("Yes.", "yeah, go ahead", "yes to all of them", "that's it", "right")]
+    >>> [clear_yes(w, rule) for w in ("Yes.", "yeah, go ahead", "yes to all of them", "that's right", "right")]
     [True, True, True, True, True]
-    >>> [clear_yes(w, rule) for w in ("yes, but not the shop", "that isn't right", "is that right?", "yes, only the first", "the third")]
+    >>> [clear_yes(w, rule) for w in ("yes, but not the shop", "that isn't right", "is that right?", "that's it", "right, so")]
     [False, False, False, False, False]
     """
-    return _made_of(words, rule["answers"]["clear_yes"], rule["answers"]["fillers"])
+    return _made_of(words, rule["answers"]["clear_yes"], rule["answers"])
 
 
 def clear_no(words: str, rule: Mapping[str, Any]) -> bool:
@@ -209,4 +222,4 @@ def clear_no(words: str, rule: Mapping[str, Any]) -> bool:
     >>> [clear_no(w, load_rule()) for w in ("No.", "no thanks", "no wait", "yes go ahead")]
     [True, True, False, False]
     """
-    return _made_of(words, rule["answers"]["clear_no"], rule["answers"]["fillers"])
+    return _made_of(words, rule["answers"]["clear_no"], rule["answers"])

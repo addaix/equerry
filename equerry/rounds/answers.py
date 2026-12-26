@@ -49,7 +49,7 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 from equerry.rounds import say
-from equerry.rounds.cards import canonical, card_id, id_of, plain, policy_key
+from equerry.rounds.cards import canonical, card_id, id_of, plain
 from equerry.rounds.rule import clear_no, clear_yes, load_rule
 from equerry.store import CreateOnceFiles, JsonFiles, KeyConflict
 
@@ -266,6 +266,9 @@ class Rounds:
         if given is None:
             return _refused("there is no answer with that id")
         self._put(self._undone, answer, {"at": _iso(now), "words": words, "signed": [{"text": text, "mark": mark}]})
+        given = self.get(answer)
+        if given is None or not given.undone:  # another file stands where this one goes
+            return _refused("the undo could not be kept, so that answer STILL STANDS: say so, and have it looked at")
         return Reply("undone", answer, say.undone(given))
 
     # ------------------------------------------------------------------- reading
@@ -334,14 +337,14 @@ class Rounds:
         return found
 
     def policies(self) -> dict[str, dict[str, Any]]:
-        """The policy cards, by :func:`~equerry.rounds.cards.policy_key`: the newest answer to a
+        """The policy cards, by what they ask (:func:`~equerry.rounds.cards.policy_key`): the newest answer to a
         question, with every item a standing answer of the same kind to it covered."""
         cards: dict[str, dict[str, Any]] = {}
         for given in self.answers():
             if given.undone or not given.is_policy:
                 continue
             card = given.card
-            name = policy_key(card["group"], card["principle"], card["question"])
+            name = card["asks"]
             scope = [{"id": i["id"], "say": i["say"], "answer": given.answer} for i in given.items]
             if name in cards:  # an older answer to the same question: its items, when it was the same answer
                 if cards[name]["answer"] == given.answer:

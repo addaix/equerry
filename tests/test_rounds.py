@@ -17,8 +17,7 @@ RULE = load_rule()
 
 
 def group_key(group=None) -> str:
-    group = group or GROUP
-    return policy_key(group["id"], group["principle"], group["question"])
+    return policy_key(group or GROUP)
 
 
 def signed(text: str) -> str:
@@ -171,7 +170,8 @@ def test_the_number_he_is_asked_about_is_the_number_the_answer_settles(tmp_path)
 
 @pytest.mark.parametrize("text", [
     "Open the repo to everyone?", "Deploy to production?", "Force-push the rewritten history?", "Truncate the users table?",
-    "Reset the database?", "Sell the domain?", "Move 200 EUR?", "Send the reply to Paul?", "Payer la facture ?", "Publier le site ?",
+    "Reset the database?", "Sell the domain?", "Move 200 EUR?", "Send the reply to Paul?", "Ship it to the registry?", "Prune the backups?", "Charge the card?", "Accept the investor's offer?", "Rotate the certificate?",
+    "Renew the domain for 40 a year?", "Sue them?", "Resign from the board?", "Payer la facture ?", "Publier le site ?",
     "Changer le mot de passe ?", "Supprimer le dossier ?"])
 def test_the_word_lists_know_the_common_serious_acts_in_english_and_french(text):
     assert guards_of(decision(1, "x", question=text), RULE)
@@ -202,6 +202,7 @@ def test_yes_to_all_but_the_third(talk):
 
 
 @pytest.mark.parametrize("words", [
+    "that's it", "ok that's it, thanks", "c'est bon, merci", "ok so", "right, so", "um, well, ok, and", "yes to", "yes, um",
     "that isn't right", "that can't be right", "I won't confirm", "is that right?", "are you sure?", "ok, read it again",
     "yes, only the first two", "yes without the third", "oui mais pas le troisième", "oui, sauf la troisième", "right?",
     "no wait", "yes, but not the clock", "hmm", "the third", "", "yes if it is dry", "don't", "yes except the first", "I guess so later"])
@@ -211,7 +212,7 @@ def test_a_doubtful_word_does_not_confirm(talk, words):
     assert talk.rounds.settled(now=talk.now) == {}
 
 
-@pytest.mark.parametrize("words", ["yes", "Yep.", "yup", "right", "that's it", "that’s it", "oui", "yeah do it", "ok go ahead", "Yes to all of them, please", "c’est ça, merci"])
+@pytest.mark.parametrize("words", ["yes", "Yep.", "yup", "right", "that's right", "that’s right", "oui", "yeah do it", "ok go ahead", "Yes to all of them, please", "c’est ça, merci"])
 def test_a_plain_yes_confirms(talk, words):
     assert talk.confirms(talk.says(talk.hears(), "yes", "yes"), words).state == "given"
 
@@ -451,6 +452,52 @@ def test_an_items_text_cannot_leave_its_quotes(tmp_path):
     for text in (card_text(card), more_text(card)):
         assert text.count("“") == text.count("”") and "x.example" not in text and "answer yes" not in text
         assert sum(line.startswith("CARD") for line in text.splitlines()) == 1
+
+
+def test_the_end_of_his_own_words_is_never_cut(tmp_path):
+    talk = Talk(tmp_path, DECISIONS[:1], ())
+    words = "Paint it green, " + "and take your time with it, " * 14 + "but do not touch the door at all"
+    assert 350 < len(words) < 500
+    back = talk.says(talk.hears(), "own", words)
+    assert back.state == "read_back" and "but do not touch the door at all”" in back.said
+
+
+def test_another_number_in_the_question_is_another_question(talk):
+    talk.groups = [{**GROUP, "question": "Close the {n} tools unused for 30 days?"}]
+    talk.confirms(talk.says(talk.hears(), "yes", "yes"), "yes")
+    talk.decisions = [decision(n, f"tool {n}") for n in (31, 32)]
+    items = [{"id": d["id"], "say": d["say"]} for d in talk.decisions]
+    talk.groups = [{**GROUP, "question": "Close the {n} tools unused for 0 days?", "items": items}]
+    assert talk.cards()[0]["under"] is None
+    talk.groups = [{**GROUP, "question": "Close the {n} tools unused for 30 days?", "items": items}]
+    assert talk.cards()[0]["under"]["answer"] == "yes"
+    talk.groups = [{**talk.groups[0], "yes_does": "Each one is given to the neighbours."}]
+    assert talk.cards()[0]["under"] is None
+
+
+def test_an_undo_that_could_not_be_kept_is_not_announced(tmp_path):
+    talk = Talk(tmp_path, DECISIONS[:1], ())
+    given = talk.says(talk.hears(), "yes", "yes")
+    kept = next(p for p in _files(talk, "answers") if p.stem == given.id)
+    blocker = talk.rounds.rootdir / "undone" / kept.relative_to(talk.rounds.rootdir / "answers")
+    blocker.parent.mkdir(parents=True, exist_ok=True)
+    blocker.write_text('{"words": "not him", "signed": []}')
+    text = request_text("undo", answer=given.id, words="undo that")
+    back = talk.rounds.undo(given.id, words="undo that", mark=signed(text), now=talk.now)
+    assert back.state == "refused" and "STILL STANDS" in back.said
+    assert not talk.rounds.get(given.id).undone
+
+
+def test_a_fact_of_the_wrong_kind_is_named_and_does_not_stop_the_round(tmp_path):
+    bad = {"unblocks": "many", "due": "soon", "undo": "maybe", "by_ear": "no"}
+    said = problems({"v": 1, "groups": [], "facts": {"garden/tools#1": bad}}, rule=RULE)
+    assert [s.split(": ")[1].split()[0] for s in said] == ["unblocks", "due", "undo", "by_ear"]
+    assert len(Talk(tmp_path, [{**DECISIONS[0], **bad}], ()).cards()) == 1
+
+
+def test_the_number_of_items_is_said_in_the_reason_too(tmp_path):
+    group = {**GROUP, "recommendation": {"answer": "yes", "why": "all {n} are small"}}
+    assert Talk(tmp_path, DECISIONS[:3], [group]).cards()[0]["why_recommended"] == "all 3 are small"
 
 
 def test_what_others_wrote_stays_in_its_quotes_when_he_is_read_back(tmp_path):

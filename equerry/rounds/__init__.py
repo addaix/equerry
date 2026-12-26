@@ -16,10 +16,10 @@ design is in ``docs/adr/0002-decision-rounds.md``.
 """
 
 from equerry.rounds.answers import ANSWERS, REPORTS, Answer, Reply, Rounds, request_text
-from equerry.rounds.cards import Round, build_cards, plain, problems
+from equerry.rounds.cards import Round, build_cards, his_words, plain, problems
 from equerry.rounds.rule import clear_yes, guards_of, load_rule, score
 
 __all__ = [
     "ANSWERS", "REPORTS", "Answer", "Reply", "Round", "Rounds", "build_cards", "clear_yes", "guards_of",
-    "load_rule", "plain", "problems", "request_text", "score",
+    "his_words", "load_rule", "plain", "problems", "request_text", "score",
 ]

@@ -37,7 +37,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 
-from equerry.rounds.rule import days_left, group_guards, guards_of, score
+from equerry.rounds.rule import as_count, as_date, days_left, group_guards, guards_of, score
 
 #: What a decision may carry. ``id`` (``owner/repo#N``) is required; ``say`` is a few words that
 #: name it aloud; ``recommendation`` is what a "yes" to a single decision takes; ``by_ear`` false
@@ -103,7 +103,7 @@ def _item(decision: Mapping[str, Any], *, n: int, stated: Mapping[str, Any] | No
 
 
 def _card(**parts: Any) -> dict[str, Any]:
-    card = {"kind": "single", "group": "", "principle": "", "question": "", "recommendation": "", "recommended": "",
+    card = {"kind": "single", "group": "", "asks": "", "principle": "", "question": "", "recommendation": "", "recommended": "",
             "why_recommended": "", "yes_does": "", "no_does": "", "default": "", "guards": [], "items": [], "left_out": [], "more": "",
             "under": None, **parts}
     return {"id": card_id(card), **card}
@@ -178,16 +178,28 @@ def build_cards(
     return made
 
 
-def policy_key(group: str, principle: str, question: str) -> str:
-    """What makes two questions the same one: the group's id, its principle and its question, whatever
-    the number of items in it. Another principle under an old id is another question.
+def policy_key(group: Mapping[str, Any]) -> str:
+    """What makes two groups the same question: the id, and the words of the principle, the question
+    and what a yes and a no do, as they were written. ``{n}``, the number of items, may change; any
+    other number is part of the question ("after 30 days" is not "after 0 days").
 
-    >>> policy_key("g", "Old notes close.", "Close 4 notes?") == policy_key("g", "Old notes close.", "Close 2 notes?")
+    >>> asked = {"id": "g", "principle": "Old notes close.", "question": "Close {n} notes after 30 days?"}
+    >>> policy_key(asked) == policy_key({**asked, "items": ["one more"]})
     True
-    >>> policy_key("g", "Old notes close.", "Close 4 notes?") == policy_key("g", "Old tools go.", "Close 4 notes?")
+    >>> policy_key(asked) == policy_key({**asked, "question": "Close {n} notes after 0 days?"})
     False
     """
-    return id_of([group, principle, re.sub(r"\d+", "#", question)])
+    return id_of([str(group.get("id") or ""), *(" ".join(_text(group.get(k)).split()) for k in ("principle", "question", "yes_does", "no_does"))])
+
+
+def his_words(text: Any) -> str:
+    """What he said, whole: shown without markup like any text, and never cut short, since the end of
+    a sentence is often its condition.
+
+    >>> his_words("yes, " + "please " * 80 + "but not the door")[-16:]
+    'but not the door'
+    """
+    return plain(text, max_chars=len(str(text)) + 100)
 
 
 def _group_card(group, by_id, guards, placed, rule, policies, made: Round) -> dict[str, Any] | None:
@@ -221,18 +233,28 @@ def _group_card(group, by_id, guards, placed, rule, policies, made: Round) -> di
             left_out.append({"id": ref, "say": plain(stated.get("say") or ref, max_chars=90), "why": plain(stated.get("why"), max_chars=120)})
     answer = str(recommendation.get("answer") or "").strip().lower()
 
-    def own(name: str) -> str:
+    def own(name: str, source: Mapping[str, Any] = group) -> str:
         """A text of the group's; ``{n}`` in it is the number of items this card settles."""
-        return plain(_text(group.get(name)).replace("{n}", str(len(items))))
+        return plain(_text(source.get(name)).replace("{n}", str(len(items))))
 
-    policy = policies.get(policy_key(gid, own("principle"), own("question")))
+    asks = policy_key(group)
+    policy = policies.get(asks)
     under = {k: policy[k] for k in ("id", "answer", "words", "date", "question")} if policy else None
     return _card(
-        kind="group", group=gid, principle=own("principle"), question=own("question"),
-        recommended=answer if answer in ("yes", "no") else "", why_recommended=plain(recommendation.get("why")),
+        kind="group", group=gid, asks=asks, principle=own("principle"), question=own("question"),
+        recommended=answer if answer in ("yes", "no") else "", why_recommended=own("why", recommendation),
         yes_does=own("yes_does"), no_does=own("no_does"),
         items=items, left_out=left_out, under=under,
     )
+
+
+#: The facts that are not free text: ``(name, whether a value is one, what it should be)``.
+_TYPED = (
+    ("unblocks", lambda v: as_count(v) is not None, "not a number"),
+    ("due", lambda v: as_date(v) is not None, "not a date (2026-01-31)"),
+    ("undo", lambda v: v in ("easy", "some", "hard", "no"), "not easy, some, hard or no"),
+    ("by_ear", lambda v: isinstance(v, bool), "not true or false"),
+)
 
 
 def problems(doc: Any, *, known: Iterable[str] | None = None, rule: Mapping[str, Any] | None = None) -> list[str]:
@@ -282,6 +304,10 @@ def problems(doc: Any, *, known: Iterable[str] | None = None, rule: Mapping[str,
     for ref, fact in facts.items():
         if not isinstance(fact, Mapping):
             said.append(f"{ref}: its facts are not an object")
-        elif known is not None and ref not in known:
+            continue
+        for name, is_it, what in _TYPED:
+            if fact.get(name) not in (None, "") and not is_it(fact[name]):
+                said.append(f"{ref}: {name} is {what}, so it is not used")
+        if known is not None and ref not in known:
             said.append(f"{ref}: facts for an item that is not open on the desk")
     return said
