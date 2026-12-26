@@ -18,9 +18,10 @@ lead_within_days: 7
 
 group:
   min_items: 2       # a group that has fewer left is asked item by item
-  # Clauses of a group's own words that say what does not happen ("nothing is deleted", "no money
-  # is spent"), not searched for the words below. Never applied to an item, whose text may be anyone's.
-  denials: ["nothing", "none", "never", "no money"]
+  # What a group may say does not happen, ending a sentence; such a phrase is not searched for the
+  # words below. Whole phrases only: "nothing is kept, the old ones are deleted" is a deletion. Never
+  # applied to an item, whose text may be anyone's.
+  denials: ["nothing is deleted", "nothing is published", "nothing is made public", "no money is spent", "nothing is spent"]
   names_aloud: 5     # a read-back names the items up to this many; above it, the count and what is left out
 
 # --- asked alone, one by one, with a read-back and a clear yes. A word ending in * matches any
@@ -30,20 +31,26 @@ guards:
   escalation: {labels: [escalate], kinds: [escalate], words: []}
   money:
     words: [money, pay, pays, paid, paying, payment*, buy, buying, purchas*, spend*, cost, costs, price*, pricing,
-            invoice*, subscri*, tax, taxes, budget*, refund*, bank, billing, fee, fees, salary, donat*, "€*", "$*", "£*", euro*, dollar*]
+            invoice*, subscri*, tax, taxes, budget*, refund*, bank, billing, fee, fees, salary, donat*, "€*", "$*", "£*", euro*, eur, usd, dollar*,
+            sell, sells, selling, sold, sale, payer, paie, paiement*, factur*, achet*, achat*, vend*, vente*, argent, prix, coût*, impôt*]
   legal:
     words: [legal*, law, lawyer*, contract*, agreement*, licen*, copyright*, patent*, inpi, uspto, provisional*, filing, trademark*, liabilit*, nda,
-            sign, signed, signing, signature*, consent*, terms, confidential*, gdpr, complian*, accountant*, court]
+            sign, signed, signing, signature*, consent*, terms, confidential*, gdpr, complian*, accountant*, court,
+            contrat*, signer, signature*, juridique*, avocat*, notaire*, brevet*, droit*, rgpd]
   privacy:
     words: [privacy, private, personal, "who may see", "who can see", record people, filmed, face, faces, photo*, recording*,
-            children, child, minor, minors, medical, health, email, emails, address*, cv, cvs, share, shared, sharing, invite*]
+            children, child, minor, minors, medical, health, email, emails, address*, cv, cvs, share, shared, sharing, invite*,
+            privé*, personnel*, confidentiel*, partag*, visage*, enfant*, élève*, santé, médic*]
   security:
-    words: [secur*, secret*, password*, credential*, token*, api key*, key, keys, permission*, access, login*, "sign-in", passkey*, encrypt*, firewall, vulnerab*]
+    words: [secur*, secret*, password*, credential*, token*, api key*, key, keys, permission*, access, login*, "sign-in", passkey*, encrypt*, firewall, vulnerab*,
+            admin, sudo, root, "mot de passe", "mots de passe", sécurité, accès, clé, clés, jeton*]
   deletion:
-    words: [delet*, remov*, eras*, purg*, wip*, drop, drops, dropping, destroy*, discard*, forget, overwrit*, uninstall*]
+    words: [delet*, remov*, eras*, purg*, wip*, drop, drops, dropping, destroy*, discard*, forget, overwrit*, uninstall*,
+            truncat*, reset*, "force-push*", "force push*", "rewrite history", "rewritten history", trash*, supprim*, effac*, écras*, jeter]
   public:
     words: [public, publicly, publish*, publication*, pypi, npm, marketplace, app store, "open source", open-source*, announc*,
-            launch*, release*, post, posts, tweet*, website*, customer*, client*, friends, strangers, anyone]
+            launch*, release*, post, posts, tweet*, website*, customer*, client*, friends, strangers, anyone,
+            everyone, everybody, "go live", "goes live", production, send, sends, sending, reply to, publi*, "en ligne", amis, envoy*]
   irreversible:
     undo: ["no"]
     words: [irreversibl*, permanent*, "cannot be undone", "can't be undone", "no way back", forever]
@@ -55,9 +62,14 @@ answers:
   # The least time between reading a card (or a read-back) and an answer to it. Nobody can hear and
   # answer faster; a call that comes sooner was not an answer.
   heard_seconds: 5
-  copied_words: 8                # his words, if they hold this many words of the card in a row, are read back first
   undo_minutes: 2                # nothing is acted on before this, so that "undo" costs nothing
-  # A read-back is confirmed only by words that hold one of `clear_yes` and none of `not_yes`.
-  # Refusing a real yes costs one repeat; taking a doubt for a yes acts in his name.
-  clear_yes: ["yes", yeah, yep, yup, correct, right, confirm, confirmed, exactly, oui, "go ahead", "do it", "that's it", sure, ok, okay]
-  not_yes: ["no", nope, not, "don't", dont, wait, stop, except, but, hold, cancel, wrong, non, maybe, later, unsure, if, hmm]
+  # A yes (or a no) is clear when it is made of these words and nothing else: every word of what he
+  # said is in one of `clear_yes` (or `clear_no`) or of `fillers`, at least one in the first, and it
+  # is no question. A list of doubtful words cannot hold ("that isn't right", "only the first two").
+  # Refusing a real yes costs one repeat; taking a doubt for a yes acts in his name. Stored answers
+  # are read by the same words: one taken away here makes the answers that used it count no more.
+  clear_yes: ["yes", yeah, yep, yup, correct, right, "that's right", "that is right", confirm, "i confirm", confirmed, exactly,
+              absolutely, "go ahead", "do it", "do that", "do so", "that's it", "that is it", sure, ok, okay, agreed, "sounds good",
+              oui, ouais, exact, exactement, "d'accord", "c'est ça", "c'est bon", "vas-y", parfait, perfect, "tout à fait"]
+  clear_no: ["no", nope, nah, "no thanks", "no thank you", "don't", "don't do it", "do not", "do not do it", "leave it", "leave them", non, "non merci"]
+  fillers: [please, then, "to", all, of, it, them, that, this, these, both, "and", thanks, "thank you", euh, uh, um, oh, ah, well, so, bosun, merci]

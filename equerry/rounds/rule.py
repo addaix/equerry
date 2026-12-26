@@ -133,7 +133,8 @@ def guards_of(decision: Mapping[str, Any], rule: Mapping[str, Any]) -> tuple[str
     """Why ``decision`` is asked alone: its own ``guards``, and those the rule finds by label,
     kind, how it can be undone, or a word in its text; () when nothing says so."""
     stated = decision.get("guards")
-    found = [str(g) for g in stated if g] if isinstance(stated, (list, tuple)) else (["escalation"] if stated else [])
+    # a name this rule does not have is still a guard, but its text is never passed on
+    found = [str(g) if str(g) in rule["guards"] else "flagged" for g in stated if g] if isinstance(stated, (list, tuple)) else (["escalation"] if stated else [])
     labels, text = set(map(str, decision.get("labels") or ())), _texts(decision)
     for name, spec in rule["guards"].items():
         words = _pattern(tuple(map(str, spec.get("words") or ())))
@@ -148,19 +149,19 @@ def guards_of(decision: Mapping[str, Any], rule: Mapping[str, Any]) -> tuple[str
 def group_guards(group: Mapping[str, Any], rule: Mapping[str, Any]) -> tuple[str, ...]:
     """Why a group is not one question: what its own principle, question and effects ask for.
 
-    Its reason ("each can be undone") is no effect, and neither is a clause that says what does
-    not happen (the rule's ``denials``). Each item is judged apart, by :func:`guards_of`.
+    Its reason ("each can be undone") is no effect, and neither is a sentence's end that says what
+    does not happen, in one of the rule's ``denials``. Each item is judged apart, by :func:`guards_of`.
 
     >>> rule = load_rule()
     >>> group_guards({"principle": "Finished work is closed.", "yes_does": "It is closed. Nothing is deleted."}, rule)
     ()
-    >>> group_guards({"principle": "Finished work is closed.", "yes_does": "Nothing is kept; it is deleted."}, rule)
+    >>> group_guards({"principle": "Finished work is closed.", "yes_does": "Nothing is kept, the old copies are deleted."}, rule)
     ('deletion',)
     """
-    denials = "|".join(re.escape(d).replace(r"\ ", r"\s+") for d in rule["group"]["denials"])
+    denials = "|".join(r"\s+".join(map(re.escape, d.split())) for d in rule["group"]["denials"])
     said = {k: str(group.get(k) or "") for k in ("principle", "question", "yes_does", "no_does")}
     if denials:
-        said = {k: re.sub(rf"\b(?:{denials})\b[^.;:?!]*", " ", text, flags=re.IGNORECASE) for k, text in said.items()}
+        said = {k: re.sub(rf"\b(?:{denials})\s*(?=[.;!]|$)", " ", text, flags=re.IGNORECASE) for k, text in said.items()}
     return guards_of({**said, "guards": group.get("guards")}, rule)
 
 
@@ -173,32 +174,39 @@ def words_of(text: str) -> list[str]:
     return re.findall(r"[^\W_]+(?:'[^\W_]+)?", str(text or "").casefold().replace("’", "'"))
 
 
-def _holds(phrases: Any, words: list[str]) -> bool:
-    line = f" {' '.join(words)} "
-    return any(f" {' '.join(words_of(p))} " in line for p in map(str, phrases))
+def _made_of(said: str, phrases: Any, fillers: Any) -> bool:
+    """Whether every word of ``said`` belongs to one of ``phrases`` or ``fillers``, at least one to a phrase."""
+    if "?" in said:
+        return False
+    words, holds = words_of(said), False
+    known = sorted(((words_of(p), True) for p in map(str, phrases)), key=lambda x: -len(x[0]))
+    known += sorted(((words_of(p), False) for p in map(str, fillers)), key=lambda x: -len(x[0]))
+    while words:
+        for phrase, counts in known:
+            if words[: len(phrase)] == phrase:
+                words, holds = words[len(phrase):], holds or counts
+                break
+        else:
+            return False
+    return holds
 
 
 def clear_yes(words: str, rule: Mapping[str, Any]) -> bool:
-    """Whether ``words`` say yes and nothing that takes it back.
+    """Whether ``words`` are a yes and nothing else.
 
     >>> rule = load_rule()
-    >>> [clear_yes(w, rule) for w in ("Yes.", "yeah, go ahead", "yes, but not the shop", "the third", "right")]
-    [True, True, False, False, True]
+    >>> [clear_yes(w, rule) for w in ("Yes.", "yeah, go ahead", "yes to all of them", "that's it", "right")]
+    [True, True, True, True, True]
+    >>> [clear_yes(w, rule) for w in ("yes, but not the shop", "that isn't right", "is that right?", "yes, only the first", "the third")]
+    [False, False, False, False, False]
     """
-    said = words_of(words)
-    return _holds(rule["answers"]["clear_yes"], said) and not _holds(rule["answers"]["not_yes"], said)
+    return _made_of(words, rule["answers"]["clear_yes"], rule["answers"]["fillers"])
 
 
-def takes_back(words: str, rule: Mapping[str, Any]) -> bool:
-    """Whether ``words`` hold a "no", a "wait" or another word that is not a plain yes."""
-    return _holds(rule["answers"]["not_yes"], words_of(words))
+def clear_no(words: str, rule: Mapping[str, Any]) -> bool:
+    """Whether ``words`` are a no and nothing else.
 
-
-def copied(words: str, text: str, run: int) -> bool:
-    """Whether ``words`` hold ``run`` words of ``text`` in a row (someone else's text, not his).
-
-    >>> copied("yes move it to the new shed today", "Move it to the new shed today or not", 6)
-    True
+    >>> [clear_no(w, load_rule()) for w in ("No.", "no thanks", "no wait", "yes go ahead")]
+    [True, True, False, False]
     """
-    mine, theirs = words_of(words), f" {' '.join(words_of(text))} "
-    return any(f" {' '.join(mine[i:i + run])} " in theirs for i in range(len(mine) - run + 1))
+    return _made_of(words, rule["answers"]["clear_no"], rule["answers"]["fillers"])

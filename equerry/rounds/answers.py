@@ -10,8 +10,9 @@ for every answer:
 - **It is signed.** ``verify(text, mark)`` says why a signature does not hold (``""`` when it
   does); it is checked when the answer comes in and again by every reader, so a file another
   process wrote here is an answer to nobody. There is no default: a desk says how it checks.
-- **A group, an item with a guard, his own words, or a doubtful yes is read back first** and
-  counts only after a clear yes to the read-back.
+- **A group, an item with a guard, his own words, or anything but a plain yes or no is read back
+  first** and counts only after a clear yes to the read-back. Every reader checks that too, from the
+  signed words: a signed "no, wait" is never the yes it was meant to be.
 
 A yes to a group is also a *policy card* (:meth:`Rounds.policies`): the question, the answer, the
 items it covered, his words, the day, how to undo it. It is read off the signed answers, never
@@ -32,7 +33,7 @@ stored apart, and settles nothing but the items it names.
 'refused'
 >>> got = desk.answer(card["id"], "yes", words="yes", mark="ok", now=later)
 >>> got.state, got.said
-('given', "Noted: as recommended for the plant log: 'Green'.")
+('given', 'Noted: as recommended for “the plant log”: “Green”.')
 >>> sorted(desk.settled(now=later))
 ['x/a#1']
 >>> desk.undo(got.id, words="undo", mark="ok", now=later).state, sorted(desk.settled(now=later))
@@ -48,8 +49,8 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 from equerry.rounds import say
-from equerry.rounds.cards import canonical, card_id, id_of, plain
-from equerry.rounds.rule import clear_yes, copied, load_rule, takes_back
+from equerry.rounds.cards import canonical, card_id, id_of, plain, policy_key
+from equerry.rounds.rule import clear_no, clear_yes, load_rule
 from equerry.store import CreateOnceFiles, JsonFiles, KeyConflict
 
 #: What can be answered to a card. ``yes`` to a single decision takes its recommendation;
@@ -58,6 +59,8 @@ ANSWERS = ("yes", "no", "own", "later")
 #: What a worker may report on an item it was handed.
 REPORTS = ("started", "done", "declined")
 MAX_WORDS = 500
+#: How far an answer's stated time may be from the one its signature carries.
+SAME_TIME = timedelta(minutes=10)
 
 #: ``(signed text, mark) -> ""`` when the mark holds, else why it does not.
 Verify = Callable[[str, str], str]
@@ -117,13 +120,15 @@ class Rounds:
 
     ``verify`` checks a signature (see the module) on every answer kept here, however old.
     ``accept`` checks the one coming in now, where a desk may ask for more, such as a recent
-    signature; it is ``verify`` when not given. ``rule`` is :func:`load_rule`'s.
+    signature; it is ``verify`` when not given. ``when(mark)`` is the time a signature itself
+    carries, where it does: an answer whose stated time is not that one is not his. ``rule`` is
+    :func:`load_rule`'s.
     """
 
     def __init__(self, rootdir: str | Path, *, verify: Verify, accept: Verify | None = None,
-                 rule: Mapping[str, Any] | None = None):
+                 when: Callable[[str], datetime] | None = None, rule: Mapping[str, Any] | None = None):
         root = Path(rootdir).expanduser()
-        self.rootdir, self.verify, self.accept, self.rule = root, verify, accept or verify, rule or load_rule()
+        self.rootdir, self.verify, self.accept, self.when, self.rule = root, verify, accept or verify, when, rule or load_rule()
         self._offers, self._shown = CreateOnceFiles(root / "offers"), JsonFiles(root / "shown")
         self._drafts, self._answers = CreateOnceFiles(root / "drafts"), CreateOnceFiles(root / "answers")
         self._undone, self._fates = CreateOnceFiles(root / "undone"), JsonFiles(root / "fates")
@@ -162,10 +167,13 @@ class Rounds:
     # ------------------------------------------------------------------- answering
 
     def answer(
-        self, card: str, answer: str, *, words: str, mark: str, but: Sequence[int] = (), now: datetime
+        self, card: str, answer: str, *, words: str, mark: str, but: Sequence[int] = (), now: datetime,
+        still: Mapping[str, Sequence[str]] | None = None,
     ) -> Reply:
         """Take ``answer`` to the card read out as ``card``; ``words`` are his, as he said them,
-        and ``but`` the numbers of the items he left out. Given at once, or a read-back to confirm."""
+        and ``but`` the numbers of the items he left out. Given at once, or a read-back to confirm.
+        ``still`` is what is open now, each item with its guards: an answer to one that closed, or
+        became serious, since the card was read out is refused (None: not checked)."""
         but = tuple(sorted(set(but)))
         text = request_text("answer", card=card, answer=answer, but=list(but), words=words)
         if why := self.accept(text, mark):
@@ -176,6 +184,8 @@ class Rounds:
         if why := self._heard(card, now=now, lasts_minutes=self.rule["answers"]["offer_lasts_minutes"]):
             return _refused(why)
         if why := self._wrong(kept, answer, but, words):
+            return _refused(why)
+        if why := _changed(kept, but, still):
             return _refused(why)
         settled = self.settled(now=now)
         if done := [i for i in kept["items"] if i["n"] not in but and i["id"] in settled]:
@@ -206,14 +216,17 @@ class Rounds:
         return ""
 
     def _needs_read_back(self, card: Mapping[str, Any], answer: str, words: str) -> bool:
-        return answer != "later" and (
-            _always_read_back(card, answer)
-            or (answer == "yes" and takes_back(words, self.rule))
-            or copied(words, say.all_text(card), self.rule["answers"]["copied_words"])
-        )
+        if answer == "later":
+            return False
+        plainly = {"yes": clear_yes, "no": clear_no}.get(answer)
+        return bool(card["kind"] == "group" or card["guards"] or plainly is None or not plainly(words, self.rule)
+                    or (answer == "yes" and not card["recommendation"]))
 
-    def confirm(self, draft: str, *, words: str, mark: str, now: datetime) -> Reply:
-        """Count the answer read back as ``draft``, on ``words`` that are a clear yes to it."""
+    def confirm(
+        self, draft: str, *, words: str, mark: str, now: datetime, still: Mapping[str, Sequence[str]] | None = None
+    ) -> Reply:
+        """Count the answer read back as ``draft``, on ``words`` that are a clear yes to it
+        (``still``: as in :meth:`answer`)."""
         text = request_text("confirm", draft=draft, words=words)
         if why := self.accept(text, mark):
             return _refused(f"not taken as his answer: {why}")
@@ -224,6 +237,8 @@ class Rounds:
             return _refused(why)
         if not clear_yes(words, self.rule):
             return _refused("that is not a clear yes, so nothing is recorded: ask him again, yes or no")
+        if why := _changed(doc["card"], doc["but"], still):
+            return _refused(why)
         settled = self.settled(now=now)
         if done := [i for i in doc["card"]["items"] if i["n"] not in doc["but"] and i["id"] in settled]:
             return _refused(say.already(done, settled))
@@ -236,9 +251,6 @@ class Rounds:
             pass
 
     def _give(self, key: str, doc: dict[str, Any]) -> Reply:
-        if doc["answer"] == "later":
-            day = _when(doc["at"]) + timedelta(days=1)
-            doc["until"] = _iso(day.replace(hour=4, minute=0, second=0))
         self._put(self._answers, key, doc)
         given = self.get(key)
         if given is None or given.undone:
@@ -271,25 +283,34 @@ class Rounds:
             texts = [request_text("answer", card=card["id"], answer=doc["answer"], but=doc["but"], words=doc["words"])]
             if card_id(card) != card["id"]:
                 return "the card was changed after it was read out"
-            # only what the card itself says, so that a changed rule never unsays an old answer
-            if len(signed) > 1 or _always_read_back(card, doc["answer"]):
-                if len(signed) < 2 or signed[1]["text"] != request_text("confirm", draft=key, words=_field(signed[1]["text"], "words")):
+            if len(signed) > 1 or self._needs_read_back(card, doc["answer"], doc["words"]):
+                if len(signed) != 2:
                     return "it was read back and never confirmed"
-                texts.append(signed[1]["text"])
+                yes = _field(signed[1]["text"], "words")
+                texts.append(request_text("confirm", draft=key, words=yes))
+                if not clear_yes(yes, self.rule):
+                    return "it was read back and he did not say yes"
             if id_of(signed[:1]) != key or [s["text"] for s in signed] != texts:
                 return "its signature is for another answer"
-            return next(filter(None, (self.verify(s["text"], s["mark"]) for s in signed)), "")
-        except (KeyError, TypeError, IndexError, ValueError):
+            if why := next(filter(None, (self.verify(s["text"], s["mark"]) for s in signed)), ""):
+                return why
+            if self.when and abs(self.when(signed[-1]["mark"]) - _when(doc["at"])) > SAME_TIME:
+                return "its time was changed"
+            self._read(key, doc)
+            return ""
+        except (KeyError, TypeError, IndexError, ValueError, AttributeError):
             return "it cannot be read"
 
     def _read(self, key: str, doc: Mapping[str, Any]) -> Answer:
         back = self._get(self._undone, key)
-        undone = bool(back) and any(
-            s.get("text") == request_text("undo", answer=key, words=back.get("words")) and not self.verify(s["text"], s.get("mark", ""))
-            for s in back.get("signed") or ()
-        )
-        return Answer(id=key, at=_when(doc["at"]), card=doc["card"], answer=doc["answer"], but=tuple(doc["but"]),
-                      words=doc["words"], until=_when(doc["until"]) if doc.get("until") else None, undone=undone)
+        try:
+            undone = any(s["text"] == request_text("undo", answer=key, words=back["words"]) and not self.verify(s["text"], s["mark"])
+                         for s in back["signed"])
+        except (KeyError, TypeError, AttributeError):  # no such file, or one nobody signed
+            undone = False
+        at = _when(doc["at"])
+        return Answer(id=key, at=at, card=doc["card"], answer=doc["answer"], but=tuple(doc["but"]),
+                      words=doc["words"], until=_next_day(at) if doc["answer"] == "later" else None, undone=undone)
 
     def answers(self) -> list[Answer]:
         """Every answer that counts, newest first, those taken back included (``undone``)."""
@@ -313,23 +334,25 @@ class Rounds:
         return found
 
     def policies(self) -> dict[str, dict[str, Any]]:
-        """The policy cards, by the id of their principle: the newest answer to it, with every
-        item any standing answer to the same principle covered."""
+        """The policy cards, by :func:`~equerry.rounds.cards.policy_key`: the newest answer to a
+        question, with every item a standing answer of the same kind to it covered."""
         cards: dict[str, dict[str, Any]] = {}
         for given in self.answers():
             if given.undone or not given.is_policy:
                 continue
-            card, name = given.card, given.card["group"]
+            card = given.card
+            name = policy_key(card["group"], card["principle"], card["question"])
             scope = [{"id": i["id"], "say": i["say"], "answer": given.answer} for i in given.items]
-            if name in cards:
-                have = {s["id"] for s in cards[name]["scope"]}
-                cards[name]["scope"] += [s for s in scope if s["id"] not in have]
+            if name in cards:  # an older answer to the same question: its items, when it was the same answer
+                if cards[name]["answer"] == given.answer:
+                    have = {s["id"] for s in cards[name]["scope"]}
+                    cards[name]["scope"] += [s for s in scope if s["id"] not in have]
                 continue
             cards[name] = {
-                "id": given.id, "principle": card["principle"], "question": card["question"], "answer": given.answer,
-                "words": given.words, "date": _iso(given.at)[:10], "scope": scope,
+                "id": given.id, "group": card["group"], "principle": card["principle"], "question": card["question"],
+                "answer": given.answer, "words": given.words, "date": _iso(given.at)[:10], "scope": scope,
                 "left_out": [i["say"] for i in card["items"] if i["n"] in given.but] + [i["say"] for i in card["left_out"]],
-                "undo": f"say undo for the card on '{card['question']}' (answer {given.id})",
+                "undo": f"undo the answer {given.id}",
             }
         return cards
 
@@ -338,7 +361,7 @@ class Rounds:
     def fate(self, answer: str) -> dict[str, dict[str, Any]]:
         """What became of each item of an answer: ``{item id: {state, note, at, ...}}``."""
         kept = self._get(self._fates, answer)
-        return dict(kept) if isinstance(kept, Mapping) else {}
+        return {k: dict(v) for k, v in kept.items() if isinstance(v, Mapping)} if isinstance(kept, Mapping) else {}
 
     def note_fate(self, answer: str, item: str, *, now: datetime, **facts: Any) -> None:
         """Add ``facts`` (``state``, ``note``, ``recorded``, ``handed_to``) to an item's fate."""
@@ -357,6 +380,8 @@ class Rounds:
             return "no standing answer has that id"
         if item not in {i["id"] for i in given.items}:
             return f"{item} is not covered by that answer: do nothing on it"
+        if not self.fate(answer).get(item, {}).get("handed_to"):
+            return "nobody was given that answer yet: it is handed over once he can no longer say undo"
         if state == "declined" and not note.strip():
             return "a declined item says why, in one sentence he can answer"
         self.note_fate(answer, item, state=state, note=note, now=now)
@@ -369,15 +394,24 @@ class Rounds:
 
     def with_rule(self, rule: Mapping[str, Any]) -> Rounds:
         """The same answers under another rule (a test, a trial)."""
-        return Rounds(self.rootdir, verify=self.verify, accept=self.accept, rule=rule)
+        return Rounds(self.rootdir, verify=self.verify, accept=self.accept, when=self.when, rule=rule)
 
 
-def _always_read_back(card: Mapping[str, Any], answer: str) -> bool:
-    """Whether the card and the answer alone ask for a read-back, whatever the words."""
-    if answer == "later":
-        return False
-    return bool(card["kind"] == "group" or card["guards"] or answer == "own"
-                or (answer == "yes" and not card["recommendation"]))
+def _next_day(at: datetime) -> datetime:
+    """Until when "later" lasts: early the next day."""
+    return (at + timedelta(days=1)).replace(hour=4, minute=0, second=0)
+
+
+def _changed(card: Mapping[str, Any], but: Sequence[int], still: Mapping[str, Sequence[str]] | None) -> str:
+    """Why the card is no longer the question he heard, or ''."""
+    for item in card["items"] if still is not None else ():
+        if item["n"] in but:
+            continue
+        if item["id"] not in still:
+            return f"“{item['say']}” is no longer open to decide: start the round again"
+        if new := [g for g in still[item["id"]] if g not in card["guards"]]:
+            return f"“{item['say']}” changed since it was read out (it is now about {', '.join(new)}): start the round again"
+    return ""
 
 
 def _field(text: str, name: str) -> Any:

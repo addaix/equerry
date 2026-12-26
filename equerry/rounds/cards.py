@@ -133,7 +133,7 @@ def build_cards(
 ) -> Round:
     """The round's cards, first to ask first; what was set aside is counted in ``aside``.
 
-    ``policies`` are the cards he already said yes or no to, by the group's id: a group whose
+    ``policies`` are the cards he already said yes or no to, by :func:`policy_key`: a group whose
     principle has one is asked as "you said yes to this; these are new", never settled by it.
     """
     now, policies = now or datetime.now(timezone.utc), policies or {}
@@ -178,24 +178,16 @@ def build_cards(
     return made
 
 
-_NUMBERS = ("zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve")
+def policy_key(group: str, principle: str, question: str) -> str:
+    """What makes two questions the same one: the group's id, its principle and its question, whatever
+    the number of items in it. Another principle under an old id is another question.
 
-
-def recounted(text: str, was: int, now: int) -> str:
-    """``text`` with the number of items it was written for (``was``) made the number left (``now``).
-
-    >>> recounted("May agents close these 23 issues? The 230 others stay.", 23, 14)
-    'May agents close these 14 issues? The 230 others stay.'
-    >>> recounted("Seven small choices: may agents make the seven?", 7, 4)
-    'Four small choices: may agents make the four?'
+    >>> policy_key("g", "Old notes close.", "Close 4 notes?") == policy_key("g", "Old notes close.", "Close 2 notes?")
+    True
+    >>> policy_key("g", "Old notes close.", "Close 4 notes?") == policy_key("g", "Old tools go.", "Close 4 notes?")
+    False
     """
-    if was == now:
-        return text
-    text = re.sub(rf"(?<![\w.,#-]){was}(?![\w-]|[.,]\d)", str(now), text)
-    if not 1 < was < len(_NUMBERS):
-        return text
-    word = _NUMBERS[now] if now < len(_NUMBERS) else str(now)
-    return re.sub(rf"\b{_NUMBERS[was]}\b", lambda m: word.capitalize() if m[0][0].isupper() else word, text, flags=re.IGNORECASE)
+    return id_of([group, principle, re.sub(r"\d+", "#", question)])
 
 
 def _group_card(group, by_id, guards, placed, rule, policies, made: Round) -> dict[str, Any] | None:
@@ -228,16 +220,15 @@ def _group_card(group, by_id, guards, placed, rule, policies, made: Round) -> di
             seen.add(ref)
             left_out.append({"id": ref, "say": plain(stated.get("say") or ref, max_chars=90), "why": plain(stated.get("why"), max_chars=120)})
     answer = str(recommendation.get("answer") or "").strip().lower()
-    policy = policies.get(gid)
-    under = {k: policy[k] for k in ("id", "answer", "words", "date", "question")} if policy else None
-    was = len([i for i in group.get("items") or () if isinstance(i, Mapping)])
 
     def own(name: str) -> str:
-        """A text of the group's, its number of items the one this card settles."""
-        return plain(recounted(_text(group.get(name)), was, len(items)))
+        """A text of the group's; ``{n}`` in it is the number of items this card settles."""
+        return plain(_text(group.get(name)).replace("{n}", str(len(items))))
 
+    policy = policies.get(policy_key(gid, own("principle"), own("question")))
+    under = {k: policy[k] for k in ("id", "answer", "words", "date", "question")} if policy else None
     return _card(
-        kind="group", group=gid, principle=plain(group.get("principle")), question=own("question"),
+        kind="group", group=gid, principle=own("principle"), question=own("question"),
         recommended=answer if answer in ("yes", "no") else "", why_recommended=plain(recommendation.get("why")),
         yes_does=own("yes_does"), no_does=own("no_does"),
         items=items, left_out=left_out, under=under,
@@ -282,6 +273,9 @@ def problems(doc: Any, *, known: Iterable[str] | None = None, rule: Mapping[str,
                 said.append(f"{ref}: not an open item of the desk")
             if rule and group.get("voice") is not False and (found := guards_of({**facts.get(ref, {}), **item}, rule)):
                 said.append(f"{ref}: will be asked alone, not in {gid} ({', '.join(found)})")
+        count = len([i for i in group.get("items") or () if isinstance(i, Mapping)])
+        if re.search(rf"(?<![\w#]){count}(?!\w)", f"{group.get('question')} {group.get('yes_does')}"):
+            said.append(f"group {gid}: write {{n}} for the number of items ({count}), which changes when one is left out")
         if rule and group.get("voice") is not False:
             own = group_guards(group, rule)
             said += [f"group {gid}: its own words name {', '.join(own)}, so it is asked item by item"] if own else []
