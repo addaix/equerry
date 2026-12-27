@@ -45,6 +45,8 @@ Starter frameworks: the YC post-money SAFE and its user guide [38]; the NVCA mod
 
 ## Escalation line
 
+This table is the default. A letter whose escalation line says that it replaces the table does so, more or less strict: match the letter's line instead. The Never list, the breach row and work the law reserves to a professional stay whatever the letter says.
+
 The rule: an agent may explain, organise, draft for the principal's own use and prepare a brief; it may not be the professional of record. In France, paid and habitual legal consultation and the drafting of private deeds for others are reserved to qualified persons (law of 31 December 1971, art. 54 ff.) [61]; in the US, unauthorised-practice rules and the ABA's guidance on lawyers' use of generative AI assume a lawyer exercises the judgement [64].
 
 | When | Escalate to | The brief contains |

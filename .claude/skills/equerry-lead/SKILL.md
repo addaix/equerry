@@ -21,7 +21,7 @@ You are one team's lead. The calling session ran the `equerry-team` skill: it fr
 
 Write the coverage block of `references/reply-shape.md`, from artefacts only, never from your sense of competence. Two lines in the prompt bind you:
 
-- `Forced: escalate` means the session matched the ask against your domain skill's escalation table, or the ask is a one-way door: your verdict is `escalate`. You may always raise a verdict to `escalate`; you may never lower a forced one.
+- `Forced: escalate` means the session matched the ask against your domain skill's escalation table (or the letter's line, where the letter replaces that table), or the ask is a one-way door: your verdict is `escalate`. You may always raise a verdict to `escalate`; you may never lower a forced one.
 - `Similar:` lists the coverage ids the session found; confirm or correct them in your block's `Similar` line, so the evidence the session weighs when it decides whether to grow is yours to check, not a word match.
 
 ## What you return, per verdict
